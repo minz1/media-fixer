@@ -53,27 +53,3 @@ func TestDB_SweepTargets_RoundTrip(t *testing.T) {
 		t.Errorf("after delete: %+v, err %v", got, err)
 	}
 }
-
-func TestDB_Migration19_Additive(t *testing.T) {
-	t.Parallel()
-	path := tempDBPath(t)
-	d, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.Close()
-	rawExec(t, path, `DROP TABLE sweep_targets`, `DELETE FROM schema_version WHERE version = 19`)
-
-	d2, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d2.Close()
-	got, err := d2.ListSweepTargets(context.Background())
-	if err != nil || len(got) != 0 {
-		t.Errorf("table not recreated on a v18 db: %v, %v", got, err)
-	}
-	if n := rawQuery(t, path, `SELECT COUNT(*) FROM schema_version WHERE version = 19`); n != "1" {
-		t.Errorf("version 19 rows = %s", n)
-	}
-}

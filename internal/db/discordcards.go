@@ -9,31 +9,6 @@ import (
 	"time"
 )
 
-const discordCardsSchema = `
-CREATE TABLE IF NOT EXISTS discord_cards (
-	id         INTEGER PRIMARY KEY,
-	subject    TEXT NOT NULL,
-	channel_id TEXT NOT NULL,
-	message_id TEXT NOT NULL,
-	card       TEXT NOT NULL,
-	hash       TEXT NOT NULL DEFAULT '',
-	sent_at    DATETIME NOT NULL
-);
-CREATE INDEX IF NOT EXISTS discord_cards_subject ON discord_cards(subject);
-CREATE INDEX IF NOT EXISTS discord_cards_message ON discord_cards(message_id);
-`
-
-func discordCardsMigrations() []migration {
-	return []migration{{
-		version: migDiscordCards,
-		name:    "discord_cards",
-		exec: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, discordCardsSchema)
-			return err
-		},
-	}}
-}
-
 type DiscordCard struct {
 	ID         int64
 	Subject    string
@@ -50,23 +25,7 @@ type DiscordCard struct {
 const (
 	CardTracked = "tracked"
 	CardGone    = "gone"
-
-	migDiscordCardsRenderState = 23
 )
-
-func discordCardsRenderStateMigrations() []migration {
-	return []migration{{
-		version: migDiscordCardsRenderState,
-		name:    "discord_cards_render_state",
-		exec: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `
-ALTER TABLE discord_cards ADD COLUMN state TEXT NOT NULL DEFAULT 'tracked' CHECK (state IN ('tracked', 'gone'));
-ALTER TABLE discord_cards ADD COLUMN last_update TEXT CHECK (last_update IS NULL OR json_valid(last_update));
-`)
-			return err
-		},
-	}}
-}
 
 func (d *DB) InsertDiscordCards(ctx context.Context, rows []DiscordCard) error {
 	tx, err := d.write.BeginTx(ctx, nil)

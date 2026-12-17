@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -21,6 +20,9 @@ func (d *DB) loadIncidentOp(ctx context.Context, tx querier, cur *lifecycle.Snap
 	if err != nil {
 		return err
 	}
+	if !hasActiveOp(*cur) {
+		return nil
+	}
 	id, err := latestOpID(ctx, tx, cur.ID)
 	if err != nil || id == 0 {
 		return err
@@ -31,33 +33,31 @@ func (d *DB) loadIncidentOp(ctx context.Context, tx querier, cur *lifecycle.Snap
 		return nil
 	case err != nil:
 		return err
-	case op.Subject != subject:
-		d.log.WarnContext(ctx, "status_changed op belongs to another subject", "incident", cur.ID, "op_id", id,
-			"subject", string(op.Subject.Kind)+":"+op.Subject.ID)
-		return nil
 	case cur.Status == lifecycle.ExecutingPlan && (cur.Plan == nil || !bytes.Equal(op.Source, cur.Plan.JSON)):
-		d.log.WarnContext(ctx, "status_changed op source differs from the plan", "incident", cur.ID, "op_id", id)
+		d.log.WarnContext(ctx, "latest op source differs from the plan", "incident", cur.ID, "op_id", id)
 		return nil
 	}
 	cur.Op = &op
 	return nil
 }
 
+func hasActiveOp(s lifecycle.Snapshot) bool {
+	if s.Status == lifecycle.ExecutingPlan {
+		return true
+	}
+	return s.Status == lifecycle.ManualTestNeeded &&
+		(s.Reason == lifecycle.ReasonPlanPartial || s.Reason == lifecycle.ReasonPlanInterrupted)
+}
+
 func latestOpID(ctx context.Context, tx querier, incidentID string) (int64, error) {
-	var payload string
-	err := tx.QueryRowContext(ctx, `SELECT payload FROM incident_events
-		WHERE incident_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1`, incidentID, kindStatusChanged).Scan(&payload)
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM operations
+		WHERE subject_kind = ? AND subject_id = ? ORDER BY id DESC LIMIT 1`,
+		string(operation.SubjectIncident), incidentID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
-	if err != nil {
-		return 0, err
-	}
-	var p struct {
-		OpID int64 `json:"op_id"`
-	}
-	_ = json.Unmarshal([]byte(payload), &p)
-	return p.OpID, nil
+	return id, err
 }
 
 func writeIncidentOp(

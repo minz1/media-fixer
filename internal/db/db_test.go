@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,42 @@ import (
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
 )
+
+func t20() time.Time { return time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC) }
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func openDB(t *testing.T, path string) *db.DB {
+	t.Helper()
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return d
+}
+
+func rawOpen(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	raw, err := sql.Open(
+		"sqlite",
+		path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_time_format=sqlite&_timezone=UTC",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	return raw
+}
+
+func mustExec(t *testing.T, raw execer, q string, args ...any) {
+	t.Helper()
+	if _, err := raw.ExecContext(context.Background(), q, args...); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
 
 func openTestDB(t *testing.T) *db.DB {
 	t.Helper()
@@ -400,96 +438,159 @@ func TestOpen_Idempotent(t *testing.T) {
 	lifecycletest.Incident(t, second, inc)
 }
 
-func TestOpen_BootstrapsLegacyDatabase(t *testing.T) {
+func TestOpen_FreshInitializesSchema26(t *testing.T) {
 	t.Parallel()
-	path := t.TempDir() + "/legacy.db"
-
-	// Build a fixture that looks exactly like what the pre-schema_version
-	// Open() produced: apply the base schema, then the four ALTER TABLE
-	// migrations, then dedup + the unique index — all unconditionally, with
-	// no schema_version bookkeeping at all. This is the real shape of the
-	// production database as it exists today.
-	raw, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustExec := func(q string) {
-		t.Helper()
-		if _, execErr := raw.Exec(q); execErr != nil {
-			t.Fatalf("legacy fixture setup: %v", execErr)
-		}
-	}
-	// discord_user_id is already part of the current incident_reporters
-	// CREATE TABLE (it was folded into the base schema at some point after
-	// the ALTER-based migration that originally added it), so only the three
-	// incidents.* columns still genuinely rely on the ALTER path here.
-	mustExec(db.LegacySchemaForTest)
-	mustExec(`ALTER TABLE incidents ADD COLUMN last_heartbeat DATETIME`)
-	mustExec(`ALTER TABLE incidents ADD COLUMN pending_outcome TEXT`)
-	mustExec(`ALTER TABLE incidents ADD COLUMN pending_outcome_next_check DATETIME`)
-	mustExec(db.LegacyDedupReportersByDiscordIDForTest)
-	mustExec(db.LegacyCreateReporterDiscordIndexForTest)
-	if closeErr := raw.Close(); closeErr != nil {
-		t.Fatal(closeErr)
-	}
-
-	d, err := db.Open(path)
-	if err != nil {
-		t.Fatalf("bootstrap against a legacy database should not error: %v", err)
-	}
-	t.Cleanup(func() { d.Close() })
-
+	d := openTestDB(t)
 	versions, err := d.SchemaVersionsForTest(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 1-6 are the reconciled legacy migrations this fixture simulates; 7-13
-	// are the new ones, which run unconditionally on top of any database
-	// (legacy or fresh) since they postdate schema_version.
-	want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26}
-	if len(versions) != len(want) {
-		t.Fatalf("schema_version after bootstrap: got %v, want %v", versions, want)
+	if !slices.Equal(versions, []int{26}) {
+		t.Fatalf("schema_version = %v, want [26]", versions)
 	}
-	for i, v := range want {
-		if versions[i] != v {
-			t.Fatalf("schema_version after bootstrap: got %v, want %v", versions, want)
-		}
-	}
-
-	// And the database is fully usable afterward.
-	inc := &db.Incident{Status: db.StatusOpen, Source: "discord", ReportedBy: "carol", What: "cant_play", Title: "Z"}
-	lifecycletest.Incident(t, d, inc)
 }
 
-func TestOpen_DetectsExistingForeignKeyViolations(t *testing.T) {
+func TestOpen_ExistingSchema26Succeeds(t *testing.T) {
 	t.Parallel()
-	path := t.TempDir() + "/legacy-orphan.db"
-
-	raw, err := sql.Open("sqlite", path)
+	path := filepath.Join(t.TempDir(), "prod-v26.db")
+	d, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, execErr := raw.Exec(db.LegacySchemaForTest); execErr != nil {
-		t.Fatal(execErr)
-	}
-	// Foreign keys were never enforced by the legacy Open() (see the dsn
-	// mismatch this whole migration exists to fix), so an orphaned child row
-	// like this could genuinely exist in a long-running production database.
-	const insertOrphan = `INSERT INTO actions_log (id, incident_id, action, triggered_by, status)
-		VALUES ('a1', 'does-not-exist', 'x', 'agent', 'applied')`
-	if _, execErr := raw.Exec(insertOrphan); execErr != nil {
-		t.Fatal(execErr)
-	}
-	if closeErr := raw.Close(); closeErr != nil {
-		t.Fatal(closeErr)
+	inc := &db.Incident{Status: db.StatusOpen, Source: "discord", ReportedBy: "carol", What: "cant_play", Title: "Z"}
+	lifecycletest.Incident(t, d, inc)
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
 	}
 
-	_, err = db.Open(path)
-	if err == nil {
-		t.Fatal("expected Open to fail loudly on a pre-existing foreign key violation, got nil error")
+	raw := rawOpen(t, path)
+	for v := 1; v < 26; v++ {
+		mustExec(t, raw, `INSERT INTO schema_version (version, name) VALUES (?, ?)`, v, "historical")
 	}
-	if !strings.Contains(err.Error(), "foreign_key_check") {
-		t.Errorf("error should mention foreign_key_check, got: %v", err)
+	if err = raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := db.Open(path)
+	if err != nil {
+		t.Fatalf("opening existing v26 database failed: %v", err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+
+	versions, err := reopened.SchemaVersionsForTest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 26 || versions[len(versions)-1] != 26 {
+		t.Fatalf("schema_version mutated on open: %v", versions)
+	}
+	got, err := reopened.GetIncident(context.Background(), inc.ID)
+	if err != nil || got.Title != "Z" {
+		t.Fatalf("existing incident = %+v, err = %v", got, err)
+	}
+}
+
+func TestOpen_RejectsUnsupportedSchemaVersion(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, path string)
+	}{
+		{
+			name: "older than 26",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				openDB(t, path).Close()
+				rawExec(t, path, `UPDATE schema_version SET version = 25 WHERE version = 26`)
+			},
+		},
+		{
+			name: "newer than 26",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				openDB(t, path).Close()
+				rawExec(t, path, `INSERT INTO schema_version (version, name) VALUES (27, 'future')`)
+			},
+		},
+		{
+			name: "empty schema_version",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				openDB(t, path).Close()
+				rawExec(t, path, `DELETE FROM schema_version`)
+			},
+		},
+		{
+			name: "legacy without schema_version",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				rawExec(t, path, `CREATE TABLE incidents (id TEXT PRIMARY KEY)`)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "bad.db")
+			tc.setup(t, path)
+			_, err := db.Open(path)
+			if err == nil {
+				t.Fatalf("expected Open to reject %s, got nil", tc.name)
+			}
+			if !strings.Contains(err.Error(), "26") {
+				t.Errorf("error should mention schema version 26, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpen_ForeignKeysOnForEveryConnection(t *testing.T) {
+	t.Parallel()
+	d := openDB(t, filepath.Join(t.TempDir(), "fk.db"))
+	fks, err := d.ForeignKeysPerConnForTest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fks, []int{1, 1, 1, 1, 1}) {
+		t.Fatalf("foreign_keys per connection %v", fks)
+	}
+}
+
+func TestOpen_HoldsSharedLock(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "shared.db")
+	first := openDB(t, path)
+	second := openDB(t, path)
+	if _, err := db.LockExclusiveForTest(path); !errors.Is(err, db.ErrLocked) {
+		t.Fatalf("exclusive lock while open: %v", err)
+	}
+	info, err := os.Stat(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("lock file mode %v", info.Mode().Perm())
+	}
+	first.Close()
+	second.Close()
+	release, err := db.LockExclusiveForTest(path)
+	if err != nil {
+		t.Fatalf("exclusive lock after close: %v", err)
+	}
+	release()
+}
+
+func TestOpen_FailsFastWhileExclusiveLockHeld(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "locked.db")
+	openDB(t, path).Close()
+	release, err := db.LockExclusiveForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err = db.Open(path); !errors.Is(err, db.ErrLocked) {
+		t.Fatalf("Open while exclusive lock held: %v", err)
 	}
 }
 
@@ -543,40 +644,6 @@ func TestSeerrIssues(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "12,13" {
 		t.Errorf("issue ids = %v, want [12 13]", got)
-	}
-}
-
-func TestSeerrIssuesMigration_CreatesTableOnExistingDB(t *testing.T) {
-	t.Parallel()
-	path := tempDBPath(t)
-	d, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.Close()
-	rawExec(t, path, `DROP TABLE incident_seerr_issues`, `DELETE FROM schema_version WHERE version = 14`)
-
-	d2, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d2.Close()
-	if _, err = d2.ListSeerrIssueIDs(context.Background(), "missing"); err != nil {
-		t.Errorf("table not recreated on an existing db: %v", err)
-	}
-}
-
-func TestMigration15_AddsLastReporterNoteAt(t *testing.T) {
-	t.Parallel()
-	path := tempDBPath(t)
-	d, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.Close()
-	got := rawQuery(t, path, `SELECT COUNT(*) FROM pragma_table_info('incidents') WHERE name = 'last_reporter_note_at'`)
-	if got != "1" {
-		t.Errorf("last_reporter_note_at columns = %s, want 1", got)
 	}
 }
 

@@ -2,35 +2,9 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"time"
 )
-
-const sweepTargetsSchema = `
-CREATE TABLE IF NOT EXISTS sweep_targets (
-	target        TEXT PRIMARY KEY,
-	series_id     INTEGER NOT NULL,
-	series_title  TEXT NOT NULL DEFAULT '',
-	season        INTEGER NOT NULL,
-	streak        INTEGER NOT NULL DEFAULT 0,
-	missing       INTEGER NOT NULL,
-	attempts      INTEGER NOT NULL DEFAULT 0,
-	last_attempt  DATETIME NOT NULL,
-	next_eligible DATETIME NOT NULL
-);
-`
-
-func sweepTargetsMigrations() []migration {
-	return []migration{{
-		version: migSweepTargets,
-		name:    "sweep_targets",
-		exec: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, sweepTargetsSchema)
-			return err
-		},
-	}}
-}
 
 type SweepTarget struct {
 	Target                            string

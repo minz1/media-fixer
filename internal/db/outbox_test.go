@@ -1,7 +1,6 @@
 package db_test
 
 import (
-	"bytes"
 	"context"
 	"path/filepath"
 	"slices"
@@ -127,49 +126,5 @@ func TestF9_PruneOutboxDropsFinishedRowsAfter30Days(t *testing.T) {
 	}
 	if got := dueKeys(t, d, t20()); !slices.Equal(got, []string{"pending", "old-sent", "old-gone"}) {
 		t.Fatalf("due after prune and re-enqueue %v, want pending kept and only the pruned keys free again", got)
-	}
-}
-
-func TestMigration26_UpDownUp(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fresh := filepath.Join(t.TempDir(), "fresh.db")
-	if err := db.MigrateUpToForTest(fresh, 25); err != nil {
-		t.Fatal(err)
-	}
-	want := master(t, rawOpen(t, fresh))
-
-	path := filepath.Join(t.TempDir(), "o.db")
-	d, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = d.EnqueueOutbox(ctx, outboxRow("k", t20())); err != nil {
-		t.Fatal(err)
-	}
-	d.Close()
-
-	var out bytes.Buffer
-	if err = db.MigrateDown(ctx, path, 26, &out); err != nil {
-		t.Fatal(err)
-	}
-	raw := rawOpen(t, path)
-	if got := master(t, raw); !slices.Equal(got, want) {
-		t.Fatalf("sqlite_master after down differs from a fresh v25:\n%v\n%v", got, want)
-	}
-	if v := maxVersion(t, raw); v != 25 {
-		t.Fatalf("version %d after down", v)
-	}
-	if !bytes.Contains(out.Bytes(), []byte("outbox rows dropped: 1")) {
-		t.Fatalf("down output %q", out.String())
-	}
-	raw.Close()
-
-	d = openDB(t, path)
-	if got := dueKeys(t, d, t20()); len(got) != 0 {
-		t.Fatalf("re-up kept rows %v", got)
-	}
-	if err = d.EnqueueOutbox(ctx, outboxRow("k2", t20())); err != nil {
-		t.Fatalf("enqueue after re-up: %v", err)
 	}
 }

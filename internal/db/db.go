@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,107 +41,6 @@ const readPoolSize = 4
 // the first).
 const busyTimeoutMS = 5000
 
-const schema = `
-CREATE TABLE IF NOT EXISTS incidents (
-	id                  TEXT PRIMARY KEY,
-	created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	updated_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	status              TEXT NOT NULL DEFAULT 'open',
-	source              TEXT NOT NULL,
-	reported_by         TEXT NOT NULL,
-	what                TEXT NOT NULL,
-	title               TEXT NOT NULL,
-	jellyfin_item_id    TEXT,
-	details             TEXT,
-	finding             TEXT,
-	recommended_actions TEXT,
-	action_count        INTEGER NOT NULL DEFAULT 0,
-	autonomous_locked   INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS incident_reporters (
-	incident_id     TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
-	reporter        TEXT NOT NULL,
-	source          TEXT NOT NULL,
-	discord_user_id TEXT,
-	reported_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	PRIMARY KEY (incident_id, reporter)
-);
-
-CREATE TABLE IF NOT EXISTS actions_log (
-	id           TEXT PRIMARY KEY,
-	incident_id  TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
-	action       TEXT NOT NULL,
-	params       TEXT,
-	triggered_by TEXT NOT NULL,
-	status       TEXT NOT NULL DEFAULT 'pending',
-	applied_at   DATETIME,
-	result       TEXT,
-	error        TEXT
-);
-
-CREATE TABLE IF NOT EXISTS settings (
-	key   TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-
-INSERT OR IGNORE INTO settings (key, value) VALUES ('autonomous_paused', 'false');
-
--- conversation_history and last_disruption below are dead in the running
--- application: migrations 10 and 11 drop them. They must stay in this base
--- schema anyway, because migration 8 reads both to backfill incident_events,
--- and on a fresh database migration 8 runs before 10/11. Deleting them here
--- would break new installs only, while every existing one kept working.
-CREATE TABLE IF NOT EXISTS conversation_history (
-	incident_id TEXT PRIMARY KEY REFERENCES incidents(id) ON DELETE CASCADE,
-	messages    TEXT NOT NULL,
-	updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- last_disruption is a single-row table (id is CHECK'd to 1) recording the most
--- recent service-wide disruptive action (restart_jellyfin, jellyfin_library_scan,
--- etc.) taken by any incident. A run starting shortly after one gets a note in its
--- prompt so it doesn't mistake that disruption's transient side effects for its
--- own incident's root cause. See Agent.disruptionNote.
-CREATE TABLE IF NOT EXISTS last_disruption (
-	id          INTEGER PRIMARY KEY CHECK (id = 1),
-	action      TEXT NOT NULL,
-	incident_id TEXT NOT NULL,
-	at          DATETIME NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
-CREATE INDEX IF NOT EXISTS idx_incidents_title  ON incidents(title);
-CREATE INDEX IF NOT EXISTS idx_actions_incident ON actions_log(incident_id);
-`
-
-// dedupReportersByDiscordID removes duplicate reporter rows for the same Discord
-// user within an incident (keeping the earliest), so a unique index can be built.
-// Rows without a discord_user_id are left alone — they dedup by the PK (reporter).
-const dedupReportersByDiscordID = `
-DELETE FROM incident_reporters
-WHERE discord_user_id IS NOT NULL AND discord_user_id != ''
-  AND rowid NOT IN (
-    SELECT MIN(rowid) FROM incident_reporters
-    WHERE discord_user_id IS NOT NULL AND discord_user_id != ''
-    GROUP BY incident_id, discord_user_id
-  );`
-
-// createReporterDiscordIndex enforces one row per (incident, Discord user) so that
-// AddReporter's INSERT OR IGNORE dedups the person at write time. It is partial:
-// non-empty discord_user_id only, so non-Discord reporters are unaffected.
-const createReporterDiscordIndex = `
-CREATE UNIQUE INDEX IF NOT EXISTS idx_reporters_discord
-ON incident_reporters(incident_id, discord_user_id)
-WHERE discord_user_id IS NOT NULL AND discord_user_id != '';`
-
-// DB wraps two [sql.DB] pools over the same SQLite file with schema
-// management and typed query methods. Splitting write/read matters because
-// SQLite only ever allows one writer at a time — write is capped at one
-// connection for that reason — while WAL mode (see dsn) lets any number of
-// readers run concurrently with that writer without blocking. Before this,
-// a single one-connection pool serialized everything, including long-lived
-// SSE readers, behind the agent's own writes.
 type DB struct {
 	write  *sql.DB
 	read   *sql.DB
@@ -181,7 +79,7 @@ func dsn(path string) string {
 // Open creates or opens the SQLite database at path, applying the schema and
 // running any migrations that haven't been applied yet.
 func Open(path string) (*DB, error) {
-	lock, err := takeLock(path, false)
+	lock, err := takeLock(path)
 	if err != nil {
 		return nil, err
 	}
@@ -211,10 +109,10 @@ func openLocked(path string) (*DB, error) {
 	}
 	read.SetMaxOpenConns(readPoolSize)
 
-	if err = migrate(ctx, write); err != nil {
+	if err = initOrVerifySchema(ctx, write); err != nil {
 		_ = write.Close()
 		_ = read.Close()
-		return nil, fmt.Errorf("migrate %s: %w", path, err)
+		return nil, fmt.Errorf("init schema %s: %w", path, err)
 	}
 
 	return &DB{
@@ -266,568 +164,10 @@ func runTx(ctx context.Context, conn *sql.DB, fn func(ctx context.Context, tx *s
 	return err
 }
 
-// normalizeTitle strips trailing " (YYYY)" year suffixes for fuzzy deduplication.
 func (d *DB) normalizeTitle(title string) string {
 	return strings.TrimSpace(d.yearRE.ReplaceAllString(title, ""))
 }
 
-// --- Schema migrations ---
-//
-// Migrations 1-6 recreate, verbatim, what Open used to do unconditionally on
-// every startup: apply the base schema, then four ALTER TABLE ADD COLUMNs,
-// then a one-time dedup + unique index. There was no schema_version table
-// before this, so the production database already has all six applied but
-// has never recorded that fact anywhere. Each carries an "already" check —
-// a structural marker (does the table/column/index exist) rather than a
-// trusted assumption — so bootstrapping against that database reconciles
-// correctly regardless of exactly which subset was actually applied,
-// without needing to guess a baseline version number. New migrations added
-// after this system exists (see internal/journal) need no "already" check:
-// schema_version alone is authoritative for them.
-const (
-	migBaseSchema                       = 1
-	migReportersDiscordUserID           = 2
-	migIncidentsLastHeartbeat           = 3
-	migIncidentsPendingOutcome          = 4
-	migIncidentsPendingOutcomeNextCheck = 5
-	migReportersDedupDiscordIndex       = 6
-	migIncidentEvents                   = 7
-	migBackfillIncidentEvents           = 8
-	migDropLastHeartbeat                = 9
-	migDropConversationHistory          = 10
-	migDropLastDisruption               = 11
-	migUTCTimestamps                    = 12
-	migIncidentsEscalationPlan          = 13
-	migIncidentSeerrIssues              = 14
-	migReporterNote                     = 15
-	migSweep                            = 16
-	migStuckQueue                       = 17
-	migDiscordCards                     = 18
-	migSweepTargets                     = 19
-	migBabysitExplanations              = 20
-	migStuckDownloads                   = 24
-)
-
-// utcTimestampColumns are every DATETIME column compared or ordered as text.
-// Dropped tables (conversation_history, last_disruption) are deliberately
-// absent — migrations 10 and 11 remove them before this runs.
-func utcTimestampColumns() [][2]string {
-	const incidentsTable = "incidents"
-	return [][2]string{
-		{incidentsTable, "created_at"},
-		{incidentsTable, "updated_at"},
-		{incidentsTable, "pending_outcome_next_check"},
-		{"incident_reporters", "reported_at"},
-		{"actions_log", "applied_at"},
-		{"incident_events", "at"},
-	}
-}
-
-// rewriteTimestampsAsUTC re-reads every stored timestamp through the driver
-// and writes it straight back, normalized to UTC.
-//
-// It has to round-trip through Go rather than run as a single UPDATE: the
-// values already in the database were written in Go's [time.Time.String]
-// layout ("2026-09-20 16:11:16.382 -0400 EDT"), which SQLite's own strftime
-// cannot parse at all — a SQL rewrite would return NULL for every real row
-// and quietly change nothing. The driver, by contrast, parses that layout
-// (see parseTimeString in modernc.org/sqlite) alongside the ISO-8601 ones, so
-// reading into a [time.Time] and writing it back re-encodes it in the format
-// timeFormatParam now pins.
-//
-// Values that do not parse as a time are left exactly as they are.
-func rewriteTimestampsAsUTC(ctx context.Context, tx *sql.Tx) error {
-	for _, tc := range utcTimestampColumns() {
-		table, col := tc[0], tc[1]
-		if err := rewriteColumnAsUTC(ctx, tx, table, col); err != nil {
-			return fmt.Errorf("%s.%s: %w", table, col, err)
-		}
-	}
-	return nil
-}
-
-// utcRewrite is one row's worth of pending work, collected before any write so
-// the read cursor is closed first.
-type utcRewrite struct {
-	rowID int64
-	at    time.Time
-}
-
-// collectTimestamps reads a column's parseable timestamps, closing the cursor
-// before any write runs against the same transaction.
-func collectTimestamps(ctx context.Context, tx *sql.Tx, table, col string) ([]utcRewrite, error) {
-	//nolint:gosec // G202: table and col come from utcTimestampColumns, never from input
-	rows, err := tx.QueryContext(ctx,
-		`SELECT rowid, `+col+` FROM `+table+` WHERE `+col+` IS NOT NULL`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var pending []utcRewrite
-	for rows.Next() {
-		var (
-			rowID int64
-			raw   any
-		)
-		if scanErr := rows.Scan(&rowID, &raw); scanErr != nil {
-			return nil, scanErr
-		}
-		// The driver hands back a [time.Time] for anything it recognized. A
-		// string here means it did not, so leave that row alone.
-		if t, ok := raw.(time.Time); ok {
-			pending = append(pending, utcRewrite{rowID: rowID, at: t.UTC()})
-		}
-	}
-	return pending, rows.Err()
-}
-
-func rewriteColumnAsUTC(ctx context.Context, tx *sql.Tx, table, col string) error {
-	pending, err := collectTimestamps(ctx, tx, table, col)
-	if err != nil {
-		return err
-	}
-	for _, p := range pending {
-		//nolint:gosec // G202: table and col come from utcTimestampColumns, never from input
-		stmt := `UPDATE ` + table + ` SET ` + col + ` = ? WHERE rowid = ?`
-		if _, err = tx.ExecContext(ctx, stmt, p.at, p.rowID); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-type migration struct {
-	version int
-	name    string
-	// already reports whether this migration's effect is already present in
-	// the database, for reconciling a pre-schema_version (legacy) database.
-	// nil means "not applicable" — always run exec, relying on its own
-	// idempotent SQL (IF NOT EXISTS, etc.); used for genuinely new
-	// migrations where schema_version is trusted outright.
-	already func(ctx context.Context, conn *sql.DB) (bool, error)
-	exec    func(ctx context.Context, tx *sql.Tx) error
-	rebuild bool
-}
-
-// migrations returns the full ordered list: the six legacy, pre-schema_version
-// migrations (see legacyMigrations) followed by the five that introduced the
-// event log (see eventLogMigrations). Split into two functions purely to stay
-// under a reasonable single-function length — they're one logical list.
-func migrations() []migration {
-	return slices.Concat(legacyMigrations(), eventLogMigrations(), stuckQueueMigrations(), discordCardsMigrations(),
-		sweepTargetsMigrations(), babysitMigrations(), lifecycleMigrations(),
-		operationsMigrations(), discordCardsRenderStateMigrations(), stuckDownloadsMigrations(), sweepMigrations(),
-		outboxMigrations())
-}
-
-func legacyMigrations() []migration {
-	return []migration{
-		{
-			version: migBaseSchema,
-			name:    "base_schema",
-			already: func(ctx context.Context, conn *sql.DB) (bool, error) { return tableExists(ctx, conn, "incidents") },
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, schema)
-				return err
-			},
-		},
-		{
-			version: migReportersDiscordUserID,
-			name:    "incident_reporters_discord_user_id",
-			already: func(ctx context.Context, conn *sql.DB) (bool, error) {
-				return columnExists(ctx, conn, "incident_reporters", "discord_user_id")
-			},
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `ALTER TABLE incident_reporters ADD COLUMN discord_user_id TEXT`)
-				return err
-			},
-		},
-		{
-			version: migIncidentsLastHeartbeat,
-			name:    "incidents_last_heartbeat",
-			already: func(ctx context.Context, conn *sql.DB) (bool, error) {
-				return columnExists(ctx, conn, "incidents", "last_heartbeat")
-			},
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `ALTER TABLE incidents ADD COLUMN last_heartbeat DATETIME`)
-				return err
-			},
-		},
-		{
-			version: migIncidentsPendingOutcome,
-			name:    "incidents_pending_outcome",
-			already: func(ctx context.Context, conn *sql.DB) (bool, error) {
-				return columnExists(ctx, conn, "incidents", "pending_outcome")
-			},
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `ALTER TABLE incidents ADD COLUMN pending_outcome TEXT`)
-				return err
-			},
-		},
-		{
-			version: migIncidentsPendingOutcomeNextCheck,
-			name:    "incidents_pending_outcome_next_check",
-			already: func(ctx context.Context, conn *sql.DB) (bool, error) {
-				return columnExists(ctx, conn, "incidents", "pending_outcome_next_check")
-			},
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `ALTER TABLE incidents ADD COLUMN pending_outcome_next_check DATETIME`)
-				return err
-			},
-		},
-		{
-			// A Discord user's identity for notification is discord_user_id, not
-			// the display-name text in the PK. This enforces one reporter row per
-			// (incident, Discord user) structurally so every reader dedups for
-			// free; the DELETE clears any pre-existing duplicates first, since the
-			// unique index fails to build otherwise.
-			version: migReportersDedupDiscordIndex,
-			name:    "incident_reporters_dedup_discord_index",
-			already: func(ctx context.Context, conn *sql.DB) (bool, error) {
-				return indexExists(ctx, conn, "idx_reporters_discord")
-			},
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				if _, err := tx.ExecContext(ctx, dedupReportersByDiscordID); err != nil {
-					return err
-				}
-				_, err := tx.ExecContext(ctx, createReporterDiscordIndex)
-				return err
-			},
-		},
-	}
-}
-
-// eventLogMigrations replace four hand-rolled, single-purpose mechanisms
-// (last_disruption, last_heartbeat, conversation_history, and
-// actions_log-re-reading for attempt history) with one append-only event log
-// that backs all of them plus the live dashboard, the full thought-process
-// transcript, and the JSON export (see internal/journal). None of these five
-// need an "already" check — unlike legacyMigrations, they postdate
-// schema_version, so it alone is authoritative for whether they've run.
-func eventLogMigrations() []migration {
-	return []migration{
-		{
-			version: migIncidentEvents,
-			name:    "incident_events",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, incidentEventsSchema)
-				return err
-			},
-		},
-		{
-			// Recovers what's actually recoverable from the pre-event-log schema:
-			// incident_created from incidents.created_at, reporter_added from
-			// incident_reporters, action_applied from actions_log (this alone is
-			// enough for the collapsed last_disruption query to keep working over
-			// historical data — see journal.LastDisruption), and one
-			// conversation_imported per incident that had a conversation_history
-			// row. conversation_history is keyed incident_id PRIMARY KEY and
-			// upserted, so every rerun already destroyed the previous run's
-			// conversation — only the latest one survives to backfill; per-round
-			// history for old incidents was never recoverable. Tagged
-			// source='backfill' throughout so the UI can label these timestamps
-			// approximate rather than claim a precision the data doesn't have.
-			version: migBackfillIncidentEvents,
-			name:    "backfill_incident_events",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				for _, q := range backfillIncidentEventsSQL() {
-					if _, err := tx.ExecContext(ctx, q); err != nil {
-						return err
-					}
-				}
-				return nil
-			},
-		},
-		{
-			version: migDropLastHeartbeat,
-			name:    "drop_last_heartbeat",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `ALTER TABLE incidents DROP COLUMN last_heartbeat`)
-				return err
-			},
-		},
-		{
-			version: migDropConversationHistory,
-			name:    "drop_conversation_history",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS conversation_history`)
-				return err
-			},
-		},
-		{
-			version: migDropLastDisruption,
-			name:    "drop_last_disruption",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS last_disruption`)
-				return err
-			},
-		},
-		{
-			version: migUTCTimestamps,
-			name:    "utc_timestamps",
-			exec:    rewriteTimestampsAsUTC,
-		},
-		{
-			version: migIncidentsEscalationPlan,
-			name:    "incidents_escalation_plan",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				for _, stmt := range []string{
-					`ALTER TABLE incidents ADD COLUMN escalation_plan TEXT`,
-					`ALTER TABLE incidents ADD COLUMN escalation_plan_at DATETIME`,
-				} {
-					if _, err := tx.ExecContext(ctx, stmt); err != nil {
-						return err
-					}
-				}
-				return nil
-			},
-		},
-		{
-			version: migIncidentSeerrIssues,
-			name:    "incident_seerr_issues",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS incident_seerr_issues (
-	incident_id TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
-	issue_id    TEXT NOT NULL,
-	added_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	PRIMARY KEY (incident_id, issue_id)
-)`)
-				return err
-			},
-		},
-		{
-			version: migReporterNote,
-			name:    "reporter_note",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `ALTER TABLE incidents ADD COLUMN last_reporter_note_at DATETIME`)
-				return err
-			},
-		},
-		{
-			version: migSweep,
-			name:    "sweep",
-			exec: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, sweepSchema)
-				return err
-			},
-		},
-	}
-}
-
-const incidentEventsSchema = `
-CREATE TABLE IF NOT EXISTS incident_events (
-	seq         INTEGER PRIMARY KEY AUTOINCREMENT,
-	incident_id TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
-	at          DATETIME NOT NULL,
-	kind        TEXT NOT NULL,
-	payload     TEXT NOT NULL,
-	source      TEXT NOT NULL DEFAULT 'live'
-);
-CREATE INDEX IF NOT EXISTS idx_events_incident_seq ON incident_events(incident_id, seq);
-CREATE INDEX IF NOT EXISTS idx_events_kind_at ON incident_events(kind, at);
-`
-
-// backfillIncidentEventsSQL recreates, from the tables that held it, every
-// event kind that can honestly be reconstructed from pre-event-log data. Run
-// once by the backfill_incident_events migration, in its own transaction, while
-// conversation_history and last_disruption still exist (both are dropped by
-// later migrations in the same list).
-func backfillIncidentEventsSQL() []string {
-	return []string{
-		`INSERT INTO incident_events (incident_id, at, kind, payload, source)
-	 SELECT id, created_at, 'incident_created',
-	        json_object('source', source, 'reported_by', reported_by, 'what', what, 'title', title),
-	        'backfill'
-	 FROM incidents ORDER BY created_at`,
-
-		`INSERT INTO incident_events (incident_id, at, kind, payload, source)
-	 SELECT incident_id, reported_at, 'reporter_added',
-	        json_object('reporter', reporter, 'source', source, 'discord_user_id', discord_user_id),
-	        'backfill'
-	 FROM incident_reporters ORDER BY reported_at`,
-
-		`INSERT INTO incident_events (incident_id, at, kind, payload, source)
-	 SELECT incident_id, COALESCE(applied_at, CURRENT_TIMESTAMP), 'action_applied',
-	        json_object('action', action, 'params', json(COALESCE(params, 'null')),
-	                     'triggered_by', triggered_by, 'status', status,
-	                     'result', COALESCE(result, ''), 'error', COALESCE(error, '')),
-	        'backfill'
-	 FROM actions_log ORDER BY applied_at`,
-
-		`INSERT INTO incident_events (incident_id, at, kind, payload, source)
-	 SELECT incident_id, updated_at, 'conversation_imported', json_object('messages', json(messages)), 'backfill'
-	 FROM conversation_history ORDER BY updated_at`,
-	}
-}
-
-const createSchemaVersionTable = `
-CREATE TABLE IF NOT EXISTS schema_version (
-	version    INTEGER PRIMARY KEY,
-	name       TEXT NOT NULL,
-	applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);`
-
-// migrate applies every migration not yet recorded in schema_version, each
-// in its own transaction (so a failure partway through never leaves a
-// migration half-applied and unrecorded, which would otherwise make it
-// silently re-run — and half-apply again — on the next restart).
-func migrate(ctx context.Context, write *sql.DB) error {
-	if _, err := write.ExecContext(ctx, createSchemaVersionTable); err != nil {
-		return fmt.Errorf("create schema_version: %w", err)
-	}
-
-	applied, err := loadAppliedVersions(ctx, write)
-	if err != nil {
-		return fmt.Errorf("read schema_version: %w", err)
-	}
-
-	for _, m := range migrations() {
-		if applied[m.version] {
-			continue
-		}
-		if applyErr := applyMigration(ctx, write, m); applyErr != nil {
-			return fmt.Errorf("migration %d (%s): %w", m.version, m.name, applyErr)
-		}
-	}
-	return nil
-}
-
-// loadAppliedVersions returns the set of migration versions already
-// recorded in schema_version.
-func loadAppliedVersions(ctx context.Context, write *sql.DB) (map[int]bool, error) {
-	rows, err := write.QueryContext(ctx, `SELECT version FROM schema_version`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	applied := map[int]bool{}
-	for rows.Next() {
-		var v int
-		if scanErr := rows.Scan(&v); scanErr != nil {
-			return nil, scanErr
-		}
-		applied[v] = true
-	}
-	return applied, rows.Err()
-}
-
-// applyMigration runs one migration's exec (unless its "already" check finds
-// the effect already present) and records it in schema_version, all inside a
-// single transaction.
-func applyMigration(ctx context.Context, write *sql.DB, m migration) error {
-	if m.rebuild {
-		return applyRebuild(ctx, write, m)
-	}
-	skipExec := false
-	if m.already != nil {
-		ok, err := m.already(ctx, write)
-		if err != nil {
-			return fmt.Errorf("check already-applied: %w", err)
-		}
-		skipExec = ok
-	}
-
-	// A legacy database's very first reconciliation is also the first time
-	// foreign-key enforcement has ever been turned on for it (Open's DSN
-	// never actually enabled it before — see dsn's doc comment). Verify
-	// there's nothing for the newly-enforced ON DELETE CASCADEs to trip over,
-	// rather than assume a clean history.
-	if m.version == migBaseSchema && skipExec {
-		if err := checkNoForeignKeyViolations(ctx, write); err != nil {
-			return err
-		}
-	}
-
-	return runTx(ctx, write, func(ctx context.Context, tx *sql.Tx) error {
-		if !skipExec {
-			if err := m.exec(ctx, tx); err != nil {
-				return err
-			}
-		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO schema_version (version, name) VALUES (?, ?)`, m.version, m.name)
-		return err
-	})
-}
-
-// checkNoForeignKeyViolations fails loudly if the database has rows that
-// violate a foreign key now being enforced for the first time, rather than
-// silently letting SQLite start rejecting writes that touch them.
-func checkNoForeignKeyViolations(ctx context.Context, conn *sql.DB) error {
-	rows, err := conn.QueryContext(ctx, `PRAGMA foreign_key_check`)
-	if err != nil {
-		return fmt.Errorf("foreign_key_check: %w", err)
-	}
-	defer rows.Close()
-	if rows.Next() {
-		return errors.New(
-			"foreign_key_check found existing violations; " +
-				"resolve orphaned rows before enabling foreign key enforcement")
-	}
-	return rows.Err()
-}
-
-// tableExists reports whether a table with this name exists in the database.
-func tableExists(ctx context.Context, conn *sql.DB, name string) (bool, error) {
-	var n int
-	err := conn.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name,
-	).Scan(&n)
-	return n > 0, err
-}
-
-// indexExists reports whether an index with this name exists in the database.
-func indexExists(ctx context.Context, conn *sql.DB, name string) (bool, error) {
-	var n int
-	err := conn.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name,
-	).Scan(&n)
-	return n > 0, err
-}
-
-// columnExists reports whether table has a column with this name, via
-// PRAGMA table_info rather than trying the ALTER and pattern-matching the
-// driver's "duplicate column name" error string. table is always one of a
-// fixed set of internal literals passed by migrations above, never user
-// input, so building the PRAGMA statement by concatenation is safe.
-func columnExists(ctx context.Context, conn *sql.DB, table, column string) (bool, error) {
-	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-
-	cols, err := rows.Columns()
-	if err != nil {
-		return false, err
-	}
-	dest := make([]any, len(cols))
-	nameIdx := -1
-	for i, c := range cols {
-		if c == "name" {
-			nameIdx = i
-		}
-		dest[i] = new(any)
-	}
-	if nameIdx < 0 {
-		return false, errors.New("PRAGMA table_info: no name column in result")
-	}
-	for rows.Next() {
-		if scanErr := rows.Scan(dest...); scanErr != nil {
-			return false, scanErr
-		}
-		if v, ok := (*dest[nameIdx].(*any)).(string); ok && v == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
-// --- Incidents ---
-
-// IncidentStatus is the lifecycle state of an incident.
 type IncidentStatus = lifecycle.State
 
 const (
@@ -1462,6 +802,59 @@ func (d *DB) EventsOfKindSince(ctx context.Context, kind string, since time.Time
 		SELECT seq, incident_id, at, kind, payload, source
 		FROM incident_events WHERE kind = ? AND at >= ? ORDER BY seq`,
 		kind, since.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEvents(rows)
+}
+
+func (d *DB) EventsByKinds(ctx context.Context, incidentID string, kinds ...string) ([]*Event, error) {
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	rawKinds, err := json.Marshal(kinds)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.read.QueryContext(ctx, `
+		SELECT seq, incident_id, at, kind, payload, source
+		FROM incident_events
+		WHERE incident_id = ? AND kind IN (SELECT value FROM json_each(?))
+		ORDER BY seq`,
+		incidentID, string(rawKinds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEvents(rows)
+}
+
+func (d *DB) EventsFromLatestKind(
+	ctx context.Context, incidentID string, anchorKinds, includeKinds []string,
+) ([]*Event, error) {
+	if len(includeKinds) == 0 {
+		return nil, nil
+	}
+	rawAnchors, err := json.Marshal(anchorKinds)
+	if err != nil {
+		return nil, err
+	}
+	rawIncludes, err := json.Marshal(includeKinds)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.read.QueryContext(ctx, `
+		SELECT seq, incident_id, at, kind, payload, source
+		FROM incident_events
+		WHERE incident_id = ?
+		  AND seq >= COALESCE((
+		      SELECT MAX(seq) FROM incident_events
+		      WHERE incident_id = ? AND kind IN (SELECT value FROM json_each(?))
+		  ), 0)
+		  AND kind IN (SELECT value FROM json_each(?))
+		ORDER BY seq`,
+		incidentID, incidentID, string(rawAnchors), string(rawIncludes))
 	if err != nil {
 		return nil, err
 	}

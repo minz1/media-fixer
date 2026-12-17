@@ -444,7 +444,9 @@ func (j *Journal) Conversation(ctx context.Context, incidentID string) ([]openai
 func (j *Journal) ConversationRun(
 	ctx context.Context, incidentID string,
 ) ([]openai.ChatCompletionMessage, int64, error) {
-	events, err := j.db.EventsSince(ctx, incidentID, 0)
+	anchors := []string{string(KindRunStarted), string(KindConversationImported)}
+	include := []string{string(KindRunStarted), string(KindLLMRound), string(KindConversationImported)}
+	events, err := j.db.EventsFromLatestKind(ctx, incidentID, anchors, include)
 	if err != nil {
 		return nil, 0, err
 	}

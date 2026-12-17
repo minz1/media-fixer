@@ -33,21 +33,9 @@ import (
 )
 
 func main() {
-	if code := exitCode(run()); code != 0 {
-		os.Exit(code)
+	if err := run(); err != nil {
+		os.Exit(1)
 	}
-}
-
-const exitDownRefused = 2
-
-func exitCode(err error) int {
-	switch {
-	case err == nil:
-		return 0
-	case errors.Is(err, db.ErrDownRefused):
-		return exitDownRefused
-	}
-	return 1
 }
 
 type agentBundle struct {
@@ -228,7 +216,6 @@ type app struct {
 
 func run() error {
 	cfgPath := flag.String("config", "/etc/media-fixer/config.toml", "path to TOML config file")
-	migrateDown := flag.Int("migrate-down", 0, "roll back this schema migration, print the counts and exit")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -236,13 +223,6 @@ func run() error {
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		log.Error("load config", "error", err)
-		return err
-	}
-
-	if *migrateDown != 0 {
-		if err = db.MigrateDown(context.Background(), cfg.DB.Path, *migrateDown, os.Stdout); err != nil {
-			log.Error("migrate down", "error", err)
-		}
 		return err
 	}
 

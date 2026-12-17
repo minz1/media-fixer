@@ -283,6 +283,80 @@ func TestD4_13_IndexStreamKeepsEventDuringFirstRender(t *testing.T) {
 	eventDuringFirstRender(t, "/media/events")
 }
 
+func TestStream_CoalescesAdjacentQueuedEvents(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path string
+	}{
+		{"incident", "/media/incidents/{id}/events"},
+		{"index", "/media/events"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, err := os.CreateTemp(t.TempDir(), "test-*.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+			database, err := db.Open(f.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { database.Close() })
+			discard := slog.New(slog.DiscardHandler)
+			jrnl := journal.New(database)
+			svc := incident.NewService(context.Background(), database, jrnl, nil, nil, nil, &stubNotifier{}, discard)
+			t.Cleanup(func() { stopService(t, svc) })
+			srv, err := server.New(":0", "/media", database, jrnl, svc, discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			inc := &db.Incident{
+				Status: db.StatusOpen, Source: "discord", ReportedBy: "tester", What: "cant_play", Title: "Burst",
+			}
+			lifecycletest.Incident(t, database, inc)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w := newGatedSSEWriter()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, strings.ReplaceAll(tc.path, "{id}", inc.ID), nil)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				srv.Handler().ServeHTTP(w, req)
+			}()
+
+			select {
+			case <-w.firstWrite:
+			case <-time.After(2 * time.Second):
+				close(w.proceed)
+				t.Fatal("first render never wrote")
+			}
+			for range 8 {
+				ev := &db.Event{
+					IncidentID: inc.ID, Kind: string(journal.KindStatusChanged), Payload: json.RawMessage(`{}`),
+				}
+				if err = jrnl.Append(context.Background(), ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(w.proceed)
+
+			if !w.waitFlushes(3) {
+				t.Fatal("coalesced burst never triggered a re-render")
+			}
+			select {
+			case <-w.flushes:
+				t.Fatal("queued burst events were not coalesced into a single re-render")
+			case <-time.After(sseQuietWindow):
+			}
+			cancel()
+			<-done
+		})
+	}
+}
+
 func TestD4_11_TranscriptPageKeepsStream(t *testing.T) {
 	t.Parallel()
 	srv, database := newDashboardTestServer(t)

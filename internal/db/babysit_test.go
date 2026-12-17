@@ -32,29 +32,3 @@ func TestBabysitExplanationRoundTrip(t *testing.T) {
 		t.Errorf("CreatedAt location = %v, want UTC", got.CreatedAt.Location())
 	}
 }
-
-func TestDB_Migration20_Additive(t *testing.T) {
-	t.Parallel()
-	path := tempDBPath(t)
-	d, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.Close()
-	if n := rawQuery(t, path, `SELECT COUNT(*) FROM sqlite_master WHERE name = 'babysit_explanations'`); n != "1" {
-		t.Fatalf("fresh db table count = %s", n)
-	}
-	rawExec(t, path, `DROP TABLE babysit_explanations`, `DELETE FROM schema_version WHERE version = 20`)
-
-	d2, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d2.Close()
-	if _, err = d2.GetBabysitExplanation(context.Background(), 1); !errors.Is(err, db.ErrNotFound) {
-		t.Errorf("table not recreated on a v19 db: %v", err)
-	}
-	if n := rawQuery(t, path, `SELECT COUNT(*) FROM schema_version WHERE version = 20`); n != "1" {
-		t.Errorf("version 20 rows = %s", n)
-	}
-}

@@ -235,39 +235,31 @@ func TestSnapshotOp_FromLatestStatusChanged(t *testing.T) {
 	}
 }
 
-func TestSnapshotOp_P3EraEventIsNil(t *testing.T) {
+func TestSnapshotOp_IgnoresForeignSubjectOps(t *testing.T) {
 	t.Parallel()
 	d := openTestDB(t)
-	ctx := context.Background()
-	s := claimed(t, d, "P3 era")
-	approveWithOp(t, d, s.ID, replaceSpecFor(s.ID))
-	err := d.ExecForTest(ctx, `INSERT INTO incident_events (incident_id, at, kind, payload)
-		VALUES (?, ?, 'status_changed', '{"status":"executing_plan","version":99}')`, s.ID, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if seen, _ := seenOp(t, d, s.ID); seen != nil {
-		t.Fatalf("loaded %+v", seen)
+	s := claimed(t, d, "Foreign op")
+	newOp(t, d, replaceSpecFor("someone-else"))
+	newOp(t, d, regrabSpecFor(s.ID))
+	if seen, running := seenOp(t, d, s.ID); seen != nil || running {
+		t.Fatalf("loaded foreign op: %+v running=%v", seen, running)
 	}
 }
 
-func TestSnapshotOp_ForeignOrMissingIDIsNil(t *testing.T) {
+func TestSnapshotOp_NilOutsideActiveOpStates(t *testing.T) {
 	t.Parallel()
 	d := openTestDB(t)
-	ctx := context.Background()
-	s := claimed(t, d, "Missing op")
-	approveWithOp(t, d, s.ID, replaceSpecFor(s.ID))
-	other := newOp(t, d, replaceSpecFor("someone-else"))
-	for _, id := range []int64{999, other.ID} {
-		err := d.ExecForTest(ctx, `INSERT INTO incident_events (incident_id, at, kind, payload)
-			VALUES (?, ?, 'status_changed', json_object('status', 'executing_plan', 'version', 98, 'op_id', ?))`,
-			s.ID, time.Now(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if seen, _ := seenOp(t, d, s.ID); seen != nil {
-			t.Fatalf("op %d loaded %+v", id, seen)
-		}
+	s := claimed(t, d, "Inactive state")
+	_, id := approveWithOp(t, d, s.ID, replaceSpecFor(s.ID))
+	finishDone(t, d, id)
+	_, err := d.ApplyIncident(context.Background(), s.ID, force(func(n *lifecycle.Snapshot) {
+		n.Status, n.Plan, n.Op = lifecycle.Resolved, nil, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen, running := seenOp(t, d, s.ID); seen != nil || running {
+		t.Fatalf("loaded op for resolved incident: %+v running=%v", seen, running)
 	}
 }
 
@@ -299,9 +291,6 @@ func TestApprove_BuildErrorShowsNoOldOpLine(t *testing.T) {
 	}
 	pointAt(t, d, s.ID, lifecycle.ManualTestNeeded, lifecycle.ReasonPlanFailed, old)
 	cur := snap(t, d, s.ID)
-	if seen, _ := seenOp(t, d, s.ID); seen == nil || seen.ID != old.ID {
-		t.Fatalf("setup: %+v", seen)
-	}
 	a, err := d.ApplyIncident(context.Background(), s.ID, next(lifecycle.Event{
 		Kind: lifecycle.OwnerApprove, Version: cur.Version, HasVersion: true, PlanFP: cur.Plan.FP,
 		BuildErr: "no such file",

@@ -7,27 +7,6 @@ import (
 	"time"
 )
 
-const babysitSchema = `
-CREATE TABLE IF NOT EXISTS babysit_explanations (
-	series_id   INTEGER PRIMARY KEY,
-	fingerprint TEXT NOT NULL,
-	text        TEXT NOT NULL,
-	model       TEXT NOT NULL,
-	created_at  DATETIME NOT NULL
-);
-`
-
-func babysitMigrations() []migration {
-	return []migration{{
-		version: migBabysitExplanations,
-		name:    "babysit_explanations",
-		exec: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, babysitSchema)
-			return err
-		},
-	}}
-}
-
 type BabysitExplanation struct {
 	SeriesID    int
 	Fingerprint string

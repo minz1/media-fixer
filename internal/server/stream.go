@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/minz1/mediafixer/internal/db"
 )
 
 // sseKeepAliveInterval bounds how long an idle SSE connection goes without a
@@ -109,6 +112,12 @@ func (s *Server) dashboardEvents(w http.ResponseWriter, r *http.Request) {
 			hxPartial("incidents-list", list.String()), hxPartial("pause-toggle", toggle.String()),
 		}, "\n"))
 	}
+	s.serveSSE(ctx, w, flush, ch, render)
+}
+
+func (s *Server) serveSSE(
+	ctx context.Context, w http.ResponseWriter, flush func(), ch <-chan *db.Event, render func(),
+) {
 	render()
 
 	ticker := time.NewTicker(sseKeepAliveInterval)
@@ -121,12 +130,25 @@ func (s *Server) dashboardEvents(w http.ResponseWriter, r *http.Request) {
 		case <-s.shutdown:
 			return
 		case _, chOK := <-ch:
-			if !chOK {
+			if !chOK || !drainEvents(ch) {
 				return
 			}
 			render()
 		case <-ticker.C:
 			writeSSEComment(w, flush, "keep-alive")
+		}
+	}
+}
+
+func drainEvents(ch <-chan *db.Event) bool {
+	for {
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				return false
+			}
+		default:
+			return true
 		}
 	}
 }
@@ -169,26 +191,7 @@ func (s *Server) incidentEvents(w http.ResponseWriter, r *http.Request) {
 			writeSSEEvent(w, flush, combined)
 		}
 	}
-	render()
-
-	ticker := time.NewTicker(sseKeepAliveInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.shutdown:
-			return
-		case _, chOK := <-ch:
-			if !chOK {
-				return
-			}
-			render()
-		case <-ticker.C:
-			writeSSEComment(w, flush, "keep-alive")
-		}
-	}
+	s.serveSSE(ctx, w, flush, ch, render)
 }
 
 // renderIncidentFragments executes the live regions of the incident page (or,

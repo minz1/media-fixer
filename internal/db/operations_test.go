@@ -2,11 +2,9 @@ package db_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,12 +95,10 @@ func putRow(raw execer, r opRow) error {
 	return err
 }
 
-func TestMigration22_CreatesTableWithChecks(t *testing.T) {
+func TestOperations_TableChecks(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "checks.db")
-	if err := db.MigrateUpToForTest(path, 22); err != nil {
-		t.Fatal(err)
-	}
+	openDB(t, path).Close()
 	conn := rawOpen(t, path)
 	if err := putRow(conn, goodRow()); err != nil {
 		t.Fatalf("good row: %v", err)
@@ -149,101 +145,6 @@ func checkRunningIndex(t *testing.T, conn execer) {
 			t.Errorf("done op refused: %v", err)
 		}
 	}
-}
-
-func TestMigration22_PreviousBinaryIgnoresIt(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "v22.db")
-	d := openDB(t, path)
-	spec := replaceSpecFor("inc-1")
-	op := newOp(t, d, spec)
-	versions, err := d.SchemaVersionsForTest(context.Background())
-	if err != nil || !slices.Contains(versions, 22) {
-		t.Fatalf("versions %v %v", versions, err)
-	}
-	d.Close()
-	ran, err := db.MigrateTruncatedForTest(path, 21)
-	if err != nil || len(ran) != 0 {
-		t.Fatalf("truncated list ran %v: %v", ran, err)
-	}
-	raw := rawOpen(t, path)
-	for _, q := range []string{
-		`SELECT count(*) FROM incidents`, `SELECT count(*) FROM stuck_queue_downloads`,
-		`SELECT count(*) FROM incident_events`,
-	} {
-		var n int
-		if err = raw.QueryRowContext(context.Background(), q).Scan(&n); err != nil {
-			t.Errorf("%s: %v", q, err)
-		}
-	}
-	var n int
-	mustScan(t, raw, `SELECT count(*) FROM operations WHERE id = ?`, &n, op.ID)
-	if n != 1 {
-		t.Errorf("op row count %d", n)
-	}
-}
-
-func mustScan(t *testing.T, raw interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}, q string, dst *int, args ...any) {
-	t.Helper()
-	if err := raw.QueryRowContext(context.Background(), q, args...).Scan(dst); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestMigration22_SyntheticSnapshotShape(t *testing.T) {
-	t.Parallel()
-	path, raw := schema20(t)
-	insertAll(t, raw, syntheticRows())
-	if _, err := db.MigrateTruncatedForTest(path, 21); err != nil {
-		t.Fatal(err)
-	}
-	before := tableCounts(t, raw)
-	openDB(t, path)
-	after := tableCounts(t, raw)
-	if after["operations"] != 0 {
-		t.Errorf("operations has %d rows", after["operations"])
-	}
-	delete(after, "operations")
-	delete(after, "stuck_downloads")
-	delete(after, "notify_outbox")
-	delete(after, "schema_version")
-	delete(before, "schema_version")
-	if !reflect.DeepEqual(before, after) {
-		t.Errorf("counts changed: %v -> %v", before, after)
-	}
-}
-
-func tableCounts(t *testing.T, raw interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}) map[string]int {
-	t.Helper()
-	rows, err := raw.QueryContext(context.Background(),
-		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var names []string
-	for rows.Next() {
-		var n string
-		if err = rows.Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, n)
-	}
-	if err = rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]int{}
-	for _, n := range names {
-		var c int
-		mustScan(t, raw, `SELECT count(*) FROM "`+n+`"`, &c)
-		out[n] = c
-	}
-	return out
 }
 
 func TestApplyOperation_ChecksBeforeWrite(t *testing.T) {

@@ -11,51 +11,6 @@ import (
 	"github.com/minz1/mediafixer/internal/operation"
 )
 
-const migOperations = 22
-
-const operationsTableDDL = `CREATE TABLE operations (
-	id           INTEGER PRIMARY KEY AUTOINCREMENT,
-	subject_kind TEXT     NOT NULL CHECK (subject_kind IN ('incident', 'download')),
-	subject_id   TEXT     NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 200),
-	kind         TEXT     NOT NULL CHECK (kind IN ('replace', 'torrent_readd', 'regrab')),
-	title        TEXT     NOT NULL DEFAULT '',
-	source       TEXT     NOT NULL CHECK (json_valid(source)),
-	steps        TEXT     NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array'
-	                                      AND json_array_length(steps) BETWEEN 1 AND 2000),
-	results      TEXT     NOT NULL CHECK (json_valid(results) AND json_type(results) = 'array'),
-	step_index   INTEGER  NOT NULL CHECK (step_index >= 0),
-	status       TEXT     NOT NULL CHECK (status IN ('running', 'done', 'failed_at_step')),
-	cause        TEXT     NOT NULL DEFAULT '' CHECK (cause IN ('', 'error', 'restart', 'store')),
-	version      INTEGER  NOT NULL DEFAULT 0 CHECK (version >= 0),
-	created_at   DATETIME NOT NULL,
-	updated_at   DATETIME NOT NULL,
-	CONSTRAINT operations_results_len CHECK (json_array_length(results) = json_array_length(steps)),
-	CONSTRAINT operations_index_range CHECK (step_index < json_array_length(steps)),
-	CONSTRAINT operations_cause_iff_failed CHECK ((status = 'failed_at_step') = (cause <> '')),
-	CONSTRAINT operations_done_at_last CHECK (status <> 'done' OR step_index = json_array_length(steps) - 1),
-	CONSTRAINT operations_regrab_download CHECK ((kind = 'regrab') = (subject_kind = 'download'))
-)`
-
-const operationsSubjectIndexDDL = `CREATE INDEX operations_subject ON operations (subject_kind, subject_id, id)`
-
-const operationsOneRunningDDL = `CREATE UNIQUE INDEX operations_one_running
-	ON operations (subject_kind, subject_id) WHERE status = 'running'`
-
-func operationsMigrations() []migration {
-	return []migration{{
-		version: migOperations,
-		name:    "operations",
-		exec: func(ctx context.Context, tx *sql.Tx) error {
-			for _, q := range []string{operationsTableDDL, operationsSubjectIndexDDL, operationsOneRunningDDL} {
-				if _, err := tx.ExecContext(ctx, q); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	}}
-}
-
 const operationColumns = `id, subject_kind, subject_id, kind, title, source, steps, results, step_index, status,
 	cause, version, created_at, updated_at`
 

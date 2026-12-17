@@ -13,21 +13,6 @@ import (
 
 const BabysitTrigger = "babysit:"
 
-const sweepSchema = `
-CREATE TABLE IF NOT EXISTS sweep_runs (id INTEGER PRIMARY KEY, trigger TEXT NOT NULL, dry INTEGER NOT NULL,
-  started_at DATETIME NOT NULL, finished_at DATETIME, status TEXT NOT NULL, reason TEXT, counts TEXT);
-CREATE TABLE IF NOT EXISTS sweep_items (id INTEGER PRIMARY KEY,
-  run_id INTEGER NOT NULL REFERENCES sweep_runs(id) ON DELETE CASCADE,
-  target TEXT NOT NULL, series_id INTEGER NOT NULL, series_title TEXT NOT NULL, season INTEGER,
-  episodes TEXT, release_title TEXT, indexer TEXT, download_id TEXT, result TEXT NOT NULL,
-  lookup_results INTEGER, lookup_ms INTEGER, at DATETIME NOT NULL);
-CREATE TABLE IF NOT EXISTS sweep_refused (id INTEGER PRIMARY KEY, title_key TEXT NOT NULL, release_title TEXT NOT NULL,
-  indexer TEXT NOT NULL, refused_at DATETIME NOT NULL, reason TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS sweep_items_run ON sweep_items(run_id);
-CREATE INDEX IF NOT EXISTS sweep_items_target ON sweep_items(target, at);
-CREATE INDEX IF NOT EXISTS sweep_refused_key ON sweep_refused(title_key, refused_at);
-`
-
 type SweepRun struct {
 	ID         int64
 	Trigger    string
@@ -475,34 +460,9 @@ func (d *DB) LiveSearchesSince(ctx context.Context, since time.Time) (int, bool,
 	return searched, crashed > 0, err
 }
 
-const migSweepRefusalCode = 25
-
-const sweepRefusalAlter = `ALTER TABLE sweep_refused ADD COLUMN code TEXT
-  CHECK (code IS NULL OR code IN ('torrent_blocked', 'provider_error', 'other'))`
-
-const sweepRefusalCaseFrozen = `CASE WHEN instr(reason, 'torrent_blocked') > 0 THEN 'torrent_blocked'
-       WHEN instr(reason, 'provider_error') > 0 THEN 'provider_error'
-       ELSE 'other' END`
-
-const sweepRefusalBackfill = `UPDATE sweep_refused SET code = ` + sweepRefusalCaseFrozen + ` WHERE code IS NULL`
-
 const refusalCodeSQL = `CASE WHEN instr(reason, 'torrent_blocked') > 0 THEN 'torrent_blocked'
        WHEN instr(reason, 'provider_error') > 0 THEN 'provider_error'
        ELSE 'other' END`
-
-func sweepMigrations() []migration {
-	return []migration{{
-		version: migSweepRefusalCode,
-		name:    "sweep_refused_code",
-		exec: func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, sweepRefusalAlter); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, sweepRefusalBackfill)
-			return err
-		},
-	}}
-}
 
 func (d *DB) PruneSweepRefused(ctx context.Context, now time.Time) error {
 	return runTx(ctx, d.write, func(ctx context.Context, tx *sql.Tx) error {

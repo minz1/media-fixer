@@ -218,15 +218,11 @@ func incidentIDParam(r *http.Request) string {
 // live) so all three ever build this data one way. full controls how much
 // of the transcript the template shows — see transcriptTurn's doc comment.
 func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool) (map[string]any, error) {
-	inc, err := s.db.GetIncident(ctx, id)
+	inc, snap, err := s.db.IncidentCardView(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	actions, _ := s.db.ListActions(ctx, id)
-	// PendingOutcome is nil (not an error) when the incident has no async
-	// fix in flight/escalated — GetPendingOutcome's db.ErrNotFound is exactly
-	// that case, so the template's {{if .PendingOutcome}} just sees nothing.
-	pendingOutcome, _ := s.db.GetPendingOutcome(ctx, id)
 
 	var turns []transcriptTurn
 	var run int64
@@ -244,19 +240,15 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 	paused := s.isPaused(ctx)
 
 	timers, _ := incident.LoadTimers(ctx, s.db)
-	snap, err := s.db.GetIncidentSnapshotWithOp(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	availableActions := s.svc.Actions(ctx, snap)
 
 	return map[string]any{
 		"Owner":             s.ownerView(ctx, snap, availableActions),
-		"StoredPreview":     s.storedPreview(ctx, snap, availableActions),
+		"StoredPreview":     s.storedPreview(snap, availableActions),
 		"KeepSearchingSpan": "up to " + incident.KeepSearchingSpan(timers.KeepSearchingDays),
 		"Incident":          inc,
 		"Actions":           actions,
-		"PendingOutcome":    pendingOutcome,
+		"PendingOutcome":    snap.Download,
 		"Finding":           diagnosticResultOrNil(inc.Finding),
 		"Transcript":        shown,
 		"EarlierSteps":      hidden,
@@ -505,7 +497,6 @@ func (s *Server) readabilityFields(ctx context.Context, id string, rp *client.Re
 }
 
 func (s *Server) storedPreview(
-	ctx context.Context,
 	snap lifecycle.Snapshot,
 	actions []lifecycle.Action,
 ) map[string]any {
@@ -518,8 +509,13 @@ func (s *Server) storedPreview(
 	}
 	if snap.Finding.EscalateAction == agent.EscalateRemoveAndSearch {
 		var rp client.ReplacePlan
-		if json.Unmarshal(snap.Plan.JSON, &rp) == nil {
-			s.readabilityFields(ctx, snap.ID, &rp, data)
+		if json.Unmarshal(snap.Plan.JSON, &rp) == nil && rp.Readability != nil {
+			data["ReadableFile"] = rp.Readability.ReadableFile
+			data["ReadabilityUnknown"] = !rp.Readability.Checked
+			if snap.What == agent.WhatStuckRead {
+				data["StuckRead"] = true
+			}
+			data["Reason"] = rp.Reason
 		}
 	}
 	return data

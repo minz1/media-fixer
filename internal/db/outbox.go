@@ -4,44 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
-	"io"
 	"strconv"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
 )
-
-const migNotifyOutbox = 26
-
-const notifyOutboxSchema = `
-CREATE TABLE notify_outbox (
-	id          INTEGER PRIMARY KEY,
-	key         TEXT NOT NULL UNIQUE,
-	incident_id TEXT,
-	target      TEXT NOT NULL,
-	kind        TEXT NOT NULL,
-	body        TEXT NOT NULL,
-	created_at  DATETIME NOT NULL,
-	next_at     DATETIME NOT NULL,
-	attempts    INTEGER NOT NULL DEFAULT 0,
-	sent_at     DATETIME,
-	gave_up_at  DATETIME,
-	last_error  TEXT
-);
-CREATE INDEX notify_outbox_due ON notify_outbox(next_at) WHERE sent_at IS NULL AND gave_up_at IS NULL;
-ALTER TABLE incidents ADD COLUMN last_seerr_note_at DATETIME;`
-
-func outboxMigrations() []migration {
-	return []migration{{
-		version: migNotifyOutbox,
-		name:    "notify_outbox",
-		exec: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, notifyOutboxSchema)
-			return err
-		},
-	}}
-}
 
 type OutboxRow struct {
 	ID                                  int64
@@ -164,51 +131,6 @@ func (d *DB) SetOwnerDigestCursor(ctx context.Context, id int64) error {
 func (d *DB) execOutbox(ctx context.Context, q string, args ...any) error {
 	_, err := d.write.ExecContext(ctx, q, args...)
 	return err
-}
-
-func migrateDown26On(ctx context.Context, conn *sql.Conn, path string, out io.Writer) error {
-	if err := exclusiveGuard(ctx, conn); err != nil {
-		return err
-	}
-	var maxVersion sql.NullInt64
-	if err := conn.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&maxVersion); err != nil {
-		return fmt.Errorf("%w: read schema_version: %w", ErrDownRefused, err)
-	}
-	switch {
-	case maxVersion.Int64 == migSweepRefusalCode:
-		_, _ = fmt.Fprintln(out, "already at schema 25")
-		return nil
-	case maxVersion.Int64 != migNotifyOutbox:
-		return fmt.Errorf("%w: migration %d is applied; 26 must be the newest to roll it back",
-			ErrDownRefused, maxVersion.Int64)
-	}
-	var total, pending int
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(sent_at IS NULL AND gave_up_at IS NULL), 0)
-		FROM notify_outbox`).Scan(&total, &pending); err != nil {
-		return err
-	}
-	backup, err := backupInto(ctx, conn, path, migNotifyOutbox)
-	if err != nil {
-		return err
-	}
-	err = runConnTx(ctx, conn, func(ctx context.Context, tx *sql.Tx) error {
-		for _, q := range []string{
-			`DROP TABLE notify_outbox`,
-			`ALTER TABLE incidents DROP COLUMN last_seerr_note_at`,
-			`DELETE FROM schema_version WHERE version = 26`,
-		} {
-			if _, xerr := tx.ExecContext(ctx, q); xerr != nil {
-				return xerr
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("migrate down 26 (backup %s): %w", backup, err)
-	}
-	_, _ = fmt.Fprintf(out, "outbox rows dropped: %d (undelivered %d)\nschema_version max: 25\nbackup: %s\n",
-		total, pending, backup)
-	return nil
 }
 
 type Note struct {

@@ -529,3 +529,103 @@ func TestRS2_AttemptsSince(t *testing.T) {
 		t.Fatalf("attempts = %+v", got)
 	}
 }
+
+func TestConversationRun_ReturnsLatestAnchorSeqAndSkipsEarlierRuns(t *testing.T) {
+	t.Parallel()
+	j, d := openTestJournal(t)
+	ctx := context.Background()
+	inc := mustCreateIncident(t, d, "T")
+
+	imported := &db.Event{
+		IncidentID: inc.ID,
+		Kind:       string(journal.KindConversationImported),
+		Payload:    []byte(`{"messages":[{"role":"user","content":"imported"}]}`),
+	}
+	if err := j.Append(ctx, imported); err != nil {
+		t.Fatal(err)
+	}
+	msgs, seq, err := j.ConversationRun(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seq != imported.Seq || len(msgs) != 1 || msgs[0].Content != "imported" {
+		t.Fatalf("imported conv = (%+v, %d), want seq %d", msgs, seq, imported.Seq)
+	}
+
+	if err = j.RunStarted(ctx, inc.ID, []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleUser, Content: "run-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.LLMRound(ctx, inc.ID, 0,
+		openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: "run-1-r0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.RunFinished(ctx, inc.ID, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.RunStarted(ctx, inc.ID, []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleUser, Content: "run-2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.LLMRound(ctx, inc.ID, 0,
+		openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: "run-2-r0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	allEvents, err := j.Events(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantSeq int64
+	for _, e := range allEvents {
+		if e.Kind == string(journal.KindRunStarted) {
+			wantSeq = e.Seq
+		}
+	}
+
+	msgs, seq, err = j.ConversationRun(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seq != wantSeq || len(msgs) != 2 || msgs[0].Content != "run-2" || msgs[1].Content != "run-2-r0" {
+		t.Fatalf("latest conv = (%+v, %d), want seq %d and run-2 messages", msgs, seq, wantSeq)
+	}
+}
+
+func TestActionAttempts_FiltersUnrelatedEventsInSQL(t *testing.T) {
+	t.Parallel()
+	j, d := openTestJournal(t)
+	ctx := context.Background()
+	inc := mustCreateIncident(t, d, "T")
+
+	if err := j.RunStarted(ctx, inc.ID, []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleUser, Content: "huge seed"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.LLMRound(ctx, inc.ID, 0,
+		openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: "huge round"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	att, err := journal.ActionAttemptedEvent(inc.ID, 2, "refresh_links", map[string]any{"k": "v"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = j.Append(ctx, att); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.RunFinished(ctx, inc.ID, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := j.ActionAttempts(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Attempts) != 1 || got.Attempts[0].Tool != "refresh_links" || len(got.Applied) != 0 ||
+		got.OwnerRerun != 0 {
+		t.Fatalf("ActionAttempts = %+v", got)
+	}
+}

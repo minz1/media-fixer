@@ -34,38 +34,6 @@ func refusedCodes(t *testing.T, d *db.DB, since time.Time) map[string]sweepstate
 	return out
 }
 
-func TestMigration25_BackfillFromReason(t *testing.T) {
-	t.Parallel()
-	d := openTestDB(t)
-	ctx := context.Background()
-	cases := []struct {
-		key, reason string
-		want        sweepstate.RefusalCode
-	}{
-		{"torrent", "500 x code=torrent_blocked", sweepstate.TorrentBlocked},
-		{"provider", "502 x code=provider_error", sweepstate.ProviderError},
-		{"both", "500 provider_error then torrent_blocked", sweepstate.TorrentBlocked},
-		{"plain", `500 {"message":"x"}`, sweepstate.OtherRefusal},
-		{"timeout", "Post https://x/release: context deadline exceeded", sweepstate.OtherRefusal},
-		{"empty", "", sweepstate.OtherRefusal},
-	}
-	for _, c := range cases {
-		insertOldRefused(t, d, c.key, c.reason, sweepT0())
-	}
-	if err := d.BackfillRefusalCodesForTest(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got := refusedCodes(t, d, sweepT0().Add(-time.Hour))
-	for _, c := range cases {
-		if got[c.key] != c.want {
-			t.Errorf("%s: code = %q, want %q", c.key, got[c.key], c.want)
-		}
-	}
-	if n := rawCount(t, d, `SELECT COUNT(*) FROM sweep_refused WHERE code IS NULL`); n != 0 {
-		t.Errorf("rows with NULL code after the backfill = %d", n)
-	}
-}
-
 func rawCount(t *testing.T, d *db.DB, query string) int {
 	t.Helper()
 	n, err := d.QueryIntForTest(context.Background(), query)
@@ -137,14 +105,6 @@ func TestMigration25_CodeSetMatchesSweepstate(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("CHECK set = %v, want %v", got, want)
-	}
-}
-
-func TestMigration25_CaseMatchesReadPath(t *testing.T) {
-	t.Parallel()
-	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	if got, want := norm(db.MigrationRefusalCaseForTest), norm(db.RefusalCodeSQLForTest); got != want {
-		t.Errorf("migration CASE = %q, read path = %q", got, want)
 	}
 }
 

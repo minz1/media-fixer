@@ -56,7 +56,8 @@ func OwnerRerunEvent(incidentID string, generation int64) (*db.Event, error) {
 }
 
 func (j *Journal) ActionAttempts(ctx context.Context, incidentID string) (AttemptLog, error) {
-	events, err := j.db.EventsSince(ctx, incidentID, 0)
+	events, err := j.db.EventsByKinds(ctx, incidentID,
+		string(KindActionAttempted), string(KindActionApplied), string(KindOwnerRerun))
 	if err != nil {
 		return AttemptLog{}, err
 	}
