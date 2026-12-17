@@ -10,9 +10,9 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 func openTestJournal(t *testing.T) (*journal.Journal, *db.DB) {

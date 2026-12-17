@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/livecheck"
+	"github.com/minz1/mendarr/internal/livecheck"
 )
 
 // selftestIndex renders the /selftest page: the last cached report (if any)

@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 type recorder struct {

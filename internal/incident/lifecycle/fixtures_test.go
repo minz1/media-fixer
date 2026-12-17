@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 func base() time.Time { return time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC) }

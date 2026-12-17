@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 // TestToolRegistry_UniqueNames catches a copy-paste duplicate tool entry —

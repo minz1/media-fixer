@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func TestStuckCard_CapsAtLimits(t *testing.T) {

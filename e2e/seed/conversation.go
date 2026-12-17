@@ -7,8 +7,8 @@ import (
 
 	"github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 type step struct {
@@ -45,7 +45,7 @@ func conversation(title string) script {
 	seed := []openai.ChatCompletionMessage{
 		{
 			Role: openai.ChatMessageRoleSystem,
-			Content: "You are media-fixer, a diagnostic agent for Sonarr/Radarr/Plex.\n" +
+			Content: "You are mendarr, a diagnostic agent for Sonarr/Radarr/Plex.\n" +
 				"Investigate the report with the tools provided. Never guess: read state first, then act.\n" +
 				"Finish by calling complete_diagnosis with a root cause and a recommended action.",
 		},

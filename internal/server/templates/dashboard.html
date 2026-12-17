@@ -228,7 +228,7 @@
         show(text || "Request failed (" + ctx.response.status + ")", ctx, text === {{restartingText}} ? "tone-yellow" : "");
       });
       document.addEventListener("htmx:error", function (e) {
-        show("Request failed: could not reach Media Fixer.", e.detail && e.detail.ctx);
+        show("Request failed: could not reach Mendarr.", e.detail && e.detail.ctx);
       });
       var sync = function (i) {
         var b = i.form && i.form.querySelector('[data-reset="' + i.name + '"]');
@@ -277,7 +277,7 @@
     <div id="progress" class="htmx-indicator" aria-hidden="true"></div>
     <div class="max-w-5xl mx-auto px-4 py-8">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <h1 class="brand"><span class="brand-dot" aria-hidden="true"></span>Media Fixer</h1>
+        <h1 class="brand"><span class="brand-dot" aria-hidden="true"></span>Mendarr</h1>
         {{with discordConn}}{{if .Header}}<span class="flex items-center gap-1.5">{{template "badge" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
         {{template "pause_toggle" (dict "BaseURL" .BaseURL "Paused" .Paused)}}
       </div>
@@ -334,11 +334,11 @@
 
 {{define "ts"}}{{with utc .}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Rel}}</time>{{else}}never{{end}}{{end}}
 
-{{template "page_top" (dict "Title" "Media Fixer" "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done)}}
+{{template "page_top" (dict "Title" "Mendarr" "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done)}}
       <!-- Connects but never itself swaps (hx-swap="none"); incoming
            <hx-partial> elements target #incidents-list by id instead. -->
       <div hx-sse:connect="{{.BaseURL}}/events" hx-swap="none"></div>
-      {{with .Undelivered}}<p class="mb-3 flex items-center gap-1.5 text-sm text-gray-600">{{.}} {{if eq . 1}}message{{else}}messages{{end}} could not be delivered{{template "info" "Discord DMs and Seerr calls given up after 24 hours of retries in the last 7 days; see the media-fixer log."}}</p>{{end}}
+      {{with .Undelivered}}<p class="mb-3 flex items-center gap-1.5 text-sm text-gray-600">{{.}} {{if eq . 1}}message{{else}}messages{{end}} could not be delivered{{template "info" "Discord DMs and Seerr calls given up after 24 hours of retries in the last 7 days; see the mendarr log."}}</p>{{end}}
       {{template "incidents_list" .}}
 {{template "page_bottom"}}
 
@@ -366,7 +366,7 @@
 </div>
 {{end}}
 
-{{define "incident"}}{{template "page_top" (dict "Title" (printf "Incident %s · Media Fixer" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done)}}
+{{define "incident"}}{{template "page_top" (dict "Title" (printf "Incident %s · Mendarr" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done)}}
       <div class="mb-6"><a href="{{.BaseURL}}/" class="btn btn-secondary">← All incidents</a></div>
 
       <div
@@ -640,7 +640,7 @@
 </div>
 {{end}}
 
-{{define "transcript_page"}}{{template "page_top" (dict "Title" (printf "Thought process · Incident %s · Media Fixer" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused)}}
+{{define "transcript_page"}}{{template "page_top" (dict "Title" (printf "Thought process · Incident %s · Mendarr" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused)}}
       <a
         href="{{.BaseURL}}/incidents/{{.Incident.ID}}"
         class="text-sm text-blue-600 hover:underline inline-block mb-6"
@@ -685,7 +685,7 @@
   </p>
   {{else if .ReadabilityUnknown}}
   <p class="mb-2 text-xs text-gray-600">
-    Readability unknown &mdash; no media-agent configured, so the files this
+    Readability unknown &mdash; no mendarr-agent configured, so the files this
     plan would delete could not be tested.
   </p>
   {{end}}
@@ -708,7 +708,7 @@
 </div>
 {{end}}
 
-{{define "selftest"}}{{template "page_top" (dict "Title" "Live tool check · Media Fixer" "BaseURL" .BaseURL "Active" "selftest" "Paused" .Paused)}}
+{{define "selftest"}}{{template "page_top" (dict "Title" "Live tool check · Mendarr" "BaseURL" .BaseURL "Active" "selftest" "Paused" .Paused)}}
       <div class="card">
         <h2 class="card-title mb-4">Live tool check {{template "info" "Drives every agent tool against the real configured services and reports whether each one works."}}</h2>
         {{with discordConn}}{{if .Word}}<p class="mb-4 flex items-center gap-1.5">{{template "badge" .}}{{with .Info}}{{template "info" .}}{{end}}</p>{{end}}{{end}}
@@ -849,7 +849,7 @@
 </nav>
 {{end}}
 
-{{define "maintenance"}}{{template "page_top" (dict "Title" "Maintenance · Media Fixer" "BaseURL" .BaseURL "Active" "maintenance" "Paused" .Paused)}}
+{{define "maintenance"}}{{template "page_top" (dict "Title" "Maintenance · Mendarr" "BaseURL" .BaseURL "Active" "maintenance" "Paused" .Paused)}}
       {{with .Card}}{{template "sweep_card" .}}{{else}}
       <div class="card">
         <h2 class="card-title mb-1">Pack sweep</h2>
@@ -1244,7 +1244,7 @@
 </div>
 {{end}}
 
-{{define "monitor"}}{{template "page_top" (dict "Title" "Monitoring · Media Fixer" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
+{{define "monitor"}}{{template "page_top" (dict "Title" "Monitoring · Mendarr" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
       {{if .Unavailable}}
       <div class="card">
         <h2 class="card-title mb-1">Monitoring</h2>
@@ -1325,7 +1325,7 @@
 </div>
 {{end}}
 
-{{define "monitor_show"}}{{template "page_top" (dict "Title" "Monitoring · Media Fixer" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
+{{define "monitor_show"}}{{template "page_top" (dict "Title" "Monitoring · Mendarr" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
       <p class="text-sm mb-6"><a href="{{.BaseURL}}/monitoring" class="text-blue-600 hover:underline">All shows</a></p>
       {{template "monitor_show_card" .}}
 {{template "page_bottom"}}{{end}}
@@ -1575,7 +1575,7 @@
 </div>
 {{end}}
 
-{{define "monitor_movie"}}{{template "page_top" (dict "Title" "Monitoring · Media Fixer" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
+{{define "monitor_movie"}}{{template "page_top" (dict "Title" "Monitoring · Mendarr" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
       <p class="text-sm mb-6"><a href="{{.BaseURL}}/monitoring" class="text-blue-600 hover:underline">All shows &amp; movies</a></p>
       {{template "monitor_movie_card" .}}
 {{template "page_bottom"}}{{end}}

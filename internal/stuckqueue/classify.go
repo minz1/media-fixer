@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 type App string

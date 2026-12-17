@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 // exportFilenameTimeFormat avoids RFC3339's colons, which are awkward-to-

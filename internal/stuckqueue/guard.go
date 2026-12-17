@@ -6,7 +6,7 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 var ErrRefused = errors.New("refused")

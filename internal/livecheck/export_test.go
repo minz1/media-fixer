@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/minz1/mediafixer/internal/agent"
+	"github.com/minz1/mendarr/internal/agent"
 )
 
 // CheckRegistryForTest exposes checkRegistry for internal/livecheck/coverage_test.go

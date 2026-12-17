@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 type MappedFile struct {

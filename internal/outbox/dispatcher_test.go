@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/outbox"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/outbox"
 )
 
 func t0() time.Time { return time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC) }

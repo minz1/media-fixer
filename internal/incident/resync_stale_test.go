@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/incident"
 )
 
 func TestRS3_HoldStaleKeepsRunAlive(t *testing.T) {

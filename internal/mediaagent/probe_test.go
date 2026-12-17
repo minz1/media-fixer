@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/mediaagent"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/mediaagent"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 func TestB1_ParseProbe(t *testing.T) {

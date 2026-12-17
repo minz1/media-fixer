@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/config"
+	"github.com/minz1/mendarr/internal/config"
 )
 
 func TestLoad_PublicURL(t *testing.T) {
@@ -54,8 +54,8 @@ func TestLoad_PublicURL(t *testing.T) {
 }
 
 func TestC9_ConfigBazarr(t *testing.T) {
-	t.Setenv("MEDIA_FIXER_BAZARR_API_KEY", "key")
-	t.Setenv("MEDIA_FIXER_BAZARR_WEBHOOK_SECRET", "sec")
+	t.Setenv("MENDARR_BAZARR_API_KEY", "key")
+	t.Setenv("MENDARR_BAZARR_WEBHOOK_SECRET", "sec")
 	path := filepath.Join(t.TempDir(), "c.toml")
 	if err := os.WriteFile(path, []byte("[bazarr]\nurl = \"http://b/bazarr\"\n"), 0o600); err != nil {
 		t.Fatal(err)

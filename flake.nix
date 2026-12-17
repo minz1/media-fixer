@@ -1,5 +1,5 @@
 {
-  description = "media-fixer — self-healing media stack manager";
+  description = "mendarr — self-healing media stack manager";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -31,49 +31,49 @@
             ];
           };
 
-          media-fixer = pkgs.buildGo127Module (
+          mendarr = pkgs.buildGo127Module (
             commonArgs
             // {
-              pname = "media-fixer";
+              pname = "mendarr";
               subPackages = [
                 "."
-                "cmd/media-fixer-check"
+                "cmd/mendarr-check"
               ];
               meta = {
                 description = "Self-healing media stack manager";
-                mainProgram = "mediafixer";
+                mainProgram = "mendarr";
               };
             }
           );
 
-          media-agent = pkgs.buildGo127Module (
+          mendarr-agent = pkgs.buildGo127Module (
             commonArgs
             // {
-              pname = "media-agent";
-              subPackages = [ "cmd/media-agent" ];
+              pname = "mendarr-agent";
+              subPackages = [ "cmd/mendarr-agent" ];
               meta = {
-                description = "media-agent sidecar for minz-media-0";
-                mainProgram = "media-agent";
+                description = "mendarr-agent sidecar for minz-media-0";
+                mainProgram = "mendarr-agent";
               };
             }
           );
 
-          media-fixer-check = pkgs.buildGo127Module (
+          mendarr-check = pkgs.buildGo127Module (
             commonArgs
             // {
-              pname = "media-fixer-check";
-              subPackages = [ "cmd/media-fixer-check" ];
+              pname = "mendarr-check";
+              subPackages = [ "cmd/mendarr-check" ];
               meta = {
-                description = "Live tool-availability check for media-fixer's agent tools";
-                mainProgram = "media-fixer-check";
+                description = "Live tool-availability check for mendarr's agent tools";
+                mainProgram = "mendarr-check";
               };
             }
           );
         in
         {
           packages = {
-            default = media-fixer;
-            inherit media-fixer media-agent media-fixer-check;
+            default = mendarr;
+            inherit mendarr mendarr-agent mendarr-check;
           };
 
           devShells.default = pkgs.mkShell {
@@ -97,9 +97,9 @@
         };
 
       flake = {
-        nixosModules.default = import ./nix/media-fixer.nix;
-        nixosModules.media-fixer = import ./nix/media-fixer.nix;
-        nixosModules.media-agent = import ./nix/media-agent.nix;
+        nixosModules.default = import ./nix/mendarr.nix;
+        nixosModules.mendarr = import ./nix/mendarr.nix;
+        nixosModules.mendarr-agent = import ./nix/mendarr-agent.nix;
       };
     };
 }

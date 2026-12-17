@@ -1,4 +1,4 @@
-module github.com/minz1/mediafixer
+module github.com/minz1/mendarr
 
 go 1.27.0
 

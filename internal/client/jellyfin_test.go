@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 // jellyfinPlaybackTestServer serves GET /Users (one user, "admin-1") plus

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/sweep"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/sweep"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 func holdPost(t *testing.T, h *harness) (chan struct{}, chan struct{}) {

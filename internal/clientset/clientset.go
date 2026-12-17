@@ -8,9 +8,9 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/config"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/config"
 )
 
 // Set holds every service client the agent's tools dispatch to. MediaAgent
@@ -59,14 +59,14 @@ func Build(cfg *config.Config, log *slog.Logger) (*Set, error) {
 		(cfg.Loki.TLSCert == "" || cfg.Loki.TLSKey == "") {
 		log.Warn("loki url is https but no client certificate is configured — "+
 			"log search will fail at the TLS handshake",
-			"hint", "set MEDIA_FIXER_LOKI_TLS_CERT and MEDIA_FIXER_LOKI_TLS_KEY")
+			"hint", "set MENDARR_LOKI_TLS_CERT and MENDARR_LOKI_TLS_KEY")
 	}
 
 	var mediaAgent *client.MediaAgentClient
 	if cfg.MediaAgent.URL != "" {
 		mediaAgent = client.NewMediaAgent(cfg.MediaAgent.URL, cfg.MediaAgent.APIKey)
 	} else {
-		log.Warn("media-agent not configured — dd tests and remote restarts unavailable")
+		log.Warn("mendarr-agent not configured — dd tests and remote restarts unavailable")
 	}
 
 	return &Set{

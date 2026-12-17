@@ -14,11 +14,11 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/opexec"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/opexec"
 )
 
 const (
@@ -84,7 +84,7 @@ const (
 	lokiResultLimit    = 100
 )
 
-var errMediaAgentNotConfigured = errors.New("media-agent not configured")
+var errMediaAgentNotConfigured = errors.New("mendarr-agent not configured")
 
 // errLokiNotConfigured is returned when log search is unavailable — either no
 // Loki URL is set or its mTLS material failed to load at startup. Surfaced to

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 func stuckT0() time.Time { return time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC) }

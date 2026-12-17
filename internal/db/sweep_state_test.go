@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 func TestS1_11_FinishIsCompareAndSwap(t *testing.T) {

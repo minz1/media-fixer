@@ -16,13 +16,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/opexec"
-	"github.com/minz1/mediafixer/internal/outbox"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/opexec"
+	"github.com/minz1/mendarr/internal/outbox"
 )
 
 const SystematicIncidentThreshold = 5

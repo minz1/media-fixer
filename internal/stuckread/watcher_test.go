@@ -16,14 +16,14 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
-	"github.com/minz1/mediafixer/internal/stuckread"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/stuckread"
 )
 
 type blockingAgent struct{ incident.AgentRunner }
@@ -187,7 +187,8 @@ func TestThreeStuckOpensOne(t *testing.T) {
 		t.Fatalf("incidents = %d, want 1", len(list))
 	}
 	inc := list[0]
-	if inc.What != "stuck_read" || inc.Source != "media-agent" || inc.ReportedBy != "media-agent" || inc.Title != "T" {
+	if inc.What != "stuck_read" || inc.Source != "mendarr-agent" ||
+		inc.ReportedBy != "mendarr-agent" || inc.Title != "T" {
 		t.Errorf("unexpected incident: %+v", inc)
 	}
 	for _, want := range []string{"/mnt/decypharr/__all__/T/e1.mkv", "tid=1", "tid=2", "tid=3", "pid=100", "ffprobe"} {
@@ -633,7 +634,7 @@ func TestActiveOtherIncidentLeftAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(reps, "media-agent") {
+	if slices.Contains(reps, "mendarr-agent") {
 		t.Errorf("the stuck read was reported onto the active %s incident", other.What)
 	}
 }

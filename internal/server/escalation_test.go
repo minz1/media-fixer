@@ -17,17 +17,17 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/opexec"
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/opexec"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 // errBoom is a sentinel error used to exercise ApproveEscalation's failure path.

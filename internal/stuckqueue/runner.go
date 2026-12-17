@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 type Action string

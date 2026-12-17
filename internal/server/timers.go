@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mendarr/internal/incident"
 )
 
 const (

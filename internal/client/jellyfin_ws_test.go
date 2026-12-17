@@ -12,7 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 type scanRecorder struct {

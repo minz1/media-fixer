@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 func sweepT0() time.Time { return time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC) }

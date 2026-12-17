@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 func TestTorrentReaddRetired_NoKindOrSteps(t *testing.T) {

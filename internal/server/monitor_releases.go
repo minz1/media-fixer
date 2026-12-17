@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/minz1/mediafixer/internal/babysit"
+	"github.com/minz1/mendarr/internal/babysit"
 )
 
 const (

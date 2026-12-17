@@ -19,11 +19,11 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 const actMarker = "ACT"
@@ -502,7 +502,7 @@ func TestA1_4_RefusalsTable(t *testing.T) {
 			`{"media_type":"tv","title":"Rick and Morty","season":9,"episode":99}`,
 			"episode not found in sonarr", nil, nil},
 		{"no name", "decypharr_recheck", `{}`, "name is required", nil, nil},
-		{"media agent unconfigured", "restart_jellyfin", `{}`, "media-agent not configured", nil,
+		{"media agent unconfigured", "restart_jellyfin", `{}`, "mendarr-agent not configured", nil,
 			func(d *agent.Dispatcher) { d.MediaAgent = nil }},
 		{"scan already running", "jellyfin_library_scan", `{}`, "a library scan is already running",
 			func(s *callServer) { s.scanRunning = true }, nil},

@@ -7,8 +7,8 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 func NewForTest(log *slog.Logger, connect func() error, retryFirst, retryCap time.Duration) (*Bot, error) {

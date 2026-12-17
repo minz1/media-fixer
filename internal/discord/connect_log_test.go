@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/discord"
+	"github.com/minz1/mendarr/internal/discord"
 )
 
 func TestConnectLoop_RateLimitsFailuresAndLogsRecovery(t *testing.T) {

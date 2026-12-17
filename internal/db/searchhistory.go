@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 )
 
 type SearchHistory struct {

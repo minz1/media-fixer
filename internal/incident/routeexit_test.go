@@ -11,9 +11,9 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
 )
 
 func exitOf(result *agent.DiagnosticResult, conv []openai.ChatCompletionMessage, err error) agent.RunExit {

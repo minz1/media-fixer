@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 func TestRule8_DispatcherHoldsOnlyClients(t *testing.T) {

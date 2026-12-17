@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 // runManager guarantees at most one active agent pipeline per incident, and — via

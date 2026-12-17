@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 func TestArr_DeleteEpisodeFile_404IsNotFound(t *testing.T) {

@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 func TestD11_3_ToolsRefuseUnconfiguredDecypharr(t *testing.T) {

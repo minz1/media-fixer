@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 const desyncReason = "Subtitles reported out of sync; not fixed by Bazarr. "

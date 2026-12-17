@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 const shutdownBudget = 60 * time.Second

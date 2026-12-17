@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/card"
+	"github.com/minz1/mendarr/internal/card"
 )
 
 const (

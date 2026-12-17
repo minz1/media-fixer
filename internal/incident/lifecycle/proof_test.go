@@ -3,7 +3,7 @@ package lifecycle_test
 import (
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 )
 
 func checkIdempotence(t *testing.T, g incidentGraph, kinds []lifecycle.EventKind) {

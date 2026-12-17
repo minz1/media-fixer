@@ -1,6 +1,6 @@
 package mediaagent
 
-import "github.com/minz1/mediafixer/internal/mediaagentapi"
+import "github.com/minz1/mendarr/internal/mediaagentapi"
 
 func NewProcOps(procRoot string, mounts []string) *RealOps {
 	return &RealOps{mounts: mounts, procRoot: procRoot}

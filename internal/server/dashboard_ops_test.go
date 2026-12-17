@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func playOp(t *testing.T, spec operation.Spec, events ...operation.Event) operation.Op {

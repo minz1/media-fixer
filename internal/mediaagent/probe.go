@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 const (
@@ -107,7 +107,7 @@ func (o *RealOps) ProbeStreams(ctx context.Context, path string) (*mediaagentapi
 	var stderr tailBuffer
 	ffprobe, lookErr := exec.LookPath("ffprobe")
 	if lookErr != nil {
-		return nil, errors.New("ffprobe not on media-agent's PATH")
+		return nil, errors.New("ffprobe not on mendarr-agent's PATH")
 	}
 	argv := probeArgv(ffprobe, o.ProbeUser, path)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -116,7 +116,7 @@ func (o *RealOps) ProbeStreams(ctx context.Context, path string) (*mediaagentapi
 	cmd.WaitDelay = probeWaitDelay
 	if runErr := cmd.Run(); runErr != nil {
 		if errors.Is(runErr, exec.ErrNotFound) {
-			return nil, errors.New("systemd-run not on media-agent's PATH")
+			return nil, errors.New("systemd-run not on mendarr-agent's PATH")
 		}
 		lines := strings.Split(strings.TrimSpace(string(stderr.buf)), "\n")
 		return &mediaagentapi.ProbeResult{Error: fmt.Sprintf("ffprobe: %v: %s", runErr, lines[len(lines)-1])}, nil

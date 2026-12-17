@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/opexec"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/opexec"
 )
 
 func t0() time.Time { return time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC) }

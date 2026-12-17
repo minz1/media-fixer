@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 func outboxRow(key string, at time.Time) db.OutboxRow {

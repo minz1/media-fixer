@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/discord"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/discord"
 )
 
 func testBot(t *testing.T, connect func() error) *discord.Bot {

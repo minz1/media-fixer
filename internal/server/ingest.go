@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/incident"
 )
 
 // seerrPayload is the JSON shape we expect from Seerr's outbound webhook.

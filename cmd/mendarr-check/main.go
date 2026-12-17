@@ -12,9 +12,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/minz1/mediafixer/internal/clientset"
-	"github.com/minz1/mediafixer/internal/config"
-	"github.com/minz1/mediafixer/internal/livecheck"
+	"github.com/minz1/mendarr/internal/clientset"
+	"github.com/minz1/mendarr/internal/config"
+	"github.com/minz1/mendarr/internal/livecheck"
 )
 
 func main() {
@@ -24,7 +24,7 @@ func main() {
 const exitFail = 1
 
 func run() int {
-	cfgPath := flag.String("config", "/etc/media-fixer/config.toml", "path to TOML config file")
+	cfgPath := flag.String("config", "/etc/mendarr/config.toml", "path to TOML config file")
 	allowWrite := flag.Bool(
 		"write", false, "also run safe, idempotent write actions (rescans, cache cleanup, repair sweeps)",
 	)

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/minz1/mediafixer/internal/agent"
+	"github.com/minz1/mendarr/internal/agent"
 )
 
 const maxBazarrBodyBytes = 64 << 10

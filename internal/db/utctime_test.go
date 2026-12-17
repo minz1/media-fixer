@@ -11,8 +11,8 @@ import (
 
 	_ "modernc.org/sqlite" // raw connection, for asserting stored text
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
 )
 
 // modernc.org/sqlite stores a [time.Time] as RFC3339 text carrying the writing

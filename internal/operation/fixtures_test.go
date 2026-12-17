@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 type tev struct {

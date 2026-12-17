@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
 )
 
 const searchEpisode7 = `{"media_type":"tv","title":"Rick and Morty","season":9,"episode":7}`

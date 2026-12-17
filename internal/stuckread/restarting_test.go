@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 func TestRerunRefusedWhileRestartingLogsInfoAndRetries(t *testing.T) {
@@ -29,7 +29,7 @@ func TestRerunRefusedWhileRestartingLogsInfoAndRetries(t *testing.T) {
 	}
 	refused := 0
 	for line := range strings.SplitSeq(h.logs.String(), "\n") {
-		if strings.Contains(line, "level=INFO") && strings.Contains(line, "media-fixer is restarting") {
+		if strings.Contains(line, "level=INFO") && strings.Contains(line, "mendarr is restarting") {
 			refused++
 		}
 	}

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 )
 
 func TestMigration21_StatusSetMatchesStates(t *testing.T) {

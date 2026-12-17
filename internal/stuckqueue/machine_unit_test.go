@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 const smMinAge = 6 * time.Hour

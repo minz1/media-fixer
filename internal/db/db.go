@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite" // register SQLite driver
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 )
 
 // ErrNotFound is returned when a requested record does not exist.

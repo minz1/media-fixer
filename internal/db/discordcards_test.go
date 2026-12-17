@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 func cardT0() time.Time { return time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC) }

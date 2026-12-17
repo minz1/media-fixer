@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 func putExcluded(t *testing.T, h *harness, ids ...int) {

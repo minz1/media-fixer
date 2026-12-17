@@ -3,7 +3,7 @@ package lifecycle
 import (
 	"time"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 type ActionKind string

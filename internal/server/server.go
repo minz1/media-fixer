@@ -14,17 +14,17 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/babysit"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/discord"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/livecheck"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/babysit"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/discord"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/livecheck"
+	"github.com/minz1/mendarr/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 const readHeaderTimeout = 10 * time.Second

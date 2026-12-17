@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/discord"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/discord"
 )
 
 func TestInteract_ReporterButtonAllowsNonOwnerAndPassesUserID(t *testing.T) {

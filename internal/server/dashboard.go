@@ -16,15 +16,15 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/discord"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/livecheck"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/discord"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/livecheck"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 //go:embed templates/dashboard.html

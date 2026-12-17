@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func stateRec(state client.FileState) client.QueueEntry {

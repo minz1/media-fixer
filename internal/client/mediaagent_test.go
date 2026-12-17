@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/mediaagent"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/mediaagent"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 const testAPIKey = "test-secret"

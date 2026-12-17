@@ -3,7 +3,7 @@ package stuckread_test
 import (
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/stuckread"
+	"github.com/minz1/mendarr/internal/stuckread"
 )
 
 func TestTitle(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 func safeApplyOp(op operation.Op, ev tev) (operation.Op, any, error) {

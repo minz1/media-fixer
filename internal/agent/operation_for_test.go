@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/opexec"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/opexec"
 )
 
 func operationSubject() operation.Subject {

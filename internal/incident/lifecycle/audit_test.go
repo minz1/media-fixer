@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 )
 
 func mustApply(t *testing.T, s lifecycle.Snapshot, e tev) lifecycle.Decision {

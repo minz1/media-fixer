@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 const (
@@ -240,7 +240,7 @@ func (s *Service) freshPlan(ctx context.Context, inc *db.Incident) (cardPlan, bo
 }
 
 func replaceSections(p *client.ReplacePlan, what string) []card.Field {
-	readability := "Unknown: no media-agent tested these files"
+	readability := "Unknown: no mendarr-agent tested these files"
 	if what == agent.WhatStuckRead {
 		readability = "Not probed: reading a stuck file would hang"
 	}

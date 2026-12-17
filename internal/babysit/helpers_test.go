@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/babysit"
+	"github.com/minz1/mendarr/internal/babysit"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func now0() time.Time { return time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC) }

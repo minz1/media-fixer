@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 func TestS4_Copies_StuckBoundary(t *testing.T) {

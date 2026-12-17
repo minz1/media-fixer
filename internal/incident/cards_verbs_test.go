@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mendarr/internal/incident"
 )
 
 func TestF13_SentVerbsCoverEveryCardButton(t *testing.T) {

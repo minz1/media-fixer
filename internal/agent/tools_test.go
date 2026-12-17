@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 func TestFixLokiUnitSelector(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func resumeD(s *stuckqueue.Scheduler, op operation.Op) (string, error) {

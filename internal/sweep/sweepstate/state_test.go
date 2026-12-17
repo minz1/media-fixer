@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 func TestFinishRun(t *testing.T) {

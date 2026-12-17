@@ -10,11 +10,11 @@ import (
 	"os"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 // stubNotifier satisfies incident.Notifier without a real Discord connection.

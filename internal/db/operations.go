@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 const operationColumns = `id, subject_kind, subject_id, kind, title, source, steps, results, step_index, status,

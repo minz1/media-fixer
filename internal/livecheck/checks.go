@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 // Tool argument keys, matching the param names in internal/agent/tools.go.

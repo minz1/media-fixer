@@ -38,7 +38,7 @@ url = "http://127.0.0.1:18878"
 api_key = "dummy"
 TOML
 
-go build -o "$state/media-fixer" .
+go build -o "$state/mendarr" .
 go run ./e2e/seed -db "$state/mf.db" >"$state/seed.json"
 
 fixtures=$root/internal/sweep/testdata
@@ -46,7 +46,7 @@ python3 -I "$here/fakearr.py" 18989 sonarr "$fixtures" 2>"$state/sonarr.log" &
 pids+=($!)
 python3 -I "$here/fakearr.py" 18878 radarr "$fixtures" 2>"$state/radarr.log" &
 pids+=($!)
-"$state/media-fixer" -config "$state/config.toml" >"$state/server.log" 2>&1 &
+"$state/mendarr" -config "$state/config.toml" >"$state/server.log" 2>&1 &
 pids+=($!)
 
 for _ in $(seq 100); do

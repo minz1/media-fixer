@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 func shutdownNow(t *testing.T, svc *incident.Service) {
@@ -236,7 +236,7 @@ func TestRecovery_RefusedRerunLogsInfo(t *testing.T) {
 			if strings.Contains(out, "level=ERROR") {
 				t.Errorf("a rerun refused during shutdown logged at ERROR:\n%s", out)
 			}
-			if !strings.Contains(out, "level=INFO") || !strings.Contains(out, "media-fixer is restarting") {
+			if !strings.Contains(out, "level=INFO") || !strings.Contains(out, "mendarr is restarting") {
 				t.Errorf("no INFO line for the refused rerun:\n%s", out)
 			}
 		})

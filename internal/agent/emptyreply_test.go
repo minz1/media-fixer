@@ -14,8 +14,8 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 func emptyResponse() string {

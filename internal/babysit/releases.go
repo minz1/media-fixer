@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 const (

@@ -18,7 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 const errPathRequired = "path required"

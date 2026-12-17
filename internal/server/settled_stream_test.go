@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 func settledStreamFollowsRerun(t *testing.T, sp lifecycletest.Spec) {

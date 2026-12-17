@@ -10,8 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/minz1/mediafixer/internal/babysit"
-	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mendarr/internal/babysit"
+	"github.com/minz1/mendarr/internal/client"
 )
 
 const tplMonitorMovieCard = "monitor_movie_card"

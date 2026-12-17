@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 type docRow struct {

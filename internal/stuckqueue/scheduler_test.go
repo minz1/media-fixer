@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func newSched(t *testing.T) (*runEnv, *stuckqueue.Scheduler) {

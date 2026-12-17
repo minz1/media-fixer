@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 var ErrIllegal = errors.New("lifecycle: illegal snapshot")

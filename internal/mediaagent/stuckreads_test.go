@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/mediaagent"
+	"github.com/minz1/mendarr/internal/mediaagent"
 )
 
 func writeFile(t *testing.T, path, content string) {

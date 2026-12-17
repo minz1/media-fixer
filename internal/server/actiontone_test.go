@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 func TestActionLog_StatusTones(t *testing.T) {

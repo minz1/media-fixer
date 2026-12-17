@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 const (
@@ -297,7 +297,7 @@ func (w *Watcher) open(ctx context.Context, title string, rs []mediaagentapi.Stu
 
 func (w *Watcher) openWithDetails(ctx context.Context, title, details string) {
 	_, err := w.svc.Handle(ctx, &incident.Report{
-		Source: "media-agent", ReportedBy: "media-agent", What: agent.WhatStuckRead,
+		Source: "mendarr-agent", ReportedBy: "mendarr-agent", What: agent.WhatStuckRead,
 		Title: title, Details: details,
 	})
 	if err != nil {

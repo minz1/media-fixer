@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 func failure(id, series, season int, dl, event string, at time.Time) client.HistoryRecord {

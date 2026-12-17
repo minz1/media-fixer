@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/operation"
-	"github.com/minz1/mediafixer/internal/opexec"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/operation"
+	"github.com/minz1/mendarr/internal/opexec"
 )
 
 func StuckCardForTest(items []Item, capHit bool) card.Card {

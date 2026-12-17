@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 type lockedBuffer struct {

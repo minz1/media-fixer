@@ -3,7 +3,7 @@ package discord_test
 import (
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/discord"
+	"github.com/minz1/mendarr/internal/discord"
 )
 
 func TestReportCommand_OffersBuffering(t *testing.T) {

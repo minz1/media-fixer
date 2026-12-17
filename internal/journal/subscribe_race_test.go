@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 func churnSubscribers(j *journal.Journal, incidentID string, stop *atomic.Bool, wg *sync.WaitGroup) {

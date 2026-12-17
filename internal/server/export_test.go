@@ -6,11 +6,11 @@ import (
 	"net"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/livecheck"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/livecheck"
 
-	"github.com/minz1/mediafixer/internal/stuckqueue"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 
 	openai "github.com/sashabaranov/go-openai"
 )

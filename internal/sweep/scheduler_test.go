@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/sweep"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/sweep"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 func scheduledAt(t *testing.T, at time.Time, s sweep.Settings) (*harness, *sweep.Scheduler) {

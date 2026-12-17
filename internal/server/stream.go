@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 // sseKeepAliveInterval bounds how long an idle SSE connection goes without a

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 const (

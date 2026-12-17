@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/livecheck"
-	"github.com/minz1/mediafixer/internal/server"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/livecheck"
+	"github.com/minz1/mendarr/internal/server"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 func TestStatusTone(t *testing.T) {

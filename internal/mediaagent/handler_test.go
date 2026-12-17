@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/mediaagent"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/mediaagent"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 func TestRealOps_DiskUsage_AbsentPath(t *testing.T) {

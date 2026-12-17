@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 func TestRetry_ExponentialBackoffWithinDeadline(t *testing.T) {

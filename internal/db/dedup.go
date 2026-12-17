@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 )
 
 const (

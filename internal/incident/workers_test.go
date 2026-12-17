@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mendarr/internal/incident"
 )
 
 func TestWorkers_RefuseAfterStop(t *testing.T) {

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 type exitPayload struct {

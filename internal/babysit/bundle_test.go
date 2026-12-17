@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/babysit"
+	"github.com/minz1/mendarr/internal/babysit"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 func sampleInput(nHist int) babysit.BundleInput {
@@ -202,7 +202,7 @@ func TestBundleKeepsTitlesThatLookLikeHeaders(t *testing.T) {
 
 func TestFingerprintPinnedAcrossTypedResult(t *testing.T) {
 	t.Parallel()
-	const want = "bd3c142feda24572be45d4a9d336b86b97fe6be2fb3deebfaca0c78846421b78"
+	const want = "1cde380c4736e80201b4a9108c03fc407064cb2f7f2c4d87c6b3df22f87e569d"
 	if got := babysit.Fingerprint("m", babysit.BuildFacts(sampleInput(5))); got != want {
 		t.Errorf("fingerprint = %s, want %s", got, want)
 	}

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 func effectObligations(cur lifecycle.Snapshot, d lifecycle.Decision) error {

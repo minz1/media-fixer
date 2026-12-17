@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/babysit"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/server"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/babysit"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/server"
+	"github.com/minz1/mendarr/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 const hostile = "<script>alert(1)</script> **bold**"
@@ -356,7 +356,7 @@ func TestMonitor_TabOnEveryPage(t *testing.T) {
 			t.Errorf("GET %s mentions Babysit", p)
 		}
 		if p != "/media/" && p != "/media/maintenance" {
-			mustContain(t, body, "<title>Monitoring · Media Fixer</title>")
+			mustContain(t, body, "<title>Monitoring · Mendarr</title>")
 		}
 	}
 }

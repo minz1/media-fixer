@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/livecheck"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/livecheck"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 // findCheck returns the registered check for tool, failing the test if absent.

@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 // arr_remove_and_search is the one tool that deletes media files, and every

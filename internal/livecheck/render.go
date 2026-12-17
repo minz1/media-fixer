@@ -25,7 +25,7 @@ const (
 
 // RenderText writes the human-readable table shown by the CLI.
 func RenderText(w io.Writer, report *Report) {
-	fmt.Fprintf(w, "media-fixer live check — %s  (write=%v disruptive=%v)\n\n",
+	fmt.Fprintf(w, "mendarr live check — %s  (write=%v disruptive=%v)\n\n",
 		report.StartedAt.Format("2006-01-02T15:04:05Z07:00"), report.Options.AllowWrite, report.Options.AllowDisruptive)
 
 	renderFixtures(w, report.Fixtures)

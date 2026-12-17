@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 func runningOps(t *testing.T, ids ...string) *db.DB {
@@ -97,7 +97,7 @@ func TestServe_InterruptFailureAbortsStartup(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Error("serve did not cancel context on interrupt failure")
 	}
-	if strings.Contains(buf.String(), "media-fixer started") {
+	if strings.Contains(buf.String(), "mendarr started") {
 		t.Errorf("serve continued startup after interrupt failure:\n%s", buf.String())
 	}
 }

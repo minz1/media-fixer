@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 func (s *Scheduler) Adopt(ctx context.Context) error {

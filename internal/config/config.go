@@ -21,7 +21,7 @@ type Config struct {
 	Sonarr     ArrConfig        `toml:"sonarr"`
 	Radarr     ArrConfig        `toml:"radarr"`
 	Loki       LokiConfig       `toml:"loki"`
-	MediaAgent MediaAgentConfig `toml:"media_agent"`
+	MediaAgent MediaAgentConfig `toml:"mendarr_agent"`
 	Seerr      SeerrConfig      `toml:"seerr"`
 	Bazarr     BazarrConfig     `toml:"bazarr"`
 	SelfTest   SelfTestConfig   `toml:"selftest"`
@@ -121,7 +121,7 @@ func Load(path string) (*Config, error) {
 			BaseURL: "/media",
 		},
 		DB: DBConfig{
-			Path: "/var/lib/media-fixer/media-fixer.db",
+			Path: "/var/lib/mendarr/mendarr.db",
 		},
 	}
 
@@ -164,22 +164,22 @@ func validatePublicURL(raw string) error {
 // systemd EnvironmentFile (sops-nix) can inject them without them
 // appearing in the world-readable TOML file.
 func applyEnvOverrides(cfg *Config) {
-	envOverride("MEDIA_FIXER_DISCORD_TOKEN", &cfg.Discord.Token)
-	envOverride("MEDIA_FIXER_LLM_API_KEY", &cfg.LLM.APIKey)
-	envOverride("MEDIA_FIXER_DECYPHARR_API_TOKEN", &cfg.Decypharr.APIToken)
-	envOverride("MEDIA_FIXER_JELLYFIN_API_KEY", &cfg.Jellyfin.APIKey)
-	envOverride("MEDIA_FIXER_SONARR_API_KEY", &cfg.Sonarr.APIKey)
-	envOverride("MEDIA_FIXER_RADARR_API_KEY", &cfg.Radarr.APIKey)
-	envOverride("MEDIA_FIXER_MEDIA_AGENT_API_KEY", &cfg.MediaAgent.APIKey)
-	envOverride("MEDIA_FIXER_LOKI_TLS_CERT", &cfg.Loki.TLSCert)
-	envOverride("MEDIA_FIXER_LOKI_TLS_KEY", &cfg.Loki.TLSKey)
-	envOverride("MEDIA_FIXER_SEERR_API_KEY", &cfg.Seerr.APIKey)
-	envOverride("MEDIA_FIXER_SEERR_WEBHOOK_SECRET", &cfg.Seerr.WebhookSecret)
-	envOverride("MEDIA_FIXER_SONARR_WEBHOOK_SECRET", &cfg.Sonarr.WebhookSecret)
-	envOverride("MEDIA_FIXER_BAZARR_API_KEY", &cfg.Bazarr.APIKey)
-	envOverride("MEDIA_FIXER_BAZARR_WEBHOOK_SECRET", &cfg.Bazarr.WebhookSecret)
+	envOverride("MENDARR_DISCORD_TOKEN", &cfg.Discord.Token)
+	envOverride("MENDARR_LLM_API_KEY", &cfg.LLM.APIKey)
+	envOverride("MENDARR_DECYPHARR_API_TOKEN", &cfg.Decypharr.APIToken)
+	envOverride("MENDARR_JELLYFIN_API_KEY", &cfg.Jellyfin.APIKey)
+	envOverride("MENDARR_SONARR_API_KEY", &cfg.Sonarr.APIKey)
+	envOverride("MENDARR_RADARR_API_KEY", &cfg.Radarr.APIKey)
+	envOverride("MENDARR_AGENT_API_KEY", &cfg.MediaAgent.APIKey)
+	envOverride("MENDARR_LOKI_TLS_CERT", &cfg.Loki.TLSCert)
+	envOverride("MENDARR_LOKI_TLS_KEY", &cfg.Loki.TLSKey)
+	envOverride("MENDARR_SEERR_API_KEY", &cfg.Seerr.APIKey)
+	envOverride("MENDARR_SEERR_WEBHOOK_SECRET", &cfg.Seerr.WebhookSecret)
+	envOverride("MENDARR_SONARR_WEBHOOK_SECRET", &cfg.Sonarr.WebhookSecret)
+	envOverride("MENDARR_BAZARR_API_KEY", &cfg.Bazarr.APIKey)
+	envOverride("MENDARR_BAZARR_WEBHOOK_SECRET", &cfg.Bazarr.WebhookSecret)
 
-	if v := os.Getenv("MEDIA_FIXER_CONTROL_LLM_API_KEY"); v != "" {
+	if v := os.Getenv("MENDARR_CONTROL_LLM_API_KEY"); v != "" {
 		if cfg.ControlLLM == nil {
 			cfg.ControlLLM = &LLMConfig{}
 		}

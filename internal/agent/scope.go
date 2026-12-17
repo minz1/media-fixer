@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 type Scope struct {

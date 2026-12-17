@@ -14,22 +14,22 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/babysit"
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/clientset"
-	"github.com/minz1/mediafixer/internal/config"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/discord"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/opexec"
-	"github.com/minz1/mediafixer/internal/outbox"
-	"github.com/minz1/mediafixer/internal/server"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
-	"github.com/minz1/mediafixer/internal/stuckread"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/babysit"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/clientset"
+	"github.com/minz1/mendarr/internal/config"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/discord"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/opexec"
+	"github.com/minz1/mendarr/internal/outbox"
+	"github.com/minz1/mendarr/internal/server"
+	"github.com/minz1/mendarr/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/stuckread"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 func main() {
@@ -217,7 +217,7 @@ type app struct {
 }
 
 func run() error {
-	cfgPath := flag.String("config", "/etc/media-fixer/config.toml", "path to TOML config file")
+	cfgPath := flag.String("config", "/etc/mendarr/config.toml", "path to TOML config file")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -327,7 +327,7 @@ func (a *app) serve(ctx context.Context, stop context.CancelFunc) error {
 	a.svc.Start()
 	a.svc.StartRecovery()
 
-	a.log.InfoContext(ctx, "media-fixer started")
+	a.log.InfoContext(ctx, "mendarr started")
 	httpErr := a.srv.Start(ctx)
 	if httpErr != nil && !errors.Is(httpErr, server.ErrDrainTimeout) {
 		a.log.ErrorContext(ctx, "server stopped", "error", httpErr)

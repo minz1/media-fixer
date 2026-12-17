@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/livecheck"
+	"github.com/minz1/mendarr/internal/livecheck"
 )
 
 func TestDecypharrContract_LivecheckReadsTheRecordedShapes(t *testing.T) {

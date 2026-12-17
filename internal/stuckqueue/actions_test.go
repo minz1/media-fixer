@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func act(e *runEnv, s *stuckqueue.Scheduler, a stuckqueue.App, dl string, action stuckqueue.Action) (string, error) {

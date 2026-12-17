@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 func probeOf(t *testing.T, r *rig, op operation.Op) []operation.Probe {

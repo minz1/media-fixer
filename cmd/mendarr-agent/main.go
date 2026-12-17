@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/mediaagent"
+	"github.com/minz1/mendarr/internal/mediaagent"
 )
 
 const (
@@ -47,10 +47,10 @@ func run() error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	if *apiKey == "" {
-		if v := os.Getenv("MEDIA_AGENT_API_KEY"); v != "" {
+		if v := os.Getenv("MENDARR_AGENT_API_KEY"); v != "" {
 			*apiKey = v
 		} else {
-			log.Error("--api-key or MEDIA_AGENT_API_KEY is required")
+			log.Error("--api-key or MENDARR_AGENT_API_KEY is required")
 			return errors.New("api key required")
 		}
 	}
@@ -67,7 +67,7 @@ func run() error {
 		IdleTimeout:       agentIdleTimeout,
 	}
 
-	log.Info("media-agent listening", "addr", *addr)
+	log.Info("mendarr-agent listening", "addr", *addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("server stopped", "error", err)
 		return err

@@ -9,10 +9,10 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
-// MediaAgentClient calls the media-agent sidecar running on minz-media-0.
+// MediaAgentClient calls the mendarr-agent sidecar running on minz-media-0.
 type MediaAgentClient struct {
 	baseURL string
 	apiKey  string
@@ -58,11 +58,11 @@ func (c *MediaAgentClient) DDReadabilityTest(ctx context.Context, path string) (
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("media-agent dd-test: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("mendarr-agent dd-test: status %d", resp.StatusCode)
 	}
 	var result mediaagentapi.DDTestResult
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
-		return nil, fmt.Errorf("media-agent dd-test decode: %w", decodeErr)
+		return nil, fmt.Errorf("mendarr-agent dd-test decode: %w", decodeErr)
 	}
 	return &result, nil
 }
@@ -84,9 +84,9 @@ func (c *MediaAgentClient) RestartService(ctx context.Context, service string) e
 		var e mediaagentapi.ErrorResponse
 		_ = json.NewDecoder(resp.Body).Decode(&e)
 		if e.Error != "" {
-			return fmt.Errorf("media-agent restart %s: %s", service, e.Error)
+			return fmt.Errorf("mendarr-agent restart %s: %s", service, e.Error)
 		}
-		return fmt.Errorf("media-agent restart %s: status %d", service, resp.StatusCode)
+		return fmt.Errorf("mendarr-agent restart %s: status %d", service, resp.StatusCode)
 	}
 	return nil
 }
@@ -105,11 +105,11 @@ func (c *MediaAgentClient) DiskUsage(ctx context.Context) (*mediaagentapi.DiskRe
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("media-agent disk: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("mendarr-agent disk: status %d", resp.StatusCode)
 	}
 	var result mediaagentapi.DiskResult
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
-		return nil, fmt.Errorf("media-agent disk decode: %w", decodeErr)
+		return nil, fmt.Errorf("mendarr-agent disk decode: %w", decodeErr)
 	}
 	return &result, nil
 }
@@ -131,13 +131,13 @@ func (c *MediaAgentClient) ListDirectory(ctx context.Context, path string) (*med
 		var e mediaagentapi.ErrorResponse
 		_ = json.NewDecoder(resp.Body).Decode(&e)
 		if e.Error != "" {
-			return nil, fmt.Errorf("media-agent ls: %s", e.Error)
+			return nil, fmt.Errorf("mendarr-agent ls: %s", e.Error)
 		}
-		return nil, fmt.Errorf("media-agent ls: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("mendarr-agent ls: status %d", resp.StatusCode)
 	}
 	var result mediaagentapi.ListDirResult
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
-		return nil, fmt.Errorf("media-agent ls decode: %w", decodeErr)
+		return nil, fmt.Errorf("mendarr-agent ls decode: %w", decodeErr)
 	}
 	return &result, nil
 }
@@ -161,13 +161,13 @@ func (c *MediaAgentClient) StuckReads(ctx context.Context) (*mediaagentapi.Stuck
 		var e mediaagentapi.ErrorResponse
 		_ = json.NewDecoder(resp.Body).Decode(&e)
 		if e.Error != "" {
-			return nil, fmt.Errorf("media-agent stuck-reads: %s", e.Error)
+			return nil, fmt.Errorf("mendarr-agent stuck-reads: %s", e.Error)
 		}
-		return nil, fmt.Errorf("media-agent stuck-reads: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("mendarr-agent stuck-reads: status %d", resp.StatusCode)
 	}
 	var result mediaagentapi.StuckReadsResult
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
-		return nil, fmt.Errorf("media-agent stuck-reads decode: %w", decodeErr)
+		return nil, fmt.Errorf("mendarr-agent stuck-reads decode: %w", decodeErr)
 	}
 	return &result, nil
 }
@@ -197,13 +197,13 @@ func (c *MediaAgentClient) ProbeStreams(ctx context.Context, path string) (*medi
 		var e mediaagentapi.ErrorResponse
 		_ = json.NewDecoder(resp.Body).Decode(&e)
 		if e.Error != "" {
-			return nil, fmt.Errorf("media-agent probe: %s", e.Error)
+			return nil, fmt.Errorf("mendarr-agent probe: %s", e.Error)
 		}
-		return nil, fmt.Errorf("media-agent probe: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("mendarr-agent probe: status %d", resp.StatusCode)
 	}
 	var result mediaagentapi.ProbeResult
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
-		return nil, fmt.Errorf("media-agent probe decode: %w", decodeErr)
+		return nil, fmt.Errorf("mendarr-agent probe decode: %w", decodeErr)
 	}
 	return &result, nil
 }

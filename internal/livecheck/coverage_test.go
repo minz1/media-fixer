@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/livecheck"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/livecheck"
 )
 
 // TestCheckRegistry_CoversEveryTool is the build-time guarantee this whole

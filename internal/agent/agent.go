@@ -16,10 +16,10 @@ import (
 	"github.com/google/uuid"
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 const (
@@ -182,10 +182,10 @@ After the applicable steps, call complete_diagnosis.`
 
 const promptStuckRead = `--- Stuck read (what=stuck_read) ---
 
-The media-agent saw tasks stuck in uninterruptible reads on this release's files. The mount is
+The mendarr-agent saw tasks stuck in uninterruptible reads on this release's files. The mount is
 wedged, so a read of the stuck file would wedge too.
   - Do NOT run dd_readability_test or list_directory: a read or a stat of the stuck file would
-    hang in the same state and park a media-agent goroutine, so both are refused on this incident.
+    hang in the same state and park a mendarr-agent goroutine, so both are refused on this incident.
     get_torrent_state, get_repair_status, get_repair_health, get_disk_info, and loki_query are safe.
   - Go to get_repair_status (and get_repair_health to find the exact broken entry), then
     decypharr_recheck by name, then refresh_decypharr_links, or restart_decypharr if decypharr

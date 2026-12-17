@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 const (

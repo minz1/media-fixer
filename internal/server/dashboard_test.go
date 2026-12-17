@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident"
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
-	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 // newDashboardTestServer builds a server backed by a real DB with no agent —
@@ -69,7 +69,7 @@ func TestDashboardIndex_RendersWithHtmx4AndTailwind4(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"<title>Media Fixer</title>",
+		"<title>Mendarr</title>",
 		"htmx.org@4.0.0/dist/htmx.min.js",
 		"@tailwindcss/browser@4.3.3",
 		"No incidents",
@@ -99,7 +99,7 @@ func TestDashboardIncident_RendersWithHtmx4AndTailwind4(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"<title>Incident " + inc.ID + " · Media Fixer</title>",
+		"<title>Incident " + inc.ID + " · Mendarr</title>",
 		"htmx.org@4.0.0/dist/htmx.min.js",
 		"@tailwindcss/browser@4.3.3",
 		"The Wire",

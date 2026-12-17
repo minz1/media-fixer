@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/opexec"
+	"github.com/minz1/mendarr/internal/opexec"
 )
 
 func asJSON(t *testing.T, v any) string {

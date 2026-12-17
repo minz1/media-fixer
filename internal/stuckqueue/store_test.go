@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func storeT0() time.Time { return time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC) }

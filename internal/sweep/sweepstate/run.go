@@ -30,7 +30,7 @@ type RunMeta struct {
 
 const (
 	toneYellow  = "yellow"
-	crashedInfo = "media-fixer stopped during this run; its counts weren't saved"
+	crashedInfo = "mendarr stopped during this run; its counts weren't saved"
 )
 
 func RunStatuses() []RunStatus {

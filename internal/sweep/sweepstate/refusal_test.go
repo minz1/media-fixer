@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 const day = 24 * time.Hour

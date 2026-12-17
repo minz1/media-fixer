@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 const opID int64 = 5

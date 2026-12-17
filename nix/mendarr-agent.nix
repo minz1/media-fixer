@@ -4,12 +4,12 @@
   pkgs,
   ...
 }: let
-  cfg = config.services.media-agent;
+  cfg = config.services.mendarr-agent;
 in {
-  options.services.media-agent = {
-    enable = lib.mkEnableOption "media-agent sidecar for minz-media-0";
+  options.services.mendarr-agent = {
+    enable = lib.mkEnableOption "mendarr-agent sidecar for minz-media-0";
 
-    package = lib.mkPackageOption pkgs "media-agent" {};
+    package = lib.mkPackageOption pkgs "mendarr-agent" {};
 
     addr = lib.mkOption {
       type = lib.types.str;
@@ -23,9 +23,9 @@ in {
       description = ''
         Path to a file containing secret environment variables loaded by systemd.
         Expected variables:
-          MEDIA_AGENT_API_KEY
+          MENDARR_AGENT_API_KEY
 
-        With sops-nix, set this to config.sops.secrets."media-agent-env".path.
+        With sops-nix, set this to config.sops.secrets."mendarr-agent-env".path.
       '';
     };
 
@@ -42,8 +42,8 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    systemd.services.media-agent = {
-      description = "media-agent sidecar — dd tests and service restarts for media-fixer";
+    systemd.services.mendarr-agent = {
+      description = "mendarr-agent sidecar — dd tests and service restarts for mendarr";
       wantedBy = ["multi-user.target"];
       after = ["network-online.target"];
       wants = ["network-online.target"];

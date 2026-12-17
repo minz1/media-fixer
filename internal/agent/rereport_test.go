@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 func TestRS5_DesyncSearchRefusedAfterOtherReport(t *testing.T) {

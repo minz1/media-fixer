@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
 )
 
 func t20() time.Time { return time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC) }

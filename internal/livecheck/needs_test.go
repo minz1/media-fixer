@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/clientset"
-	"github.com/minz1/mediafixer/internal/livecheck"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/clientset"
+	"github.com/minz1/mendarr/internal/livecheck"
 )
 
 func runTool(t *testing.T, disp *agent.Dispatcher, tool string) livecheck.Result {
@@ -54,12 +54,12 @@ func TestD11_3_UnconfiguredServicesShowUnconfigured(t *testing.T) {
 		"arr_remove_and_search":   "sonarr and radarr not configured",
 		"sonarr_rescan":           "sonarr not configured",
 		"radarr_rescan":           "radarr not configured",
-		"dd_readability_test":     "media-agent not configured",
-		"probe_streams":           "media-agent not configured",
-		"list_directory":          "media-agent not configured",
-		"get_disk_info":           "media-agent not configured",
-		"restart_decypharr":       "media-agent not configured",
-		"restart_jellyfin":        "media-agent not configured",
+		"dd_readability_test":     "mendarr-agent not configured",
+		"probe_streams":           "mendarr-agent not configured",
+		"list_directory":          "mendarr-agent not configured",
+		"get_disk_info":           "mendarr-agent not configured",
+		"restart_decypharr":       "mendarr-agent not configured",
+		"restart_jellyfin":        "mendarr-agent not configured",
 		"loki_query":              "loki not configured; log search unavailable",
 	}
 	for tool, detail := range want {

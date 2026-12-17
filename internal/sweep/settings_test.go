@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 func TestLoadSettings_LegacyRowIs168h(t *testing.T) {

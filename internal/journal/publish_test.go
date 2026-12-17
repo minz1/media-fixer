@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 func TestPublish_NotifiesIncidentAndAllSubscribers(t *testing.T) {

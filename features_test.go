@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/clientset"
-	"github.com/minz1/mediafixer/internal/config"
+	"github.com/minz1/mendarr/internal/clientset"
+	"github.com/minz1/mendarr/internal/config"
 )
 
 func buildClients(t *testing.T, cfg *config.Config) *clientset.Set {

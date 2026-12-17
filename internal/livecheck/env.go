@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 // runEnvChecks reports on the health of the media stack itself — mount
@@ -44,7 +44,7 @@ func checkMountHealth(ctx context.Context, disp *agent.Dispatcher) (Result, bool
 	return Result{
 		Tool:   envMountPath,
 		Status: StatusDegraded,
-		Detail: "not present in media-agent's configured mounts",
+		Detail: "not present in mendarr-agent's configured mounts",
 	}, true
 }
 

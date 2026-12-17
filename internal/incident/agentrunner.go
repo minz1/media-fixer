@@ -5,9 +5,9 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/operation"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/operation"
 )
 
 // AgentRunner is the subset of *agent.Agent the incident service depends on.

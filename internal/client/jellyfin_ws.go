@@ -118,7 +118,7 @@ func (c *JellyfinWS) socketURL() (string, error) {
 	default:
 		u.Scheme = "ws"
 	}
-	u.RawQuery = url.Values{"deviceId": {"media-fixer"}}.Encode()
+	u.RawQuery = url.Values{"deviceId": {"mendarr"}}.Encode()
 	return u.String(), nil
 }
 

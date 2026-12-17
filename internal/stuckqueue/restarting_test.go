@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 func TestStuckQueue_ActAndImportRefusedWhenClosing(t *testing.T) {

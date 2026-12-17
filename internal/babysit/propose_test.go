@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/babysit"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mendarr/internal/babysit"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/incident"
 )
 
 const dl = "DL1"

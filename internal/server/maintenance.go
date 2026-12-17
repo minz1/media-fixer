@@ -10,8 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/minz1/mediafixer/internal/sweep"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/sweep"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 const (

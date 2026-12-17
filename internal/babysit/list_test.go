@@ -6,10 +6,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minz1/mediafixer/internal/babysit"
+	"github.com/minz1/mendarr/internal/babysit"
 
-	"github.com/minz1/mediafixer/internal/stuckqueue"
-	"github.com/minz1/mediafixer/internal/sweep"
+	"github.com/minz1/mendarr/internal/stuckqueue"
+	"github.com/minz1/mendarr/internal/sweep"
 )
 
 func rowIDs(l babysit.List) []int {

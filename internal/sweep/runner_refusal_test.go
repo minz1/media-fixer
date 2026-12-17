@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/db"
-	"github.com/minz1/mediafixer/internal/sweep"
-	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
+	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/sweep"
+	"github.com/minz1/mendarr/internal/sweep/sweepstate"
 )
 
 const blockRefusedDeleteSQL = `CREATE TRIGGER block_refused_delete BEFORE DELETE ON sweep_refused

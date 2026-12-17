@@ -10,7 +10,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/agent"
+	"github.com/minz1/mendarr/internal/agent"
 )
 
 // Status is the outcome of exercising one tool or environment check.

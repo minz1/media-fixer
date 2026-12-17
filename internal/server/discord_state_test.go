@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/discord"
-	"github.com/minz1/mediafixer/internal/server"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/discord"
+	"github.com/minz1/mendarr/internal/server"
 )
 
 func wireDiscord(srv *server.Server, c discord.Conn) {

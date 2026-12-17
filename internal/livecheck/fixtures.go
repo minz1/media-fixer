@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/minz1/mediafixer/internal/agent"
-	"github.com/minz1/mediafixer/internal/client"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
+	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 )
 
 // Fixtures are the live data samples checks run against — a real series, a
@@ -260,7 +260,7 @@ func decypharrCandidateDirs(folder, name string) []string {
 
 func discoverSamplePath(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
 	if !disp.MediaAgent.Configured() {
-		fx.missing("media-agent not configured, cannot discover sample file")
+		fx.missing("mendarr-agent not configured, cannot discover sample file")
 		return
 	}
 	listed := false
