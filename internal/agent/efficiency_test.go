@@ -76,6 +76,15 @@ func TestScopedStaticPayload_ByteReduction(t *testing.T) {
 		agent.WhatLoginFailed,
 		agent.WhatOther,
 	}
+	ceilings := map[string]int{
+		agent.WhatCantPlay:     32000,
+		agent.WhatBuffering:    34500,
+		agent.WhatMissingMedia: 32000,
+		agent.WhatSubtitles:    19500,
+		agent.WhatStuckRead:    11000,
+		agent.WhatLoginFailed:  9500,
+		agent.WhatOther:        9500,
+	}
 	for _, what := range whats {
 		prompt := agent.SystemPromptForWhatTest(what, disp)
 		defsBytes, marshalErr := json.Marshal(agent.ToolDefsForWhatTest(what, disp))
@@ -88,6 +97,96 @@ func TestScopedStaticPayload_ByteReduction(t *testing.T) {
 			float64(fullTotal-total)/float64(fullTotal)*100)
 		if total >= fullTotal {
 			t.Errorf("what=%s static payload %dB is not smaller than full %dB", what, total, fullTotal)
+		}
+		if ceiling := ceilings[what]; total > ceiling {
+			t.Errorf("what=%s static payload %dB exceeds ceiling %dB", what, total, ceiling)
+		}
+	}
+}
+
+func TestScopedPrompt_OmitsUnavailableMediaAgentTools(t *testing.T) {
+	t.Parallel()
+	disp := &agent.Dispatcher{Jellyfin: client.NewJellyfin("http://jf", "k")}
+	prompt := agent.SystemPromptForWhatTest(agent.WhatCantPlay, disp)
+	for _, omit := range []string{"dd_readability_test", "get_disk_info", "list_directory", "loki_query"} {
+		if strings.Contains(prompt, omit) {
+			t.Errorf("cant_play prompt without MediaAgent/Loki still mentions %q", omit)
+		}
+	}
+	for _, keep := range []string{"jellyfin_playback_info", "jellyfin_list_episodes", "clear_jellyfin_cache"} {
+		if !strings.Contains(prompt, keep) {
+			t.Errorf("cant_play prompt with Jellyfin missing %q", keep)
+		}
+	}
+
+	subPrompt := agent.SystemPromptForWhatTest(agent.WhatSubtitles, disp)
+	for _, omit := range []string{"dd_readability_test", "probe_streams", "stream_alignment"} {
+		if strings.Contains(subPrompt, omit) {
+			t.Errorf("subtitles prompt without MediaAgent still mentions %q", omit)
+		}
+	}
+}
+
+func TestBaselineObs_PreservesPlaybackErrorCodeAndSeededRetries(t *testing.T) {
+	t.Parallel()
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"Id": "admin-1"}})
+		case strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
+			_ = json.NewEncoder(w).Encode(client.PlaybackInfoResult{
+				ErrorCode: "NoCompatibleStream",
+			})
+		case strings.HasSuffix(r.URL.Path, "/Episodes"):
+			_ = json.NewEncoder(w).Encode(client.ItemsResponse{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	var capturedReq openai.ChatCompletionRequest
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&capturedReq)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(toolCallResponse("complete_diagnosis",
+			`{"root_cause":"incompatible codec","confidence":"high","primary_action":"manual_investigation",`+
+				`"primary_reason":"NoCompatibleStream","escalate_action":"manual_investigation"}`)))
+	}))
+	t.Cleanup(llm.Close)
+
+	database := newTestAgentDB(t)
+	cfg := openai.DefaultConfig("k")
+	cfg.BaseURL = llm.URL + "/v1"
+	disp := &agent.Dispatcher{Jellyfin: client.NewJellyfin(jf.URL, "k")}
+	ag := agent.New(openai.NewClientWithConfig(cfg), "test", disp, database, nil, slog.New(slog.DiscardHandler))
+	inc := seedRunIncident(t, database)
+	inc.What = agent.WhatCantPlay
+	inc.JellyfinItemID = "item-errcode"
+
+	seed := []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleSystem, Content: "prior system"},
+		{Role: openai.ChatMessageRoleUser, Content: "prior user"},
+		{Role: openai.ChatMessageRoleUser, Content: "control reviewer feedback"},
+	}
+	origSeedLen := len(seed)
+	exit := ag.Run(context.Background(), inc, seed, newRecGate(database, inc))
+	if exit.State != agent.RunConcluded {
+		t.Fatalf("exit %s: %v", exit.State, exit.Err)
+	}
+	if len(seed) != origSeedLen {
+		t.Errorf("caller seed slice mutated: len = %d, want %d", len(seed), origSeedLen)
+	}
+	if len(capturedReq.Messages) != origSeedLen+1 {
+		t.Fatalf("messages sent = %d, want %d (seed + fresh baseline)", len(capturedReq.Messages), origSeedLen+1)
+	}
+	baselineMsg := capturedReq.Messages[origSeedLen]
+	if baselineMsg.Role != openai.ChatMessageRoleUser {
+		t.Errorf("baseline role = %q, want user", baselineMsg.Role)
+	}
+	for _, want := range []string{"Pre-fix baseline", `error_code="NoCompatibleStream"`, "media_sources=0"} {
+		if !strings.Contains(baselineMsg.Content, want) {
+			t.Errorf("seeded baseline missing %q:\n%s", want, baselineMsg.Content)
 		}
 	}
 }
@@ -556,5 +655,8 @@ func assertBoundedRepairHealth(t *testing.T, disp *agent.Dispatcher) {
 	searchedObj := searchedRaw.(map[string]any)
 	if searchedObj["matched_count"] != 1 {
 		t.Errorf("matched_count = %v, want 1", searchedObj["matched_count"])
+	}
+	if searchedObj["broken_count"] != 3 {
+		t.Errorf("broken_count = %v, want 3 even when search matches a broken entry", searchedObj["broken_count"])
 	}
 }

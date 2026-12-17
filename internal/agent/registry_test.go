@@ -273,6 +273,40 @@ func TestToolGroups_MatchRegistry(t *testing.T) {
 	}
 }
 
+func TestSpecMeta_MatchesRegistryWithoutBuildingSchemas(t *testing.T) {
+	t.Parallel()
+	empty := &agent.Dispatcher{}
+	for _, spec := range agent.ToolRegistry() {
+		meta, ok := agent.SpecMetaByNameForTest(spec.Name)
+		if !ok {
+			t.Fatalf("specByName(%q) not found", spec.Name)
+		}
+		if meta.Def != nil {
+			t.Errorf("%s: specByName built schema Def, want nil", spec.Name)
+		}
+		if meta.Risk != spec.Risk || meta.Impact != spec.Impact ||
+			meta.Scopes != spec.Scopes || meta.UserPhrase != spec.UserPhrase {
+			t.Errorf("%s: meta mismatch: got (%v,%v,%v,%q) want (%v,%v,%v,%q)",
+				spec.Name, meta.Risk, meta.Impact, meta.Scopes, meta.UserPhrase,
+				spec.Risk, spec.Impact, spec.Scopes, spec.UserPhrase)
+		}
+		if (meta.Handler == nil) != (spec.Handler == nil) || (meta.Needs == nil) != (spec.Needs == nil) {
+			t.Errorf("%s: handler/needs presence mismatch", spec.Name)
+		}
+		if spec.Needs != nil {
+			r1, m1 := spec.Needs(empty)
+			r2, m2 := meta.Needs(empty)
+			if r1 != r2 || m1 != m2 {
+				t.Errorf("%s: Needs(empty) = (%q,%v), want (%q,%v)", spec.Name, r2, m2, r1, m1)
+			}
+		}
+		if agent.BoundForTest(meta) != agent.BoundForTest(spec) ||
+			agent.DisruptiveForTest(meta) != agent.DisruptiveForTest(spec) {
+			t.Errorf("%s: bound/disruptive mismatch", spec.Name)
+		}
+	}
+}
+
 func TestArrSearchMissing_PromptMatchesClassify(t *testing.T) {
 	t.Parallel()
 	for _, what := range []string{agent.WhatCantPlay, agent.WhatMissingMedia, agent.WhatBuffering} {

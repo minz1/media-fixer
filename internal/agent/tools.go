@@ -973,6 +973,191 @@ func ExcludedFromLiveCheck(name string) bool {
 }
 
 func specByName(name string) (toolSpec, bool) {
+	if spec, ok := readToolMeta(name); ok {
+		return spec, true
+	}
+	return writeToolMeta(name)
+}
+
+func readToolMeta(name string) (toolSpec, bool) {
+	switch name {
+	case toolJellyfinSearch:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinSearch,
+			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles,
+		}, true
+	case toolJellyfinPlayback:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinPlayback,
+			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles,
+		}, true
+	case toolJellyfinListEpisodes:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinListEpisodes,
+			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles,
+		}, true
+	case toolJellyfinScanStatus:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinScanStatus,
+			Needs: needJellyfin, Scopes: scopePlayback,
+		}, true
+	case toolDDReadability:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readDDReadability,
+			Needs: needMediaAgent, Scopes: scopePlayback | scopeSubtitles,
+		}, true
+	case toolProbeStreams:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readProbeStreams,
+			Needs: needMediaAgent, Scopes: scopeSubtitles,
+		}, true
+	case toolStreamAlignment:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readStreamAlignment,
+			Needs: needJellyfinAndMediaAgent, Scopes: scopeSubtitles,
+		}, true
+	case toolSubtitleExtractTest:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readSubtitleExtractTest,
+			Needs: needJellyfin, Scopes: scopeSubtitles,
+		}, true
+	case toolListAlternatives:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readListAlternatives,
+			Needs: needArrAndDecypharr, Scopes: scopeSubtitles,
+		}, true
+	case toolGetTorrentState:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readTorrentState,
+			Needs: needDecypharr, Scopes: scopePlayback | scopeStuckRead,
+		}, true
+	case toolLokiQuery:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readLokiQuery,
+			Needs: needLoki, Scopes: scopeAll,
+		}, true
+	case toolListDirectory:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readListDirectory,
+			Needs: needMediaAgent, Scopes: scopePlayback,
+		}, true
+	case toolGetDiskInfo:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readDiskInfo,
+			Needs: needMediaAgent, Scopes: scopePlayback | scopeStuckRead | scopeInfra,
+		}, true
+	case toolRepairStatus:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readRepairStatus,
+			Needs: needDecypharr, Scopes: scopePlayback | scopeStuckRead,
+		}, true
+	case toolRepairHealth:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readRepairHealth,
+			Needs: needDecypharr, Scopes: scopePlayback | scopeStuckRead,
+		}, true
+	case toolArrMediaStatus:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readArrMediaStatus,
+			Needs: needArr, Scopes: scopePlayback,
+		}, true
+	case toolArrGrabHistory:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readArrGrabHistory,
+			Needs: needArr, Scopes: scopePlayback,
+		}, true
+	default:
+		return toolSpec{}, false
+	}
+}
+
+func writeToolMeta(name string) (toolSpec, bool) {
+	switch name {
+	case toolRefreshLinks:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactShared, Handler: (*Dispatcher).dispatchRefreshLinks,
+			Needs: needDecypharr, Scopes: scopePlayback | scopeStuckRead,
+			UserPhrase: phraseStorage, settleCap: disruptionBriefCap,
+		}, true
+	case toolRepairSweep:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactShared, Handler: (*Dispatcher).dispatchRepairSweep,
+			Needs: needDecypharr, Scopes: scopePlayback,
+			UserPhrase: phraseStorage, settleCap: disruptionBriefCap,
+		}, true
+	case toolCacheCleanup:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactShared, Handler: (*Dispatcher).dispatchCacheCleanup,
+			Needs: needDecypharr, Scopes: scopePlayback,
+			UserPhrase: phraseStorage, settleCap: disruptionBriefCap,
+		}, true
+	case toolDecypharrRecheck:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchDecypharrRecheck,
+			Needs: needDecypharr, Scopes: scopePlayback | scopeStuckRead, UserPhrase: phraseStorage,
+		}, true
+	case toolJellyfinLibraryScan:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactHeavy, Handler: (*Dispatcher).dispatchLibraryScan,
+			Needs: needJellyfin, Scopes: scopePlayback, UserPhrase: phraseLibrary, settleCap: disruptionCap,
+		}, true
+	case toolRestartDecypharr:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactHeavy, Handler: (*Dispatcher).dispatchRestartDecypharr,
+			Needs: needMediaAgent, Scopes: scopePlayback | scopeStuckRead | scopeInfra,
+			UserPhrase: phraseStorage, settleCap: disruptionCap,
+		}, true
+	case toolRestartJellyfin:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactHeavy, Handler: (*Dispatcher).dispatchRestartJellyfin,
+			Needs: needMediaAgent, Scopes: scopePlayback | scopeInfra,
+			UserPhrase: phraseReload, settleCap: disruptionCap,
+		}, true
+	case toolSonarrRescan:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchSonarrRescan,
+			Needs: needSonarr, Scopes: scopePlayback, UserPhrase: phraseLibrary,
+		}, true
+	case toolRadarrRescan:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchRadarrRescan,
+			Needs: needRadarr, Scopes: scopePlayback, UserPhrase: phraseLibrary,
+		}, true
+	case toolClearJellyfinCache:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchClearJellyfinCache,
+			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles, UserPhrase: phraseReload,
+		}, true
+	case toolArrSearchMissing:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchArrSearchMissing,
+			Needs: needArr, Scopes: scopePlayback, UserPhrase: phraseNewCopy,
+		}, true
+	case toolBazarrSearch:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchBazarrSearch,
+			Needs: needBazarrAndArr, Scopes: scopeSubtitles, UserPhrase: phraseSubtitles,
+		}, true
+	case toolBazarrResync:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchBazarrResync,
+			Needs: needBazarrAndArr, Scopes: scopeSubtitles, UserPhrase: phraseResync,
+		}, true
+	case toolArrRemoveAndSearch:
+		return toolSpec{
+			Name: name, Risk: riskApproval, Handler: (*Dispatcher).readArrRemoveAndSearchPlan,
+			Needs: needArr, Scopes: scopePlayback, UserPhrase: phraseNewCopy,
+		}, true
+	case toolCompleteDiagnosis:
+		return toolSpec{
+			Name: name, Risk: riskControl, Handler: (*Dispatcher).completeDiagnosis, Scopes: scopeAll,
+		}, true
+	default:
+		return toolSpec{}, false
+	}
+}
+
+func fullSpecByName(name string) (toolSpec, bool) {
 	for _, g := range toolGroups() {
 		if !slices.Contains(g.names, name) {
 			continue
@@ -1274,11 +1459,11 @@ func boundRepairPayload(raw json.RawMessage, search string) any {
 }
 
 func boundRepairSlice(items []any, needle string) map[string]any {
-	matches, broken, healthy := classifyRepairItems(items, needle)
+	matches, broken, healthy, brokenTotal := classifyRepairItems(items, needle)
 	picked := pickRepairItems(matches, broken, healthy, maxRepairSample)
 	out := map[string]any{
 		"total":        len(items),
-		"broken_count": len(broken),
+		"broken_count": brokenTotal,
 		keyTruncated:   len(picked) < len(items),
 		keyEntries:     picked,
 	}
@@ -1312,12 +1497,12 @@ func boundRepairSliceField(out map[string]any, k string, items []any, needle str
 		out[k] = items
 		return
 	}
-	matches, broken, healthy := classifyRepairItems(items, needle)
+	matches, broken, healthy, brokenTotal := classifyRepairItems(items, needle)
 	picked := pickRepairItems(matches, broken, healthy, maxRepairSample)
 	out[k] = picked
 	out[k+"_total"] = len(items)
-	if len(broken) > 0 {
-		out[k+"_broken"] = len(broken)
+	if brokenTotal > 0 {
+		out[k+"_broken"] = brokenTotal
 	}
 	if needle != "" {
 		out[k+"_matched"] = len(matches)
@@ -1327,10 +1512,14 @@ func boundRepairSliceField(out map[string]any, k string, items []any, needle str
 	}
 }
 
-func classifyRepairItems(items []any, needle string) ([]any, []any, []any) {
+func classifyRepairItems(items []any, needle string) ([]any, []any, []any, int) {
 	var matches, broken, healthy []any
+	brokenTotal := 0
 	for _, item := range items {
 		isBroken := isRepairItemBroken(item)
+		if isBroken {
+			brokenTotal++
+		}
 		if needle != "" && repairItemMatches(item, needle) {
 			matches = append(matches, item)
 			continue
@@ -1341,7 +1530,7 @@ func classifyRepairItems(items []any, needle string) ([]any, []any, []any) {
 			healthy = append(healthy, item)
 		}
 	}
-	return matches, broken, healthy
+	return matches, broken, healthy, brokenTotal
 }
 
 func pickRepairItems(matches, broken, healthy []any, limit int) []any {

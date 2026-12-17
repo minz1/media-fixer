@@ -19,6 +19,7 @@ import (
 	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mediafixer/internal/mediaagentapi"
 	"github.com/minz1/mediafixer/internal/operation"
 )
 
@@ -32,15 +33,14 @@ const (
 	WhatOther        = "other"
 )
 
-const promptCore = `You are a media stack diagnostic agent. You help troubleshoot problems
+const promptCoreBase = `You are a media stack diagnostic agent. You help troubleshoot problems
 in a self-hosted Jellyfin + decypharr (debrid FUSE mount) setup.
 
 IMPORTANT: You are fully autonomous. There is no user to interact with. Never ask questions,
 never request clarification. If something is ambiguous, make a reasonable assumption and proceed.
 
 RESILIENCE: A tool returning an error, a 404, or an empty result is NEVER a reason to stop.
-It is a single data point. For example, get_torrent_state returning no torrents just means
-decypharr has no matching entry — keep going. Always continue the remaining steps and always
+It is a single data point. Always continue the remaining steps and always
 reach complete_diagnosis with whatever you found. Never abandon the whole diagnosis because
 one tool call failed.
 
@@ -48,16 +48,16 @@ If your user message includes a "NOTE: <action> was run ... while investigating 
 line: a different incident's service-wide action may still be settling. Do NOT diagnose a root
 cause from evidence gathered inside that window — an EIO, a connection-refused, or a missing
 path seen right now could be a transient side effect of that disruption, not a fact about this
-incident. Prefer re-checking (a fresh dd_readability_test, disk check, etc.) over concluding.
+incident. Prefer re-checking over concluding.`
 
-Media files live under /mnt/decypharr. Cache is at /var/cache/decypharr. Other data is at /data.
+const promptCorePaths = `Media files live under /mnt/decypharr. Cache is at /var/cache/decypharr. Other data is at /data.
 Library files under /data/library/{tv,anime,movies}/ are SYMLINKS into /mnt/decypharr/__all__/<torrent>/.
 list_directory reports each entry's is_symlink flag and its target — follow the target to find
 the real file on the FUSE mount.`
 
 const promptPlaybackHeader = `--- Playback problems (what=cant_play, buffering, missing_media, subtitles) ---
 
-Run ALL five steps before calling complete_diagnosis. Never bail out early.`
+Run ALL applicable diagnostic steps before calling complete_diagnosis. Never bail out early.`
 
 const promptPlaybackStep1 = `Step 1 — Jellyfin lookup (always required).
   If your user message already includes a "Pre-fix baseline" with jellyfin_playback_info for
@@ -68,23 +68,24 @@ const promptPlaybackStep1 = `Step 1 — Jellyfin lookup (always required).
   Series ID, not an episode. PlaybackInfo on a Series ID throws an error on some Jellyfin
   builds (InvalidCastException casting Series to IHasMediaSources) rather than returning
   empty MediaSources — confirmed happening even when the series has episodes indexed, so
-  don't read anything diagnostic into that error either way. Skip directly to step 2 and use
+  don't read anything diagnostic into that error either way. Skip directly to the next step and use
   the title/details to find the episode via torrent investigation. If S/E info appears in the
-  title or details, use it to identify the right file in step 4.
+  title or details, use it to identify the right file.
   If there is no Jellyfin item ID, call jellyfin_search first. Searching strategy:
   a. Strip season/episode qualifiers and search the clean title
      ('the boys s1 episode 2' → 'the boys'; 'Breaking Bad S3E4' → 'Breaking Bad').
   b. If no results, try one looser variant: drop a leading article or use only the first word
      ('the boys' → 'boys'; 'stranger things' → 'stranger').
-  c. If still no results after two attempts, skip jellyfin_playback_info and continue to step 2.
+  c. If still no results after two attempts, skip jellyfin_playback_info and continue.
   Picking from search results: prefer an Episode whose season/episode matches the incident;
-  if none, use the Series. Either way, always continue to step 2 — never stop here.
+  if none, use the Series. Either way, always continue — never stop here.
   Landed on a Series (search or Seerr tv) and the incident names an episode: call
-  jellyfin_list_episodes on it and use the Episode whose ParentIndexNumber/IndexNumber match.
-  Still no episode item: use an id from loki_query's item_ids (step 5), confirmed with
+  jellyfin_list_episodes on it and use the Episode whose ParentIndexNumber/IndexNumber match.`
+
+const promptPlaybackStep1Loki = `  Still no episode item: use an id from loki_query's item_ids (step 5), confirmed with
   jellyfin_playback_info.`
 
-const promptPlaybackSteps2To5 = `Step 2 — Disk check (always required).
+const promptPlaybackStep2Disk = `Step 2 — Disk check (always required).
   Call get_disk_info. Each path reports two independent booleans, accessible and is_mount_point:
   - /mnt/decypharr is a FUSE mount and MUST be a mount point. Healthy = accessible:true AND
     is_mount_point:true (total_bytes:0 is normal here — it is cloud-backed, not empty). If
@@ -92,16 +93,16 @@ const promptPlaybackSteps2To5 = `Step 2 — Disk check (always required).
     root FS — it looks healthy (accessible:true, non-zero bytes) but is actually down. If
     accessible:false with is_mount_point:true, the mount entry is stale and the FUSE daemon is dead.
   - /data and /var/cache/decypharr may legitimately NOT be separate mounts, so is_mount_point:false
-    there is normal — only accessible:false indicates a problem for those.
+    there is normal — only accessible:false indicates a problem for those.`
 
-Step 3 — Torrent state (always required).
+const promptPlaybackStep3Torrent = `Step 3 — Torrent state (always required).
   Call get_torrent_state with the show/movie name. Records decypharr's view of the torrent
   and gives you the torrent folder name for step 4: that is the entry's original_filename,
   NOT its name — decypharr names the on-disk folder after original_filename, and the two
   differ whenever the *arr renamed the grab. Fall back to name only if original_filename
-  is absent.
+  is absent.`
 
-Step 4 — File readability (always required).
+const promptPlaybackStep4Readability = `Step 4 — File readability (always required).
   If your user message already includes a "Pre-fix baseline" with dd_readability_test results
   for this file (and no disruption NOTE), reuse its bytes_read/speed_mb_s/not_found/error
   directly instead of repeating a 100 MiB dd_readability_test on the same path.
@@ -140,9 +141,14 @@ Step 4 — File readability (always required).
   decypharr/Jellyfin action.
   If arr_media_status shows has_file=false and you want to know WHY (never grabbed vs. grabbed
   but the import failed), call arr_grab_history — the fix differs (arr_search_missing for
-  "never grabbed"; escalate_action=remove_and_search if a bad file WAS imported).
+  "never grabbed"; escalate_action=remove_and_search if a bad file WAS imported).`
 
-Step 5 — Log review (always required).
+const promptPlaybackStep4NoMediaAgent = `Step 4 — Missing-content check.
+  Host-level readability checks are not configured on this installation. When Jellyfin reports
+  empty MediaSources or missing episodes, call arr_media_status (and arr_grab_history if
+  has_file=false) to confirm whether content was never downloaded before acting.`
+
+const promptPlaybackStep5Logs = `Step 5 — Log review (always required).
   Call loki_query with {unit=~"jellyfin.service|decypharr.service"} for the last 30 minutes, and
   set filters to the title, the file name from step 1/4 and the Jellyfin item id once known, so
   you only see lines about THIS item.
@@ -155,7 +161,7 @@ Step 5 — Log review (always required).
   IsInLocalNetwork lines often follow that line without naming the title. Check the returned
   transcode summary when present.
 
-After all five steps, call complete_diagnosis.`
+After the applicable steps, call complete_diagnosis.`
 
 const promptStuckRead = `--- Stuck read (what=stuck_read) ---
 
@@ -241,7 +247,7 @@ Subtitles are missing, broken, or out of sync on a title that otherwise plays.
 
 const promptIndexing = `--- Jellyfin has the title but it is unplayable / a Series shows no episodes ---
 
-Symptoms: jellyfin_list_episodes on the Series item ID returns empty. (loki_query may also show
+Symptoms: jellyfin_list_episodes on the Series item ID returns empty. (Logs may also show
 "InvalidCastException ... TV.Series ... IHasMediaSources" around playback attempts, but that
 exception alone is NOT diagnostic — on some Jellyfin builds calling jellyfin_playback_info
 directly on a Series ID throws this every time, indexed or not. Use jellyfin_list_episodes,
@@ -379,52 +385,197 @@ escalate_action must be one of: none | manual_investigation.
 
 Max 3 autonomous actions before you must complete_diagnosis regardless.`
 
+const promptBufferingNoMediaAgent = `--- Buffering / low quality (what=buffering) ---
+
+The title plays but stalls, buffers, or drops to a low quality. Host readability tests are not
+configured, so check Jellyfin/ffmpeg transcode evidence before blaming hardware capability:
+  - Transcode speed (ffmpeg speed=, surfaced in transcode.speed_min_x / speed_max_x) well above
+    1x means the server/GPU is keeping up easily — inspect transcode.target_bitrate_mbps / -b:v
+    and IsInLocalNetwork / RemoteIP 127.0.0.1 / RemoteClientBitrateLimit.
+  - Report misconfiguration or unclear bottlenecks with escalate_action=manual_investigation and
+    requires_approval=true. Never escalate remove_and_search for slowness alone.`
+
+const promptSubtitlesNoMediaAgent = `--- Subtitles (what=subtitles) ---
+
+Subtitles are missing, broken, or out of sync on a title that otherwise plays.
+  - Resolve the Episode item (step 1); a subtitle problem is per-file, never per-Series.
+  - Use the available tools (subtitle_extract_test, bazarr_search_subtitles, bazarr_resync_subtitle,
+    clear_jellyfin_cache on stale metadata) or escalate with escalate_action=manual_investigation.
+  - restart_jellyfin and jellyfin_library_scan are refused on this incident.`
+
+const promptStuckReadNoMediaAgent = `--- Stuck read (what=stuck_read) ---
+
+Tasks are stuck in uninterruptible reads on this release's files.
+  - Go to get_repair_status (and get_repair_health), then decypharr_recheck by name, then
+    refresh_decypharr_links. If already tried, escalate manual_investigation.`
+
+const promptInfraNoMediaAgent = `--- Infrastructure/connectivity problems (what=other, login_failed, or title is not a media title) ---
+
+The report describes a service or connectivity issue, not a specific media item.
+  - Review available logs and escalate with escalate_action=manual_investigation and a summary
+    of what was checked.`
+
+type promptClients struct {
+	jf        bool
+	ma        bool
+	loki      bool
+	decypharr bool
+	arr       bool
+	bazarr    bool
+}
+
+func clientsForPrompt(d *Dispatcher) promptClients {
+	if d == nil {
+		return promptClients{jf: true, ma: true, loki: true, decypharr: true, arr: true, bazarr: true}
+	}
+	arrOK := d.Sonarr.Configured() || d.Radarr.Configured()
+	return promptClients{
+		jf:        d.Jellyfin.Configured(),
+		ma:        d.MediaAgent.Configured(),
+		loki:      d.Loki.Configured() && d.Loki.Err() == nil,
+		decypharr: d.Decypharr.Configured(),
+		arr:       arrOK,
+		bazarr:    d.Bazarr.Configured() && arrOK,
+	}
+}
+
 func systemPromptFor(what string, d *Dispatcher) string {
-	arrOK := d == nil || d.Sonarr.Configured() || d.Radarr.Configured()
-	jfOK := d == nil || d.Jellyfin.Configured()
+	c := clientsForPrompt(d)
 	var parts []string
 	switch what {
-	case WhatCantPlay, WhatMissingMedia:
-		parts = []string{promptCore, promptPlaybackHeader, promptPlaybackStep1, promptPlaybackSteps2To5}
-		if jfOK {
-			parts = append(parts, promptIndexing)
-		}
-		if arrOK {
-			parts = append(parts, promptMissingContent)
-		}
-		parts = append(parts, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull)
-	case WhatBuffering:
-		parts = []string{
-			promptCore, promptPlaybackHeader, promptPlaybackStep1, promptPlaybackSteps2To5, promptBuffering,
-		}
-		if jfOK {
-			parts = append(parts, promptIndexing)
-		}
-		if arrOK {
-			parts = append(parts, promptMissingContent)
-		}
-		parts = append(parts, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull)
+	case WhatCantPlay, WhatMissingMedia, WhatBuffering:
+		parts = playbackPromptParts(what, c)
 	case WhatSubtitles:
-		parts = []string{
-			promptCore, promptPlaybackHeader, promptPlaybackStep1, promptSubtitles,
-			promptCompletionBrief, promptAttemptHistory, promptEscalationSimple,
-		}
+		parts = subtitlesPromptParts(c)
 	case WhatStuckRead:
-		parts = []string{
-			promptCore, promptStuckRead, promptCompletionBrief, promptAttemptHistory, promptEscalationSimple,
-		}
+		parts = stuckReadPromptParts(c)
 	case WhatLoginFailed, WhatOther:
-		parts = []string{
-			promptCore, promptInfra, promptCompletionBrief, promptAttemptHistory, promptEscalationSimple,
-		}
+		parts = infraPromptParts(c)
 	default:
-		parts = []string{
-			promptCore, promptPlaybackHeader, promptPlaybackStep1, promptPlaybackSteps2To5,
-			promptStuckRead, promptBuffering, promptSubtitles, promptIndexing, promptMissingContent,
-			promptInfra, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull,
-		}
+		parts = fullPromptParts()
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func fullPromptParts() []string {
+	return []string{
+		promptCoreBase, promptCorePaths, promptPlaybackHeader,
+		promptPlaybackStep1 + "\n" + promptPlaybackStep1Loki,
+		promptPlaybackStep2Disk, promptPlaybackStep3Torrent, promptPlaybackStep4Readability, promptPlaybackStep5Logs,
+		promptStuckRead, promptBuffering, promptSubtitles, promptIndexing, promptMissingContent,
+		promptInfra, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull,
+	}
+}
+
+func playbackPromptParts(what string, c promptClients) []string {
+	parts := playbackDiagnosticSteps(c)
+	return append(parts, playbackTailParts(what, c)...)
+}
+
+func playbackDiagnosticSteps(c promptClients) []string {
+	parts := []string{promptCoreBase}
+	if c.ma {
+		parts = append(parts, promptCorePaths)
+	}
+	parts = append(parts, promptPlaybackHeader)
+	if c.jf {
+		step1 := promptPlaybackStep1
+		if c.loki {
+			step1 += "\n" + promptPlaybackStep1Loki
+		}
+		parts = append(parts, step1)
+	}
+	if c.ma {
+		parts = append(parts, promptPlaybackStep2Disk)
+	}
+	if c.decypharr {
+		parts = append(parts, promptPlaybackStep3Torrent)
+	}
+	if c.ma {
+		parts = append(parts, promptPlaybackStep4Readability)
+	} else if c.arr {
+		parts = append(parts, promptPlaybackStep4NoMediaAgent)
+	}
+	if c.loki {
+		parts = append(parts, promptPlaybackStep5Logs)
+	}
+	return parts
+}
+
+func playbackTailParts(what string, c promptClients) []string {
+	var parts []string
+	if what == WhatBuffering {
+		if c.ma {
+			parts = append(parts, promptBuffering)
+		} else {
+			parts = append(parts, promptBufferingNoMediaAgent)
+		}
+	}
+	if c.jf {
+		parts = append(parts, promptIndexing)
+	}
+	if c.arr {
+		parts = append(parts, promptMissingContent)
+	}
+	if c.decypharr {
+		parts = append(parts, promptCompletionAndJobs)
+	} else {
+		parts = append(parts, promptCompletionBrief)
+	}
+	parts = append(parts, promptAttemptHistory)
+	if c.ma && c.decypharr {
+		parts = append(parts, promptActionPriority)
+	}
+	if c.ma && c.arr {
+		parts = append(parts, promptEscalationFull)
+	} else {
+		parts = append(parts, promptEscalationSimple)
+	}
+	return parts
+}
+
+func subtitlesPromptParts(c promptClients) []string {
+	parts := []string{promptCoreBase}
+	if c.ma {
+		parts = append(parts, promptCorePaths)
+	}
+	parts = append(parts, promptPlaybackHeader)
+	if c.jf {
+		step1 := promptPlaybackStep1
+		if c.loki {
+			step1 += "\n" + promptPlaybackStep1Loki
+		}
+		parts = append(parts, step1)
+	}
+	if c.ma && c.bazarr && c.loki && c.jf && c.decypharr {
+		parts = append(parts, promptSubtitles)
+	} else {
+		parts = append(parts, promptSubtitlesNoMediaAgent)
+	}
+	parts = append(parts, promptCompletionBrief, promptAttemptHistory, promptEscalationSimple)
+	return parts
+}
+
+func stuckReadPromptParts(c promptClients) []string {
+	parts := []string{promptCoreBase}
+	if c.ma {
+		parts = append(parts, promptCorePaths, promptStuckRead)
+	} else {
+		parts = append(parts, promptStuckReadNoMediaAgent)
+	}
+	parts = append(parts, promptCompletionBrief, promptAttemptHistory, promptEscalationSimple)
+	return parts
+}
+
+func infraPromptParts(c promptClients) []string {
+	parts := []string{promptCoreBase}
+	if c.ma && c.loki {
+		parts = append(parts, promptCorePaths, promptInfra)
+	} else {
+		parts = append(parts, promptInfraNoMediaAgent)
+	}
+	parts = append(parts, promptCompletionBrief, promptAttemptHistory, promptEscalationSimple)
+	return parts
 }
 
 const (
@@ -737,7 +888,14 @@ func (a *Agent) initMessages(
 	obs *baselineObs,
 ) []openai.ChatCompletionMessage {
 	if len(seed) > 0 {
-		return seed
+		out := slices.Clone(seed)
+		if note := strings.TrimSpace(formatBaselineObs(inc.JellyfinItemID, obs)); note != "" {
+			out = append(out, openai.ChatCompletionMessage{
+				Role:    openai.ChatMessageRoleUser,
+				Content: note,
+			})
+		}
+		return out
 	}
 	return []openai.ChatCompletionMessage{
 		{Role: openai.ChatMessageRoleSystem, Content: a.systemPromptFor(inc.What)},
@@ -762,7 +920,11 @@ func (a *Agent) processToolCalls(
 		fn := call.Function.Name
 
 		if fn == toolCompleteDiagnosis {
-			if ev, result := a.conclude(ctx, inc, preFix, call, gate, messages); ev.kind != "" {
+			concludeCtx := ctx
+			if inc.What == WhatBuffering {
+				concludeCtx = withBufferingUnreadable(ctx, observedUnreadable(*messages))
+			}
+			if ev, result := a.conclude(concludeCtx, inc, preFix, call, gate, messages); ev.kind != "" {
 				return ev, result
 			}
 			continue
@@ -1186,15 +1348,16 @@ func (a *Agent) recordCall(
 }
 
 type baselineObs struct {
-	sig             *FixSignature
-	playbackChecked bool
-	playbackErr     string
-	bitrate         int
-	episodesChecked bool
-	episodesErr     string
-	ddProbed        bool
-	ddSpeedMBs      float64
-	ddNotFound      bool
+	sig               *FixSignature
+	playbackChecked   bool
+	playbackErr       string
+	playbackErrorCode string
+	bitrate           int
+	episodesChecked   bool
+	episodesErr       string
+	ddProbed          bool
+	ddSpeedMBs        float64
+	ddNotFound        bool
 }
 
 func (a *Agent) captureSignature(ctx context.Context, itemID, title string) *FixSignature {
@@ -1215,6 +1378,7 @@ func (a *Agent) captureBaseline(ctx context.Context, itemID, title string) (*Fix
 	obs.playbackChecked = true
 	if info, err := a.disp.Jellyfin.PlaybackInfo(ctx, itemID); err == nil {
 		sig.SourceCount = len(info.MediaSources)
+		obs.playbackErrorCode = info.ErrorCode
 		if sig.SourceCount > 0 {
 			sig.Path = info.MediaSources[0].Path
 			obs.bitrate = info.MediaSources[0].Bitrate
@@ -1246,13 +1410,46 @@ func (a *Agent) captureBaseline(ctx context.Context, itemID, title string) (*Fix
 	return sig, obs
 }
 
+type bufferingObsKey struct{}
+
+func withBufferingUnreadable(ctx context.Context, unreadable bool) context.Context {
+	return context.WithValue(ctx, bufferingObsKey{}, unreadable)
+}
+
+func bufferingUnreadableFromCtx(ctx context.Context) bool {
+	v, _ := ctx.Value(bufferingObsKey{}).(bool)
+	return v
+}
+
+func observedUnreadable(messages []openai.ChatCompletionMessage) bool {
+	ddCalls := map[string]bool{}
+	for _, m := range messages {
+		for _, tc := range m.ToolCalls {
+			if tc.Function.Name == toolDDReadability {
+				ddCalls[tc.ID] = true
+			}
+		}
+		if m.Role != openai.ChatMessageRoleTool || !ddCalls[m.ToolCallID] {
+			continue
+		}
+		var dd mediaagentapi.DDTestResult
+		if json.Unmarshal([]byte(m.Content), &dd) != nil {
+			continue
+		}
+		if dd.Error != "" || dd.NotFound || dd.BytesRead == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Agent) applySpeedOnlyBufferingFallback(
 	ctx context.Context, inc *db.Incident, preFix *FixSignature, result *DiagnosticResult,
 ) {
 	if result.Outcome.Kind != DiagnosisFixNow && result.Outcome.Kind != DiagnosisDeferredVerify {
 		return
 	}
-	if !isSpeedOnlyBufferingBaseline(inc.What, preFix) {
+	if !isSpeedOnlyBufferingBaseline(inc.What, inc.JellyfinItemID, preFix, bufferingUnreadableFromCtx(ctx)) {
 		return
 	}
 	a.log.InfoContext(ctx, "speed-only buffering fix needs playback confirmation; skipping readability verify",
@@ -1265,13 +1462,22 @@ func (a *Agent) applySpeedOnlyBufferingFallback(
 	result.Outcome = DiagnosisOutcome{Kind: DiagnosisManual, Reason: result.PrimaryReason}
 }
 
-func isSpeedOnlyBufferingBaseline(what string, pre *FixSignature) bool {
-	if what != WhatBuffering || pre == nil || pre.ProbeFailed {
+func isSpeedOnlyBufferingBaseline(what, incItemID string, pre *FixSignature, observedUnreadable bool) bool {
+	if what != WhatBuffering {
 		return false
 	}
-	preReadable := pre.DDBytesRead > 0 && pre.DDError == ""
-	arrMissing := pre.ArrChecked && !pre.ArrHasFile
-	return preReadable && !arrMissing
+	if pre != nil {
+		if pre.ProbeFailed || (pre.ArrChecked && !pre.ArrHasFile) {
+			return false
+		}
+		if pre.DDBytesRead > 0 && pre.DDError == "" {
+			return true
+		}
+		if incItemID != "" || pre.Path != "" {
+			return false
+		}
+	}
+	return !observedUnreadable
 }
 
 func (a *Agent) arrHasFileForTitle(ctx context.Context, title string) (bool, bool) {
@@ -1547,6 +1753,9 @@ func formatBaselineObs(itemID string, obs *baselineObs) string {
 				itemID, sig.SourceCount, sig.Path)
 			if obs.bitrate > 0 {
 				fmt.Fprintf(&sb, " bitrate=%d", obs.bitrate)
+			}
+			if obs.playbackErrorCode != "" {
+				fmt.Fprintf(&sb, " error_code=%q", obs.playbackErrorCode)
 			}
 			sb.WriteByte('\n')
 		}

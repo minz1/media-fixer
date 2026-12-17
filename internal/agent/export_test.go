@@ -37,7 +37,8 @@ func ToolGroupNamesForTest() [][]string {
 
 func LokiFilterRegexForTest(terms []string) string { return lokiFilterRegex(terms) }
 
-func SpecByNameForTest(name string) (ToolSpec, bool) { return specByName(name) }
+func SpecByNameForTest(name string) (ToolSpec, bool)     { return fullSpecByName(name) }
+func SpecMetaByNameForTest(name string) (ToolSpec, bool) { return specByName(name) }
 
 // Risk classification constants, re-exported for assertions in package agent_test.
 const (
