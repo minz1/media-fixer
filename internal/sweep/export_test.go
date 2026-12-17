@@ -101,6 +101,13 @@ func ReportForTest(r *Runner, id int64, start time.Time) func(phase, current str
 	return (&run{Runner: r, id: id, start: start, refreshed: start}).report
 }
 
+func RetryForTest(ctx context.Context, r *Runner, release bool, f func() error) error {
+	_, err := retry(ctx, &run{Runner: r}, release, func() (struct{}, error) {
+		return struct{}{}, f()
+	})
+	return err
+}
+
 func PauseForTest(ctx context.Context, r *Runner, d time.Duration) error {
 	wake := make(chan struct{}, 1)
 	r.wake.Store(&wake)

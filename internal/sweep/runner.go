@@ -32,7 +32,8 @@ const (
 	grabWait       = 7 * time.Minute
 	postCheckDelay = 30 * time.Second
 	historySkew    = 5 * time.Minute
-	getRetryEvery  = 20 * time.Second
+	getRetryFirst  = 20 * time.Second
+	getRetryCap    = 2 * time.Minute
 	getRetryFor    = 10 * time.Minute
 	searchGap      = 60 * time.Second
 	commandPoll    = 15 * time.Second
@@ -989,16 +990,20 @@ func numbers(eps []client.Episode, absolute bool) string {
 }
 
 func retry[T any](ctx context.Context, x *run, release bool, f func() (T, error)) (T, error) {
-	start := x.Now()
+	deadline := x.Now().Add(getRetryFor)
+	wait := getRetryFirst
 	for {
 		v, err := f()
-		if err == nil || ctx.Err() != nil || !retryable(err, release) || x.Now().Sub(start) >= getRetryFor {
+		remaining := deadline.Sub(x.Now())
+		if err == nil || ctx.Err() != nil || !retryable(err, release) || remaining <= 0 {
 			return v, err
 		}
-		x.logger().WarnContext(ctx, "sweep sonarr call failed, retrying", "err", err)
-		if serr := x.Sleep(ctx, getRetryEvery); serr != nil {
+		sleep := min(wait, remaining)
+		x.logger().WarnContext(ctx, "sweep sonarr call failed, retrying", "wait", sleep, "err", err)
+		if serr := x.Sleep(ctx, sleep); serr != nil {
 			return v, err
 		}
+		wait = min(wait+wait, getRetryCap)
 	}
 }
 
