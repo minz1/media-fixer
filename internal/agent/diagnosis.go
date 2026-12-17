@@ -48,7 +48,14 @@ var (
 	errDownloadAndDeferred  = errors.New("download tracking and deferred verification are exclusive")
 	errSearchNotApplied     = errors.New(toolArrSearchMissing + " was not applied in this run")
 	errRemoveParamsRequired = errors.New("escalate_params is required for " + EscalateRemoveAndSearch)
-	errDiagnosisInvalid     = errors.New("diagnosis outcome disagrees with its flags")
+	errRemoveNeedsFreshDD   = errors.New(
+		EscalateRemoveAndSearch + " requires fresh dd_readability_test evidence for the target file in this run",
+	)
+	errRemoveReadableFile = errors.New(
+		EscalateRemoveAndSearch + " with reason=unreadable is contradicted by a successful dd_readability_test " +
+			"in this run; re-diagnose or state the real reason",
+	)
+	errDiagnosisInvalid = errors.New("diagnosis outcome disagrees with its flags")
 )
 
 func isPlanKind(ea string) bool {

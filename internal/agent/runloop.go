@@ -26,6 +26,7 @@ type runObservations struct {
 	Alignment    *Alignment
 	BazarrSearch *BazarrSearchResult
 	BazarrResync *BazarrResyncResult
+	DDProbed     bool
 	Unreadable   bool
 }
 
@@ -47,10 +48,16 @@ func (o *runObservations) recordRead(tool string, args map[string]any, result an
 			o.AlignedItems[id] = true
 		}
 	case toolDDReadability:
-		if dd, ok := result.(*mediaagentapi.DDTestResult); ok && dd != nil &&
-			(dd.Error != "" || dd.NotFound || dd.BytesRead == 0) {
-			o.Unreadable = true
+		if dd, ok := result.(*mediaagentapi.DDTestResult); ok && dd != nil {
+			o.recordDD(dd)
 		}
+	}
+}
+
+func (o *runObservations) recordDD(dd *mediaagentapi.DDTestResult) {
+	o.DDProbed = true
+	if dd.Error != "" || dd.NotFound || dd.BytesRead == 0 {
+		o.Unreadable = true
 	}
 }
 
@@ -105,8 +112,8 @@ func (*runObservations) indexSeedCall(calls map[string]seedToolCall, tc openai.T
 func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
 	if sc.name == toolDDReadability {
 		var dd mediaagentapi.DDTestResult
-		if json.Unmarshal([]byte(content), &dd) == nil && (dd.Error != "" || dd.NotFound || dd.BytesRead == 0) {
-			o.Unreadable = true
+		if json.Unmarshal([]byte(content), &dd) == nil {
+			o.recordDD(&dd)
 		}
 		return
 	}
@@ -188,6 +195,12 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 
 	var obs *baselineObs
 	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title)
+	if obs != nil && obs.ddProbed {
+		l.obs.DDProbed = true
+		if l.preFix != nil && (l.preFix.DDError != "" || obs.ddNotFound || l.preFix.DDBytesRead == 0) {
+			l.obs.Unreadable = true
+		}
+	}
 	l.tools = a.toolDefsFor(inc.What)
 	l.messages = a.initMessages(ctx, inc, seed, obs)
 	if len(seed) > 0 {

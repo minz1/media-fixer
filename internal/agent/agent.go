@@ -151,6 +151,11 @@ const promptPlaybackStep5Logs = `Step 5 — Log review (always required).
   Call loki_query with {unit=~"jellyfin.service|decypharr.service"} for the last 30 minutes, and
   set filters to the title, the file name from step 1/4 and the Jellyfin item id once known, so
   you only see lines about THIS item.
+  On reruns, loki_query defaults to the current window (anchor="now") so you see live state; pass
+  around_incident: true only when you explicitly want report-time history. Check the window_from /
+  window_to and line timestamps: evidence older than the last rerun or action is history, NOT proof
+  of current state — never recommend a destructive action like remove_and_search from old logs alone
+  without fresh dd_readability_test evidence for the specific file in this run.
   Without filters you get every line from both services in the window, including ones about a
   completely different title — those are not evidence about this incident and must not be cited
   as the root cause, no matter how relevant-sounding the error looks.
@@ -896,7 +901,7 @@ func (a *Agent) processToolCalls(
 			continue
 		}
 
-		resultJSON := a.executeRead(ctx, inc, obs, fn, call.Function.Arguments)
+		resultJSON := a.executeRead(ctx, inc, gate.Gen(), obs, fn, call.Function.Arguments)
 		*messages = append(*messages, openai.ChatCompletionMessage{
 			Role:       openai.ChatMessageRoleTool,
 			Content:    resultJSON,
@@ -918,6 +923,9 @@ func (a *Agent) handleCompleteDiagnosis(
 		obs = &runObservations{}
 	}
 	result, err := parseDiagnosis(argsJSON, gate.Calls())
+	if err == nil {
+		err = a.validateRemoveFreshEvidence(inc, &result, obs)
+	}
 	if rejected, ok := errors.AsType[*diagnosisRejectedError](err); ok {
 		capped, ended := capDiagnosis(gate, rejected)
 		if !ended {
@@ -1006,9 +1014,31 @@ func (a *Agent) journalDiagnosis(ctx context.Context, incidentID string, result 
 	}
 }
 
-func (a *Agent) executeRead(ctx context.Context, inc *db.Incident, obs *runObservations, fn, argsJSON string) string {
+func (a *Agent) validateRemoveFreshEvidence(
+	inc *db.Incident, result *DiagnosticResult, obs *runObservations,
+) error {
+	if result.EscalateAction != EscalateRemoveAndSearch || inc.What == WhatStuckRead {
+		return nil
+	}
+	if a.disp == nil || !a.disp.MediaAgent.Configured() {
+		return nil
+	}
+	if !obs.DDProbed {
+		return &diagnosisRejectedError{err: errRemoveNeedsFreshDD, parsed: true, result: *result}
+	}
+	if reason, _ := result.EscalateParams[paramReason].(string); reason == client.ReplaceReasonUnreadable &&
+		!obs.Unreadable {
+		return &diagnosisRejectedError{err: errRemoveReadableFile, parsed: true, result: *result}
+	}
+	return nil
+}
+
+func (a *Agent) executeRead(
+	ctx context.Context, inc *db.Incident, gen int64, obs *runObservations, fn, argsJSON string,
+) string {
 	c := &toolCall{scope: Scope{
-		IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt, Desync: IsDesyncReport(inc.Details),
+		IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt,
+		Generation: max(gen, inc.Generation), Desync: IsDesyncReport(inc.Details),
 	}}
 	var args map[string]any
 	_ = json.Unmarshal([]byte(argsJSON), &args)
@@ -1078,7 +1108,8 @@ func (a *Agent) runAction(
 	}
 	c := &toolCall{
 		scope: Scope{
-			IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt, Desync: IsDesyncReport(inc.Details),
+			IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt,
+			Generation: max(gate.Gen(), inc.Generation), Desync: IsDesyncReport(inc.Details),
 		},
 		callID:        uuid.NewString(),
 		gate:          gate,

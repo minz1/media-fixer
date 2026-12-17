@@ -507,9 +507,9 @@ func hostReadToolSpecs() []toolSpec {
 					"context_after": param("number", "Lines to return after each matching line, from the "+
 						"same service (max 30, 0 = none). Use 20 on subtitle extraction / ffmpeg / transcoding failures."),
 					"around_incident": param("boolean",
-						"Center the window on when the incident was reported instead of the current time "+
-							"(default true). Leave true unless you deliberately want to see what's happening "+
-							"right now — e.g. re-checking after applying a fix."),
+						"Center the window on when the incident was reported instead of the current time. "+
+							"Defaults to true on a first run and false on reruns so reruns inspect current logs. "+
+							"Pass true explicitly if you want report-time history on a rerun."),
 				}, []string{"units", "minutes_back"}),
 			},
 			Risk:    riskRead,
@@ -1617,24 +1617,24 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 	// could never be brought into view by asking for more.
 	minutes = min(minutes, maxLokiMinutes)
 
-	// Default true: an incident re-diagnosed hours or days after it was first
-	// reported should still grep logs from when the failure happened, not from
-	// right now. A caller can set this false to deliberately look at the
-	// current moment instead (e.g. re-checking right after applying a fix).
-	aroundIncident := true
+	aroundIncident := c.scope.Generation <= 1
 	if v, ok := args["around_incident"].(bool); ok {
 		aroundIncident = v
 	}
-	anchor := time.Now()
+	now := time.Now()
+	anchorName := "now"
+	var from, to time.Time
 	if aroundIncident && !c.scope.ReportedAt.IsZero() {
-		anchor = c.scope.ReportedAt
-	}
-
-	const windowHalves = 2
-	half := time.Duration(minutes/windowHalves) * time.Minute
-	from, to := anchor.Add(-half), anchor.Add(half)
-	if now := time.Now(); to.After(now) {
-		to = now
+		anchor := c.scope.ReportedAt
+		anchorName = "reported_at"
+		const windowHalves = 2
+		half := time.Duration(minutes/windowHalves) * time.Minute
+		from, to = anchor.Add(-half), anchor.Add(half)
+		if to.After(now) {
+			to = now
+		}
+	} else {
+		from, to = now.Add(-time.Duration(minutes)*time.Minute), now
 	}
 	res, err := d.Loki.QueryRange(ctx, units, from, to, lokiResultLimit)
 	if err != nil {
@@ -1645,16 +1645,22 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 	after, _ := args["context_after"].(float64)
 	lines = d.withLokiContext(ctx, lines, min(int(after), maxLokiContextAfter), to)
 	return &LokiQueryOutput{
-		Lines:     lines,
-		ItemIDs:   subtitleItemIDs(lines),
-		Transcode: extractTranscodeSummary(lines),
+		Anchor:     anchorName,
+		WindowFrom: from.UTC(),
+		WindowTo:   to.UTC(),
+		Lines:      lines,
+		ItemIDs:    subtitleItemIDs(lines),
+		Transcode:  extractTranscodeSummary(lines),
 	}, nil
 }
 
 type LokiQueryOutput struct {
-	Lines     []client.LokiLine `json:"lines"`
-	ItemIDs   []string          `json:"item_ids,omitempty"`
-	Transcode *TranscodeSummary `json:"transcode,omitempty"`
+	Anchor     string            `json:"anchor,omitempty"`
+	WindowFrom time.Time         `json:"window_from,omitzero"`
+	WindowTo   time.Time         `json:"window_to,omitzero"`
+	Lines      []client.LokiLine `json:"lines"`
+	ItemIDs    []string          `json:"item_ids,omitempty"`
+	Transcode  *TranscodeSummary `json:"transcode,omitempty"`
 }
 
 const (
