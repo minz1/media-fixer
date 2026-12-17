@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,30 +167,182 @@ func TestSweepStaleRuns_LeavesReopenedIncidentWaitingForTheGlobalSlot(t *testing
 	}
 }
 
-func TestRerun_HungSummarizerDoesNotHoldTheRunBeforeDiagnosis(t *testing.T) {
+type seedCapturingAgent struct {
+	*blockingAgent
+
+	summaries chan string
+	seeds     chan []openai.ChatCompletionMessage
+}
+
+func newSeedCapturingAgent() *seedCapturingAgent {
+	return &seedCapturingAgent{
+		blockingAgent: newBlockingAgent(),
+		summaries:     make(chan string, 1),
+		seeds:         make(chan []openai.ChatCompletionMessage, 1),
+	}
+}
+
+func (a *seedCapturingAgent) Run(
+	ctx context.Context, inc *db.Incident, seed []openai.ChatCompletionMessage, gate agent.Gate,
+) agent.RunExit {
+	select {
+	case a.seeds <- seed:
+	default:
+	}
+	return a.blockingAgent.Run(ctx, inc, seed, gate)
+}
+
+func (a *seedCapturingAgent) BuildSummarySeed(
+	_ context.Context, _ *db.Incident, summary string,
+) []openai.ChatCompletionMessage {
+	select {
+	case a.summaries <- summary:
+	default:
+	}
+	return []openai.ChatCompletionMessage{{Role: openai.ChatMessageRoleUser, Content: summary}}
+}
+
+func TestRerun_SeedsFromStoredFindingAndActionHistoryWithoutSummarizerLLM(t *testing.T) {
 	t.Parallel()
 	database, inc := newReopenedIncident(t, 0)
-	ctx := context.Background()
-	hit := make(chan struct{}, 1)
+	ctx := t.Context()
+	var summarizerCalls atomic.Int32
 	llm := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		summarizerCalls.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
-		hit <- struct{}{}
 		<-r.Context().Done()
 	}))
 	t.Cleanup(llm.Close)
 	cfg := openai.DefaultConfig("test")
 	cfg.BaseURL = llm.URL
+
+	lifecycletest.Finding(t, database, inc.ID, &agent.DiagnosticResult{
+		RootCause:      "stale jellyfin cache after remux",
+		Confidence:     "medium",
+		PrimaryAction:  "clear_jellyfin_cache",
+		PrimaryReason:  "playback info returned empty media sources",
+		EscalateAction: agent.EscalateRemoveAndSearch,
+		EscalateParams: map[string]any{"title": "Left", "media_type": "movie"},
+		Outcome:        agent.DiagnosisOutcome{Kind: agent.DiagnosisNeedsApproval, Reason: "requires owner"},
+	})
 	jrnl := journal.New(database)
-	seed := []openai.ChatCompletionMessage{{Role: "user", Content: "seed"}}
-	if err := jrnl.RunStarted(ctx, inc.ID, seed); err != nil {
+	if err := jrnl.LogActionGen(ctx, &db.ActionLog{
+		IncidentID:  inc.ID,
+		Action:      "clear_jellyfin_cache",
+		TriggeredBy: "agent",
+		Status:      db.ActionApplied,
+		Result:      "cache cleared",
+	}, false, 1, "call-1"); err != nil {
 		t.Fatal(err)
 	}
-	ag := newBlockingAgent()
+	attemptEv, err := journal.ActionAttemptedEvent(inc.ID, 1, "sonarr_rescan", map[string]any{"title": "Left"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = jrnl.Append(ctx, attemptEv); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := newSeedCapturingAgent()
 	summarizer := agent.NewSummarizer(openai.NewClientWithConfig(cfg), "m")
-	svc := incident.NewService(t.Context(), database, jrnl, ag, nil, summarizer, newSyncNotifier(),
+	svc := incident.NewService(ctx, database, jrnl, ag, nil, summarizer, newSyncNotifier(),
 		slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { stopService(t, svc) })
-	svc.SetSeedTimeoutForTest(quietWindow)
+
+	if err = svc.Rerun(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-ag.started:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("rerun did not reach diagnosis")
+	}
+	if got := summarizerCalls.Load(); got != 0 {
+		t.Fatalf("summarizer HTTP calls = %d, want 0 on rerun", got)
+	}
+
+	var summary string
+	select {
+	case summary = <-ag.summaries:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("BuildSummarySeed was never called")
+	}
+	for _, want := range []string{
+		"stale jellyfin cache after remux",
+		"medium",
+		"clear_jellyfin_cache",
+		"playback info returned empty media sources",
+		"remove file(s) and re-search (Left)",
+		"sonarr_rescan",
+		"outcome unknown / interrupted",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("structured rerun summary missing %q:\n%s", want, summary)
+		}
+	}
+
+	select {
+	case seed := <-ag.seeds:
+		if len(seed) == 0 || !strings.Contains(seed[0].Content, "stale jellyfin cache after remux") {
+			t.Errorf("agent did not receive structured seed: %+v", seed)
+		}
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("agent Run never captured seed")
+	}
+}
+
+func TestRerun_InterruptedWithoutFindingSeedsFromCompactToolOutcomesWithoutSummarizerLLM(t *testing.T) {
+	t.Parallel()
+	database, inc := newReopenedIncident(t, 0)
+	ctx := t.Context()
+	var summarizerCalls atomic.Int32
+	llm := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		summarizerCalls.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(llm.Close)
+	cfg := openai.DefaultConfig("test")
+	cfg.BaseURL = llm.URL
+
+	jrnl := journal.New(database)
+	const systemCanary = "DIAGNOSTIC_SYSTEM_PROMPT_SHOULD_NOT_APPEAR"
+	if err := jrnl.RunStarted(ctx, inc.ID, []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleSystem, Content: systemCanary},
+		{Role: openai.ChatMessageRoleUser, Content: "initial prompt"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jrnl.LLMRound(
+		ctx,
+		inc.ID,
+		1,
+		openai.ChatCompletionMessage{
+			Role: openai.ChatMessageRoleAssistant,
+			ToolCalls: []openai.ToolCall{{
+				ID:   "call-dd",
+				Type: openai.ToolTypeFunction,
+				Function: openai.FunctionCall{
+					Name:      "dd_readability_test",
+					Arguments: `{"path":"/mnt/zurg/Left.mkv"}`,
+				},
+			}},
+		},
+		[]openai.ChatCompletionMessage{{
+			Role:       openai.ChatMessageRoleTool,
+			ToolCallID: "call-dd",
+			Content:    `{"path":"/mnt/zurg/Left.mkv","error":"input/output error","bytes_read":0}`,
+		}},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := newSeedCapturingAgent()
+	summarizer := agent.NewSummarizer(openai.NewClientWithConfig(cfg), "m")
+	svc := incident.NewService(ctx, database, jrnl, ag, nil, summarizer, newSyncNotifier(),
+		slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { stopService(t, svc) })
 
 	if err := svc.Rerun(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
 		t.Fatal(err)
@@ -198,11 +351,24 @@ func TestRerun_HungSummarizerDoesNotHoldTheRunBeforeDiagnosis(t *testing.T) {
 	select {
 	case <-ag.started:
 	case <-time.After(notifyWaitTimeout):
-		t.Fatal("a hung summarizer kept the rerun from reaching diagnosis")
+		t.Fatal("interrupted rerun did not reach diagnosis")
 	}
+	if got := summarizerCalls.Load(); got != 0 {
+		t.Fatalf("summarizer HTTP calls = %d, want 0 on interrupted rerun", got)
+	}
+
+	var summary string
 	select {
-	case <-hit:
-	default:
-		t.Fatal("the rerun never asked the summarizer, so the seed timeout went untested")
+	case summary = <-ag.summaries:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("BuildSummarySeed was never called for interrupted run")
+	}
+	if strings.Contains(summary, systemCanary) {
+		t.Errorf("interrupted rerun summary leaked systemPrompt: %s", summary)
+	}
+	for _, want := range []string{"dd_readability_test", "/mnt/zurg/Left.mkv", "input/output error"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("interrupted rerun summary missing %q:\n%s", want, summary)
+		}
 	}
 }

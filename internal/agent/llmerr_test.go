@@ -225,7 +225,7 @@ func TestLLMHealth_DedupsResetsAndCoversSecondaryCallers(t *testing.T) {
 
 	ctrl := agent.NewControlReviewer(client, "bad/control", slog.New(slog.DiscardHandler))
 	ctrl.SetLLMHealth(health)
-	_, errCtrl := ctrl.Review(context.Background(), nil, "prop")
+	_, errCtrl := ctrl.Review(context.Background(), agent.ControlReviewInput{Proposal: "prop"})
 	if _, ok := agent.LLMConfigErrorOf(errCtrl); !ok {
 		t.Fatalf("control err = %v, want LLMConfigError", errCtrl)
 	}

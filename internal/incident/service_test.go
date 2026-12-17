@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1791,3 +1792,148 @@ func (a *concurrencyTrackingAgent) VerifySubtitle(context.Context, string, strin
 func (a *lowConfidenceOnceAgent) VerifySubtitle(context.Context, string, string) bool { return true }
 
 func (a *verifyingAgent) VerifySubtitle(context.Context, string, string) bool { return true }
+
+type verboseConvAgent struct {
+	*lowConfidenceOnceAgent
+
+	conv []openai.ChatCompletionMessage
+}
+
+func (a *verboseConvAgent) Run(
+	ctx context.Context, _ *db.Incident, _ []openai.ChatCompletionMessage, gate agent.Gate,
+) agent.RunExit {
+	result := &agent.DiagnosticResult{
+		RootCause:      "unreadable mount file",
+		Confidence:     "low",
+		PrimaryAction:  "clear_jellyfin_cache",
+		PrimaryReason:  "dd_readability_test returned input/output error",
+		EscalateParams: map[string]any{"media_type": "movie"},
+	}
+	return gatedExit(ctx, gate, result, a.conv, nil)
+}
+
+func TestRunAgent_ControlReviewReceivesCompactBundleWithoutSystemPrompt(t *testing.T) {
+	t.Parallel()
+	const (
+		systemCanary            = "SERVICE_TEST_DIAGNOSTIC_SYSTEM_PROMPT_CANARY"
+		promptRepeatCount       = 1200
+		blobRepeatCount         = 2000
+		expectedControlMessages = 2
+		maxControlReqBytes      = 4096
+		minCompactRatio         = 10
+	)
+	var reqBody []byte
+	var req openai.ChatCompletionRequest
+	reviewed := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqBody, _ = io.ReadAll(r.Body)
+		_ = json.Unmarshal(reqBody, &req)
+		select {
+		case reviewed <- struct{}{}:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "ctrl-test", "object": "chat.completion", "created": 0, "model": "test",
+			"choices": []map[string]any{{
+				"index": 0,
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": `{"verdict":"approve","reason":"ok"}`,
+				},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	llmCfg := openai.DefaultConfig("test-key")
+	llmCfg.BaseURL = srv.URL
+	control := agent.NewControlReviewer(
+		openai.NewClientWithConfig(llmCfg), "test-model", slog.New(slog.DiscardHandler),
+	)
+
+	database, err := db.Open(filepath.Join(t.TempDir(), "control-bundle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	bigPrompt := systemCanary + "\n" + strings.Repeat("diagnostic prompt line\n", promptRepeatCount)
+	bigToolJSON, _ := json.Marshal(map[string]any{
+		"path":       "/mnt/zurg/movies/Arrival/Arrival.mkv",
+		"error":      "input/output error",
+		"bytes_read": 0,
+		"raw_dump":   strings.Repeat("dump-block-", blobRepeatCount),
+	})
+	conv := []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleSystem, Content: bigPrompt},
+		{Role: openai.ChatMessageRoleUser, Content: "user report"},
+		{
+			Role: openai.ChatMessageRoleAssistant,
+			ToolCalls: []openai.ToolCall{{
+				ID:   "tc-dd",
+				Type: openai.ToolTypeFunction,
+				Function: openai.FunctionCall{
+					Name:      "dd_readability_test",
+					Arguments: `{"path":"/mnt/zurg/movies/Arrival/Arrival.mkv"}`,
+				},
+			}},
+		},
+		{Role: openai.ChatMessageRoleTool, ToolCallID: "tc-dd", Content: string(bigToolJSON)},
+	}
+	rawConvBytes, _ := json.Marshal(conv)
+
+	ag := &verboseConvAgent{lowConfidenceOnceAgent: newLowConfidenceOnceAgent(), conv: conv}
+	notif := newSyncNotifier()
+	jrnl := journal.New(database)
+	svc := incident.NewService(
+		t.Context(), database, jrnl, ag, control, nil, notif, slog.New(slog.DiscardHandler),
+	)
+	t.Cleanup(func() { stopService(t, svc) })
+	startOutbox(t, svc)
+
+	if _, err = svc.Handle(t.Context(), &incident.Report{
+		Source: "discord", ReportedBy: "alice", ReporterDiscordID: "discord-alice",
+		What: "cant_play", Title: "Arrival", JellyfinItemID: "jf-arrival-1",
+		Details: "Freezes at 00:00",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-reviewed:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("control reviewer was never called")
+	}
+
+	if len(req.Messages) != expectedControlMessages {
+		t.Fatalf("control review messages = %d, want %d", len(req.Messages), expectedControlMessages)
+	}
+	sent := string(reqBody)
+	if strings.Contains(sent, systemCanary) {
+		t.Fatal("control review payload leaked diagnostic systemPrompt")
+	}
+	userMsg := req.Messages[1].Content
+	if len(userMsg) > maxControlReqBytes {
+		t.Fatalf("control review bundle len = %d, want <= %d", len(userMsg), maxControlReqBytes)
+	}
+	if ratio := len(rawConvBytes) / len(userMsg); ratio < minCompactRatio {
+		t.Fatalf("control bundle reduction ratio = %dx (raw=%d compact=%d), want >= %dx",
+			ratio, len(rawConvBytes), len(userMsg), minCompactRatio)
+	}
+	for _, want := range []string{
+		"Arrival",
+		"cant_play",
+		"jf-arrival-1",
+		"Freezes at 00:00",
+		"dd_readability_test",
+		"/mnt/zurg/movies/Arrival/Arrival.mkv",
+		"input/output error",
+		"unreadable mount file",
+	} {
+		if !strings.Contains(userMsg, want) {
+			t.Errorf("control review bundle missing %q:\n%s", want, userMsg)
+		}
+	}
+}

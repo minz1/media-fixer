@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strconv"
 	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
@@ -16,27 +18,82 @@ const (
 	VerdictEscalateToOwner    = "escalate_to_owner"
 )
 
-// ControlVerdict is the structured output from the control reviewer.
+const (
+	controlMessageCount      = 2
+	maxControlToolFindings   = 20
+	maxControlToolArgsLen    = 200
+	maxControlToolSummaryLen = 400
+	maxControlFieldValueLen  = 140
+	maxControlArrayPreview   = 2
+	maxControlUserDescLen    = 400
+	maxControlProposalLen    = 1200
+	maxControlHistoryEntries = 20
+	maxControlHistoryLineLen = 220
+	controlEllipsis          = "..."
+	controlReviewFooter      = "\n\nPlease review and return your verdict as JSON."
+	fenceLen                 = 3
+	floatBitSize             = 64
+)
+
 type ControlVerdict struct {
 	Verdict           string `json:"verdict"`
 	Reason            string `json:"reason"`
 	AlternativeAction string `json:"alternative_action,omitempty"`
 }
 
-// extractJSONObject pulls the first {...} block out of a model reply,
-// tolerating the ```json fences and short preambles models wrap JSON in even
-// when told not to. Returns the input trimmed if no object is found, so the
-// caller's own decode produces the error.
-//
-// This matters more than it looks: on a parse failure Service.evaluateDiagnosis
-// proceeds with the action anyway, and the three conditions that route a
-// diagnosis to review in the first place (low confidence, repeating a failed
-// action, several actions already tried) are exactly the ones you least want
-// auto-approved because of a markdown fence.
+type ControlReviewInput struct {
+	IncidentID      string
+	What            string
+	Title           string
+	MediaType       string
+	UserDescription string
+	JellyfinItemID  string
+	Proposal        string
+	Diagnosis       *DiagnosticResult
+	RiskReason      string
+	ActionHistory   []string
+	Conversation    []openai.ChatCompletionMessage
+}
+
+type ControlToolFinding struct {
+	Tool    string `json:"tool"`
+	Args    string `json:"args,omitempty"`
+	Summary string `json:"summary,omitempty"`
+}
+
+type controlIncidentMeta struct {
+	ID              string `json:"id,omitempty"`
+	What            string `json:"what,omitempty"`
+	Title           string `json:"title,omitempty"`
+	MediaType       string `json:"media_type,omitempty"`
+	UserDescription string `json:"user_description,omitempty"`
+	JellyfinItemID  string `json:"jellyfin_item_id,omitempty"`
+}
+
+type controlDiagnosisSummary struct {
+	RootCause        string         `json:"root_cause,omitempty"`
+	Confidence       string         `json:"confidence,omitempty"`
+	PrimaryAction    string         `json:"primary_action,omitempty"`
+	PrimaryReason    string         `json:"primary_reason,omitempty"`
+	FallbackAction   string         `json:"fallback_action,omitempty"`
+	EscalateAction   string         `json:"escalate_action,omitempty"`
+	EscalateParams   map[string]any `json:"escalate_params,omitempty"`
+	RequiresApproval bool           `json:"requires_approval,omitempty"`
+}
+
+type controlBundle struct {
+	Incident      controlIncidentMeta      `json:"incident,omitzero"`
+	Proposal      string                   `json:"proposal,omitempty"`
+	RiskReason    string                   `json:"risk_reason,omitempty"`
+	Diagnosis     *controlDiagnosisSummary `json:"diagnosis,omitempty"`
+	ActionHistory []string                 `json:"action_history,omitempty"`
+	ToolFindings  []ControlToolFinding     `json:"tool_findings,omitempty"`
+}
+
 func extractJSONObject(content string) string {
 	trimmed := strings.TrimSpace(content)
 	if fenced := strings.Index(trimmed, "```"); fenced >= 0 {
-		rest := trimmed[fenced+3:]
+		rest := trimmed[fenced+fenceLen:]
 		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 			rest = rest[nl+1:]
 		}
@@ -68,15 +125,6 @@ func (r *ControlReviewer) SetLLMHealth(h *LLMHealth) {
 	r.health = h
 }
 
-// controlSystemPrompt covers two distinct reasons a diagnosis reaches review,
-// spelled out in the per-call user message: the agent explicitly flagged its
-// own proposal as needing owner approval, or the system's own heuristics
-// flagged an otherwise-autonomous proposal as risky (it repeats an action
-// already tried and failed on this incident, or the agent's own confidence
-// is low). "approve" means different things downstream for each — surface to
-// the owner for the first, let the fix proceed autonomously for the second —
-// but the reviewer doesn't need to know that; it only judges whether what's
-// proposed is reasonable given the evidence.
 const controlSystemPrompt = `You are a control reviewer for an automated media-stack diagnostic agent.
 The diagnostic agent has examined a playback incident and reached a conclusion that a second
 opinion is being requested on before it proceeds. This happens for one of two reasons, stated in
@@ -102,38 +150,259 @@ Respond with ONLY valid JSON matching this schema — no prose, no markdown:
   "alternative_action": "<only when verdict is suggest_alternative, otherwise omit>"
 }`
 
-// Review runs a single LLM completion reviewing the diagnostic conversation.
-// conversation is the full message history from Agent.Run(); proposal
-// describes what the agent concluded and why this review was triggered (see
-// controlSystemPrompt) — either "wants to escalate X for owner approval", or
-// "proposes to autonomously apply X, but review was triggered because Y".
+func ExtractToolFindings(conversation []openai.ChatCompletionMessage) []ControlToolFinding {
+	if len(conversation) == 0 {
+		return nil
+	}
+	findings := make([]ControlToolFinding, 0)
+	byCallID := make(map[string]int)
+	for _, msg := range conversation {
+		switch msg.Role {
+		case openai.ChatMessageRoleAssistant:
+			for _, tc := range msg.ToolCalls {
+				if tc.Function.Name == "" || tc.Function.Name == toolCompleteDiagnosis {
+					continue
+				}
+				idx := len(findings)
+				findings = append(findings, ControlToolFinding{
+					Tool: tc.Function.Name,
+					Args: compactToolArgs(tc.Function.Arguments),
+				})
+				if tc.ID != "" {
+					byCallID[tc.ID] = idx
+				}
+			}
+		case openai.ChatMessageRoleTool:
+			idx, ok := byCallID[msg.ToolCallID]
+			if !ok {
+				continue
+			}
+			findings[idx].Summary = compactToolOutput(msg.Content)
+		}
+	}
+	if len(findings) > maxControlToolFindings {
+		findings = findings[len(findings)-maxControlToolFindings:]
+	}
+	return findings
+}
+
+func buildControlReviewMessage(input ControlReviewInput) string {
+	bundle := controlBundle{
+		Incident: controlIncidentMeta{
+			ID:              input.IncidentID,
+			What:            input.What,
+			Title:           input.Title,
+			MediaType:       input.MediaType,
+			UserDescription: collapseAndTruncate(input.UserDescription, maxControlUserDescLen),
+			JellyfinItemID:  input.JellyfinItemID,
+		},
+		Proposal:      truncateUTF8(strings.TrimSpace(input.Proposal), maxControlProposalLen),
+		RiskReason:    strings.TrimSpace(input.RiskReason),
+		ActionHistory: compactHistoryEntries(input.ActionHistory),
+		ToolFindings:  ExtractToolFindings(input.Conversation),
+	}
+	if input.Diagnosis != nil {
+		bundle.Diagnosis = &controlDiagnosisSummary{
+			RootCause:        input.Diagnosis.RootCause,
+			Confidence:       input.Diagnosis.Confidence,
+			PrimaryAction:    input.Diagnosis.PrimaryAction,
+			PrimaryReason:    input.Diagnosis.PrimaryReason,
+			FallbackAction:   input.Diagnosis.FallbackAction,
+			EscalateAction:   input.Diagnosis.EscalateAction,
+			EscalateParams:   input.Diagnosis.EscalateParams,
+			RequiresApproval: input.Diagnosis.RequiresApproval,
+		}
+	}
+	payload, err := json.Marshal(bundle)
+	if err != nil {
+		return bundle.Proposal + controlReviewFooter
+	}
+	return string(payload) + controlReviewFooter
+}
+
+func compactHistoryEntries(entries []string) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	start := 0
+	if len(entries) > maxControlHistoryEntries {
+		start = len(entries) - maxControlHistoryEntries
+	}
+	out := make([]string, 0, len(entries)-start)
+	for _, entry := range entries[start:] {
+		cleaned := collapseAndTruncate(entry, maxControlHistoryLineLen)
+		if cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
+func compactToolArgs(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+		return summarizeJSONObject(obj, maxControlToolArgsLen)
+	}
+	return collapseAndTruncate(trimmed, maxControlToolArgsLen)
+}
+
+func compactToolOutput(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var val any
+	if err := json.Unmarshal([]byte(trimmed), &val); err != nil {
+		return collapseAndTruncate(trimmed, maxControlToolSummaryLen)
+	}
+	switch v := val.(type) {
+	case map[string]any:
+		return summarizeJSONObject(v, maxControlToolSummaryLen)
+	case []any:
+		return summarizeJSONArray(v, maxControlToolSummaryLen)
+	default:
+		return collapseAndTruncate(trimmed, maxControlToolSummaryLen)
+	}
+}
+
+func priorityOutputKeys() []string {
+	return []string{
+		"error", "err", "ok", "status", "state", "found", "exists", "has_file",
+		"path", "file_path", "item_id", "id", "series_id", "movie_id", "episode_id",
+		"title", "count", "total", "bytes_read", "missing_episodes", "total_episodes",
+		"broken_count", "reason", "message", "action", "truncated",
+	}
+}
+
+func orderedObjectKeys(obj map[string]any) []string {
+	keys := make([]string, 0, len(obj))
+	seen := make(map[string]bool, len(obj))
+	for _, k := range priorityOutputKeys() {
+		if _, ok := obj[k]; ok {
+			keys = append(keys, k)
+			seen[k] = true
+		}
+	}
+	rest := make([]string, 0, len(obj)-len(seen))
+	for k := range obj {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	slices.Sort(rest)
+	return append(keys, rest...)
+}
+
+func summarizeJSONObject(obj map[string]any, maxLen int) string {
+	if len(obj) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for i, k := range orderedObjectKeys(obj) {
+		entry := k + "=" + compactJSONValue(obj[k])
+		sep := ""
+		if i > 0 {
+			sep = ", "
+		}
+		if sb.Len()+len(sep)+len(entry) > maxLen {
+			if sb.Len() == 0 {
+				return truncateUTF8(entry, maxLen)
+			}
+			sb.WriteString(", " + controlEllipsis)
+			break
+		}
+		sb.WriteString(sep)
+		sb.WriteString(entry)
+	}
+	return sb.String()
+}
+
+func summarizeJSONArray(arr []any, maxLen int) string {
+	n := len(arr)
+	if n == 0 {
+		return "[]"
+	}
+	limit := min(n, maxControlArrayPreview)
+	parts := make([]string, 0, limit)
+	for i := range limit {
+		parts = append(parts, compactJSONValue(arr[i]))
+	}
+	body := strings.Join(parts, "; ")
+	if n > limit {
+		body += "; " + controlEllipsis
+	}
+	return truncateUTF8("["+strconv.Itoa(n)+" items: "+body+"]", maxLen)
+}
+
+func compactJSONValue(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return collapseAndTruncate(val, maxControlFieldValueLen)
+	case bool:
+		return strconv.FormatBool(val)
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, floatBitSize)
+	case []any:
+		return summarizeJSONArray(val, maxControlFieldValueLen)
+	case map[string]any:
+		return "{" + summarizeJSONObject(val, maxControlFieldValueLen) + "}"
+	default:
+		b, err := json.Marshal(val)
+		if err != nil {
+			return ""
+		}
+		return collapseAndTruncate(string(b), maxControlFieldValueLen)
+	}
+}
+
+func collapseAndTruncate(s string, maxBytes int) string {
+	collapsed := strings.Join(strings.Fields(s), " ")
+	return truncateUTF8(collapsed, maxBytes)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= len(controlEllipsis) {
+		return controlEllipsis[:maxBytes]
+	}
+	limit := maxBytes - len(controlEllipsis)
+	cut := 0
+	for i := range s {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	return s[:cut] + controlEllipsis
+}
+
 func (r *ControlReviewer) Review(
 	ctx context.Context,
-	conversation []openai.ChatCompletionMessage,
-	proposal string,
+	input ControlReviewInput,
 ) (*ControlVerdict, error) {
-	const controlSeedExtra = 2
-	messages := make([]openai.ChatCompletionMessage, 0, len(conversation)+controlSeedExtra)
-	messages = append(messages, openai.ChatCompletionMessage{
-		Role:    openai.ChatMessageRoleSystem,
-		Content: controlSystemPrompt,
-	})
-	messages = append(messages, conversation...)
-	messages = append(messages, openai.ChatCompletionMessage{
-		Role: openai.ChatMessageRoleUser,
-		Content: fmt.Sprintf(
-			"%s\n\nPlease review and return your verdict as JSON.",
-			proposal,
-		),
-	})
+	messages := make([]openai.ChatCompletionMessage, 0, controlMessageCount)
+	messages = append(messages,
+		openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleSystem,
+			Content: controlSystemPrompt,
+		},
+		openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleUser,
+			Content: buildControlReviewMessage(input),
+		},
+	)
 
 	resp, err := r.llm.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
 		Model:    r.model,
 		Messages: messages,
-		// The prompt asks for bare JSON; this makes the provider enforce it
-		// rather than leaving it to the model's goodwill. Combined with
-		// extractJSONObject below, a fenced or prose-wrapped reply no longer
-		// fails the review outright.
 		ResponseFormat: &openai.ChatCompletionResponseFormat{
 			Type: openai.ChatCompletionResponseFormatTypeJSONObject,
 		},

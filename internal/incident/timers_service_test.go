@@ -18,6 +18,7 @@ import (
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
 	"github.com/minz1/mediafixer/internal/journal"
 )
 
@@ -200,24 +201,44 @@ func TestApproveEscalation_VerifyAfterFromSavedTimers(t *testing.T) {
 	}
 }
 
+type deadlineSeedAgent struct {
+	*blockingAgent
+
+	deadlines chan time.Time
+}
+
+func (a *deadlineSeedAgent) BuildSummarySeed(
+	ctx context.Context, _ *db.Incident, _ string,
+) []openai.ChatCompletionMessage {
+	dl, _ := ctx.Deadline()
+	select {
+	case a.deadlines <- dl:
+	default:
+	}
+	return nil
+}
+
 func TestSeedTimeout_FromSavedTimers(t *testing.T) {
 	t.Parallel()
 	database, inc := newReopenedIncident(t, 0)
-	saveTimers(t, database, func(tm *incident.Timers) { tm.StaleRunMinutes = 240 })
-	deadlines := make(chan time.Time, 1)
+	const savedStaleMinutes = 240
+	saveTimers(t, database, func(tm *incident.Timers) { tm.StaleRunMinutes = savedStaleMinutes })
+	lifecycletest.Finding(t, database, inc.ID, &agent.DiagnosticResult{
+		RootCause:     "stale cache",
+		Confidence:    "high",
+		PrimaryAction: "clear_jellyfin_cache",
+		PrimaryReason: "cache mismatch",
+	})
+	var summarizerCalls atomic.Int32
 	cfg := openai.DefaultConfig("test")
-	cfg.HTTPClient = doerFunc(func(r *http.Request) (*http.Response, error) {
-		dl, _ := r.Context().Deadline()
-		deadlines <- dl
-		return nil, errors.New("llm down")
+	cfg.HTTPClient = doerFunc(func(_ *http.Request) (*http.Response, error) {
+		summarizerCalls.Add(1)
+		return nil, errors.New("summarizer llm should not be called on rerun")
 	})
 	jrnl := journal.New(database)
-	seed := []openai.ChatCompletionMessage{{Role: "user", Content: "seed"}}
-	if err := jrnl.RunStarted(t.Context(), inc.ID, seed); err != nil {
-		t.Fatal(err)
-	}
+	ag := &deadlineSeedAgent{blockingAgent: newBlockingAgent(), deadlines: make(chan time.Time, 1)}
 	summarizer := agent.NewSummarizer(openai.NewClientWithConfig(cfg), "m")
-	svc := incident.NewService(t.Context(), database, jrnl, newBlockingAgent(), nil, summarizer, newSyncNotifier(),
+	svc := incident.NewService(t.Context(), database, jrnl, ag, nil, summarizer, newSyncNotifier(),
 		slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { stopService(t, svc) })
 	svc.SetUnitForTest(time.Millisecond)
@@ -228,12 +249,16 @@ func TestSeedTimeout_FromSavedTimers(t *testing.T) {
 	}
 
 	select {
-	case dl := <-deadlines:
-		if d := dl.Sub(before); d < 240*time.Millisecond {
-			t.Fatalf("seed context deadline %v after the rerun, want the saved 240 minutes (240 ms)", d)
+	case dl := <-ag.deadlines:
+		if d := dl.Sub(before); d < savedStaleMinutes*time.Millisecond {
+			t.Fatalf("seed context deadline %v after the rerun, want the saved %d minutes (%d ms)",
+				d, savedStaleMinutes, savedStaleMinutes)
 		}
 	case <-time.After(timersLate):
-		t.Fatal("the rerun never asked the summarizer")
+		t.Fatal("the rerun never called BuildSummarySeed")
+	}
+	if got := summarizerCalls.Load(); got != 0 {
+		t.Fatalf("summarizer HTTP calls = %d, want 0", got)
 	}
 }
 

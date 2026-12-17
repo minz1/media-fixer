@@ -2,6 +2,7 @@ package incident
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,7 +34,6 @@ type Service struct {
 	agent       AgentRunner
 	exec        *opexec.Executor
 	control     *agent.ControlReviewer
-	summarizer  *agent.Summarizer
 	notif       Notifier
 	seerr       SeerrIssues
 	outbox      *outbox.Dispatcher
@@ -80,23 +80,22 @@ func NewService(
 	jrnl *journal.Journal,
 	ag AgentRunner,
 	control *agent.ControlReviewer,
-	summarizer *agent.Summarizer,
+	_ *agent.Summarizer,
 	notif Notifier,
 	log *slog.Logger,
 ) *Service {
 	work := newWorkers(base)
 	s := &Service{
-		db:         database,
-		journal:    jrnl,
-		agent:      ag,
-		exec:       &opexec.Executor{Store: database},
-		control:    control,
-		summarizer: summarizer,
-		notif:      notif,
-		log:        log,
-		runs:       newRunManager(work.base),
-		wake:       make(chan struct{}, 1),
-		work:       work,
+		db:      database,
+		journal: jrnl,
+		agent:   ag,
+		exec:    &opexec.Executor{Store: database},
+		control: control,
+		notif:   notif,
+		log:     log,
+		runs:    newRunManager(work.base),
+		wake:    make(chan struct{}, 1),
+		work:    work,
 	}
 	s.applyFn = s.apply
 	s.outbox = outbox.New(database, outboxSender{s}, log)
@@ -162,13 +161,6 @@ func (s *Service) SetStuckRead(c StuckReadChecker) {
 	s.stuckRead = c
 }
 
-// startRun runs the background agent pipeline for an incident under a token
-// from runs.supersedeGen, which cancels any in-flight run for the same incident, so a
-// rerun supersedes a prior run instead of racing it. buildSeed runs on the new
-// run's own (background) context rather than the caller's, so a seed built from
-// an expensive call (buildReinvestigateSeed summarizes the prior conversation
-// via an LLM call) never blocks — or gets silently dropped by — an HTTP request
-// context.
 func (s *Service) startRun(
 	ctx context.Context,
 	tok *runToken,
@@ -315,7 +307,20 @@ func (s *Service) evaluateDiagnosis(
 	}
 
 	proposal := controlProposal(result, riskReason, s.actionHistorySummary(ctx, inc.ID))
-	verdict, verdictErr := s.control.Review(ctx, conversation, proposal)
+	mediaType, _ := result.EscalateParams["media_type"].(string)
+	verdict, verdictErr := s.control.Review(ctx, agent.ControlReviewInput{
+		IncidentID:      inc.ID,
+		What:            inc.What,
+		Title:           inc.Title,
+		MediaType:       mediaType,
+		UserDescription: inc.Details,
+		JellyfinItemID:  inc.JellyfinItemID,
+		Proposal:        proposal,
+		Diagnosis:       result,
+		RiskReason:      riskReason,
+		ActionHistory:   s.actionHistoryLines(ctx, inc.ID),
+		Conversation:    conversation,
+	})
 	if verdictErr != nil && ctx.Err() != nil {
 		return diagnosisOutcome{done: true}
 	}
@@ -575,39 +580,232 @@ func (s *Service) refreshPaused(ctx context.Context) {
 	}
 }
 
+const (
+	maxActionParamLen  = 120
+	maxActionResultLen = 140
+	maxActionErrorLen  = 160
+	rerunEllipsis      = "..."
+)
+
 func (s *Service) buildReinvestigateSeed(
 	ctx context.Context,
 	id string,
 	inc *db.Incident,
 ) []openai.ChatCompletionMessage {
-	if s.agent == nil || s.summarizer == nil || s.journal == nil {
+	if s.agent == nil {
 		return nil
 	}
-	conv, loadErr := s.journal.Conversation(ctx, id)
-	if errors.Is(loadErr, db.ErrNotFound) || len(conv) == 0 {
-		return nil
-	}
-	if loadErr != nil {
-		s.log.WarnContext(
-			ctx,
-			"load conversation failed, reinvestigating from scratch",
-			"incident",
-			id,
-			"error",
-			loadErr,
-		)
-		return nil
-	}
-	summary, sumErr := s.summarizer.Summarize(ctx, conv)
-	if sumErr != nil {
-		s.log.WarnContext(ctx, "summarize failed, reinvestigating from scratch", "incident", id, "error", sumErr)
-		return nil
-	}
+	summary := s.buildRerunSummary(ctx, id, inc)
 	if summary == "" {
 		return nil
 	}
 	s.log.InfoContext(ctx, "reinvestigate with summary seed", "incident", id, "summary_len", len(summary))
 	return s.agent.BuildSummarySeed(ctx, inc, summary)
+}
+
+func (s *Service) buildRerunSummary(ctx context.Context, id string, inc *db.Incident) string {
+	var sections []string
+	var hasFinding bool
+	if inc != nil {
+		if finding, ok := agent.ParseDiagnosticResult(inc.Finding); ok {
+			if section := formatFindingSummary(finding); section != "" {
+				sections = append(sections, section)
+				hasFinding = true
+			}
+		}
+	}
+	if actions := s.actionHistoryLines(ctx, id); len(actions) > 0 {
+		sections = append(sections, "Prior actions:\n  - "+strings.Join(actions, "\n  - "))
+	}
+	if !hasFinding && s.journal != nil {
+		if obs := s.interruptedToolObservations(ctx, id); obs != "" {
+			sections = append(sections, obs)
+		}
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func formatFindingSummary(finding *agent.DiagnosticResult) string {
+	var lines []string
+	if finding.RootCause != "" {
+		lines = append(lines, "  Root cause: "+finding.RootCause)
+	}
+	if finding.Confidence != "" {
+		lines = append(lines, "  Confidence: "+finding.Confidence)
+	}
+	if finding.PrimaryAction != "" {
+		lines = append(lines, "  Primary action: "+finding.PrimaryAction)
+	}
+	if finding.PrimaryReason != "" {
+		lines = append(lines, "  Reason: "+finding.PrimaryReason)
+	}
+	if finding.FallbackAction != "" {
+		lines = append(lines, "  Fallback action: "+finding.FallbackAction)
+	}
+	if finding.EscalateAction != "" {
+		lines = append(lines, "  Escalation: "+agent.EscalationSummary(finding))
+	}
+	if finding.Outcome.Kind != "" {
+		outcome := string(finding.Outcome.Kind)
+		if finding.Outcome.Reason != "" {
+			outcome += " (" + finding.Outcome.Reason + ")"
+		}
+		lines = append(lines, "  Outcome: "+outcome)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Prior diagnosis:\n" + strings.Join(lines, "\n")
+}
+
+func (s *Service) interruptedToolObservations(ctx context.Context, id string) string {
+	conv, loadErr := s.journal.Conversation(ctx, id)
+	if errors.Is(loadErr, db.ErrNotFound) || len(conv) == 0 {
+		return ""
+	}
+	if loadErr != nil {
+		s.log.WarnContext(
+			ctx,
+			"load conversation failed, reinvestigating without prior tool findings",
+			"incident",
+			id,
+			"error",
+			loadErr,
+		)
+		return ""
+	}
+	findings := agent.ExtractToolFindings(conv)
+	if len(findings) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(findings))
+	for _, f := range findings {
+		entry := f.Tool
+		if f.Args != "" {
+			entry += "(" + f.Args + ")"
+		}
+		if f.Summary != "" {
+			entry += ": " + f.Summary
+		}
+		lines = append(lines, "  - "+entry)
+	}
+	return "Prior tool observations (interrupted run):\n" + strings.Join(lines, "\n")
+}
+
+func (s *Service) actionHistoryLines(ctx context.Context, incidentID string) []string {
+	var lines []string
+	if s.db != nil {
+		if actions, listErr := s.db.ListActions(ctx, incidentID); listErr == nil {
+			for _, act := range actions {
+				lines = append(lines, formatLoggedAction(act))
+			}
+		}
+	}
+	if s.journal == nil {
+		return lines
+	}
+	attempts, err := s.journal.ActionAttempts(ctx, incidentID)
+	if err != nil {
+		return lines
+	}
+	if len(lines) == 0 {
+		for _, done := range attempts.Applied {
+			lines = append(lines, formatAppliedAttempt(done))
+		}
+	}
+	for _, at := range unpairedAttempts(attempts) {
+		line := at.Tool
+		if params := formatActionParams(at.Params); params != "" {
+			line += " " + params
+		}
+		lines = append(lines, line+" (outcome unknown / interrupted)")
+	}
+	return lines
+}
+
+func unpairedAttempts(log journal.AttemptLog) []journal.Attempt {
+	paired := make([]bool, len(log.Attempts))
+	for _, done := range log.Applied {
+		if done.Status == string(db.ActionRefused) {
+			continue
+		}
+		for i, at := range log.Attempts {
+			if !paired[i] && at.Generation == done.Generation && at.Tool == done.Action {
+				paired[i] = true
+				break
+			}
+		}
+	}
+	var out []journal.Attempt
+	for i, at := range log.Attempts {
+		if !paired[i] {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+func formatLoggedAction(act *db.ActionLog) string {
+	var sb strings.Builder
+	sb.WriteString(act.Action)
+	if params := formatActionParams(act.Params); params != "" {
+		sb.WriteByte(' ')
+		sb.WriteString(params)
+	}
+	sb.WriteString(" (")
+	sb.WriteString(string(act.Status))
+	if act.Error != "" {
+		sb.WriteString(": ")
+		sb.WriteString(compactActionText(act.Error, maxActionErrorLen))
+	}
+	sb.WriteByte(')')
+	if act.Result != "" {
+		sb.WriteString(" -> ")
+		sb.WriteString(compactActionText(act.Result, maxActionResultLen))
+	}
+	return sb.String()
+}
+
+func formatAppliedAttempt(done journal.AppliedAction) string {
+	line := done.Action
+	if params := formatActionParams(done.Params); params != "" {
+		line += " " + params
+	}
+	if done.Status != "" {
+		line += " (" + done.Status + ")"
+	}
+	return line
+}
+
+func formatActionParams(params any) string {
+	if params == nil {
+		return ""
+	}
+	b, err := json.Marshal(params)
+	if err != nil {
+		return ""
+	}
+	s := string(b)
+	if s == "{}" || s == "null" {
+		return ""
+	}
+	return compactActionText(s, maxActionParamLen)
+}
+
+func compactActionText(s string, maxBytes int) string {
+	collapsed := strings.Join(strings.Fields(s), " ")
+	if len(collapsed) <= maxBytes {
+		return collapsed
+	}
+	limit := maxBytes - len(rerunEllipsis)
+	cut := 0
+	for i := range collapsed {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	return collapsed[:cut] + rerunEllipsis
 }
 
 func (s *Service) SetOpPorts(p opexec.Ports) {

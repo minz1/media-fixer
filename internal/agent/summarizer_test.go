@@ -46,21 +46,3 @@ func TestSummarizerComplete_NoChoices(t *testing.T) {
 		t.Fatal("want an error for empty choices")
 	}
 }
-
-func TestSummarize_UsesSummaryPrompt(t *testing.T) {
-	t.Parallel()
-	var got openai.ChatCompletionRequest
-	s := summarizerFor(t, func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&got)
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"sheet"}}]}`))
-	})
-	msgs := []openai.ChatCompletionMessage{{Role: openai.ChatMessageRoleUser, Content: "hi"}}
-	out, err := s.Summarize(context.Background(), msgs)
-	if err != nil || out != "sheet" {
-		t.Fatalf("got %q, %v", out, err)
-	}
-	if len(got.Messages) != 2 || got.Messages[1].Content != "user: hi\n" ||
-		got.Messages[0].Content == "" {
-		t.Errorf("messages = %+v", got.Messages)
-	}
-}
