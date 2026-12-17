@@ -284,7 +284,13 @@ or any restart here; none of them can produce a file that was never downloaded.
      complete_diagnosis with primary_action="arr_search_missing", requires_approval=false, and
      leave verify_after_seconds unset/0 (download tracking handles completion automatically —
      setting verify_after_seconds with arr_search_missing is rejected), with user_eta_minutes
-     reflecting the expected wait (e.g. 20-30).`
+     reflecting the expected wait (e.g. 20-30).
+  3. If your user message shows prior arr_search_missing attempts that already ended in no_release,
+     do NOT call arr_search_missing again for the same target. Check current Sonarr/Radarr status
+     and grab history, state how many times it was searched since the first attempt with no release,
+     and escalate with escalate_action=manual_investigation recommending concrete next steps
+     (check indexers, confirm whether a release exists, or ask the Seerr requester). Keep searching
+     remains available to the owner explicitly.`
 
 const promptInfra = `--- Infrastructure/connectivity problems (what=other, login_failed, or title is not a media title) ---
 
@@ -1841,7 +1847,33 @@ func (a *Agent) attemptHistory(ctx context.Context, incidentID string) string {
 		params, _ := json.Marshal(u.Params)
 		fmt.Fprintf(&sb, "  - %s %s (outcome unknown (interrupted) %s)\n", u.Tool, params, u.At.Format(time.RFC3339))
 	}
+	sb.WriteString(a.noReleaseHistoryNote(ctx, incidentID))
 	return sb.String()
+}
+
+func (a *Agent) noReleaseHistoryNote(ctx context.Context, incidentID string) string {
+	if a.db == nil {
+		return ""
+	}
+	hist, err := a.db.SearchHistory(ctx, incidentID)
+	if err != nil || hist.Searches == 0 || len(hist.NoReleaseDates) == 0 {
+		return ""
+	}
+	dates := make([]string, 0, len(hist.NoReleaseDates))
+	for _, at := range hist.NoReleaseDates {
+		dates = append(dates, at.Format(time.DateOnly))
+	}
+	since := "unknown date"
+	if !hist.FirstAt.IsZero() {
+		since = hist.FirstAt.Format(time.DateOnly)
+	}
+	return fmt.Sprintf(
+		"\nPrior missing-content search outcome: searched %d time(s) since %s with %d no_release outcome(s) (%s). "+
+			"Repeating arr_search_missing for the same target is blocked; inspect current Arr status/grab history "+
+			"and escalate with escalate_action=manual_investigation stating the search count/date and recommending "+
+			"next steps (check indexers, confirm whether a release exists, or ask the Seerr requester).\n",
+		hist.Searches, since, len(hist.NoReleaseDates), strings.Join(dates, ", "),
+	)
 }
 
 const maxPromptSiblings = 5
@@ -1969,12 +2001,7 @@ func (a *Agent) actionAlreadyApplied(ctx context.Context, incidentID string, gen
 	if search {
 		args = resolveSearchScope(args)
 	}
-	lifted := search && a.journal != nil
-	var log journal.AttemptLog
-	if lifted {
-		log, err = a.journal.ActionAttempts(ctx, incidentID)
-		lifted = err == nil && log.OwnerRerun > 0 && log.OwnerRerun == gen
-	}
+	lifted, log := a.searchRerunLifted(ctx, incidentID, gen, search)
 	for _, act := range actions {
 		if act.Action != action || act.Status != db.ActionApplied {
 			continue
@@ -1994,6 +2021,24 @@ func (a *Agent) actionAlreadyApplied(ctx context.Context, incidentID string, gen
 		}
 	}
 	return false
+}
+
+func (a *Agent) searchRerunLifted(
+	ctx context.Context, incidentID string, gen int64, search bool,
+) (bool, journal.AttemptLog) {
+	if !search || a.journal == nil {
+		return false, journal.AttemptLog{}
+	}
+	log, err := a.journal.ActionAttempts(ctx, incidentID)
+	if err != nil || log.OwnerRerun <= 0 || log.OwnerRerun != gen {
+		return false, log
+	}
+	if a.db != nil {
+		if hist, herr := a.db.SearchHistory(ctx, incidentID); herr == nil && len(hist.NoReleaseDates) > 0 {
+			return false, log
+		}
+	}
+	return true, log
 }
 
 type turnMeta struct {

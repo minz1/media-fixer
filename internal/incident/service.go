@@ -499,7 +499,9 @@ func (s *Service) actionAlreadyTried(ctx context.Context, incidentID string, gen
 	}
 	if action == agent.ToolArrSearchMissing && s.journal != nil {
 		attempts, err := s.journal.ActionAttempts(ctx, incidentID)
-		if err == nil && attempts.OwnerRerun > 0 && attempts.OwnerRerun == gen {
+		hist, herr := s.db.SearchHistory(ctx, incidentID)
+		noRelease := herr == nil && len(hist.NoReleaseDates) > 0
+		if err == nil && attempts.OwnerRerun > 0 && attempts.OwnerRerun == gen && !noRelease {
 			return slices.ContainsFunc(attempts.Applied, func(a journal.AppliedAction) bool {
 				return a.Generation >= gen && a.Action == action && a.Status == string(db.ActionApplied)
 			})

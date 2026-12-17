@@ -228,7 +228,8 @@ func statusChangedEvent(s lifecycle.Snapshot) *Event {
 		Status  string `json:"status"`
 		Version int64  `json:"version"`
 		OpID    int64  `json:"op_id,omitempty"`
-	}{string(s.Status), s.Version, opID})
+		Reason  string `json:"reason,omitempty"`
+	}{string(s.Status), s.Version, opID, string(s.Reason)})
 	return &Event{IncidentID: s.ID, Kind: kindStatusChanged, Payload: payload}
 }
 
