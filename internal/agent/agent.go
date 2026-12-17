@@ -137,9 +137,11 @@ Step 5 — Log review (always required).
   Without filters you get every line from both services in the window, including ones about a
   completely different title — those are not evidence about this incident and must not be cited
   as the root cause, no matter how relevant-sounding the error looks.
-  When a returned line says subtitle extraction failed, ffmpeg exited, or transcoding failed,
-  call loki_query again with the same filters and context_after: 20: the ffmpeg error that
-  explains it follows that line and does not name the title.
+  When a returned line says subtitle extraction failed, ffmpeg exited, transcoding failed, or
+  MediaInfoHelper / transcode started, call loki_query again with the same filters and
+  context_after: 20: the ffmpeg error, target bitrate (-b:v), speed=, RemoteIP, and
+  IsInLocalNetwork lines often follow that line without naming the title. Check the returned
+  transcode summary when present.
 
 After all five steps, call complete_diagnosis.
 
@@ -165,8 +167,20 @@ by whether the read errored.
   - A slow read on a file that reads → refresh_decypharr_links (check get_repair_status first, as
     always), then complete_diagnosis with requires_approval=false, verify_after_seconds and
     user_eta_minutes. Do not wait in-run.
-  - A read well above what the file needs means the mount is not the bottleneck: say so and set
-    escalate_action=manual_investigation rather than calling a decypharr action.
+  - A read well above what the file needs means the mount is not the bottleneck: check Step 5
+    Jellyfin/ffmpeg transcode evidence before blaming transcoding overhead or hardware limits:
+    * Transcode speed (ffmpeg speed=, surfaced in transcode.speed_min_x / speed_max_x) well above
+      1x means the server/GPU is keeping up easily — do NOT blame transcoding overhead or hardware
+      capability. Look instead at the stream's target bitrate (transcode.target_bitrate_mbps /
+      -b:v) against the viewer's network link.
+    * If logs show IsInLocalNetwork: true or RemoteIP 127.0.0.1 behind a reverse proxy for a
+      remote viewer (so RemoteClientBitrateLimit was not applied and Jellyfin sent an uncapped
+      high-bitrate stream), report that Jellyfin proxy / local-network misconfiguration with
+      escalate_action=manual_investigation and requires_approval=true — not a hardware limit.
+    * Only diagnose server transcode bottleneck when ffmpeg speed is below 1x or logs show
+      hardware/encode errors.
+    * Otherwise say the mount is not the bottleneck and set escalate_action=manual_investigation
+      with requires_approval=true rather than calling a decypharr action.
   - An EIO or not_found here is the same finding as for cant_play; follow those rules instead.
   - Never escalate remove_and_search for slowness alone: the file is fine, its link is slow.
 

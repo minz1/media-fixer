@@ -1081,12 +1081,17 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Timestamp.Before(lines[j].Timestamp) })
 	after, _ := args["context_after"].(float64)
 	lines = d.withLokiContext(ctx, lines, min(int(after), maxLokiContextAfter), to)
-	return &LokiQueryOutput{Lines: lines, ItemIDs: subtitleItemIDs(lines)}, nil
+	return &LokiQueryOutput{
+		Lines:     lines,
+		ItemIDs:   subtitleItemIDs(lines),
+		Transcode: extractTranscodeSummary(lines),
+	}, nil
 }
 
 type LokiQueryOutput struct {
-	Lines   []client.LokiLine `json:"lines"`
-	ItemIDs []string          `json:"item_ids,omitempty"`
+	Lines     []client.LokiLine `json:"lines"`
+	ItemIDs   []string          `json:"item_ids,omitempty"`
+	Transcode *TranscodeSummary `json:"transcode,omitempty"`
 }
 
 const (

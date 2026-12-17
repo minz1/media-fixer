@@ -105,16 +105,19 @@ type MediaSource struct {
 	TranscodingURL       string        `json:"TranscodingUrl"`
 	Container            string        `json:"Container"`
 	Size                 int64         `json:"Size"`
+	Bitrate              int           `json:"Bitrate,omitempty"`
 	MediaStreams         []MediaStream `json:"MediaStreams"`
 }
 
 type MediaStream struct {
-	Type       string `json:"Type"`
-	Codec      string `json:"Codec"`
-	Width      int    `json:"Width"`
-	Height     int    `json:"Height"`
-	BitRate    int    `json:"BitRate"`
-	IsExternal bool   `json:"IsExternal"`
+	Type           string `json:"Type"`
+	Codec          string `json:"Codec"`
+	Width          int    `json:"Width"`
+	Height         int    `json:"Height"`
+	BitRate        int    `json:"BitRate"`
+	VideoRange     string `json:"VideoRange,omitempty"`
+	VideoRangeType string `json:"VideoRangeType,omitempty"`
+	IsExternal     bool   `json:"IsExternal"`
 
 	Index                int    `json:"Index"`
 	Language             string `json:"Language,omitempty"`
