@@ -835,12 +835,13 @@ func TestDeadColumns_OldTableNeverWritten(t *testing.T) {
 	}
 	defer raw.Close()
 	var n int
-	row := raw.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM stuck_queue_downloads`)
+	row := raw.QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'stuck_queue_downloads'`)
 	if err = row.Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Fatalf("the old table has %d rows after runs", n)
+		t.Fatalf("legacy stuck_queue_downloads table still exists")
 	}
 }
 
