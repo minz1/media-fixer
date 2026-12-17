@@ -101,7 +101,7 @@ func (s *Service) runEffects(ctx context.Context, a db.Applied) {
 		notify = notify || isNotify(e.Kind)
 	}
 	if notify {
-		s.outbox.Flush(ctx, time.Now())
+		s.outbox.Wake()
 	}
 	var inc *db.Incident
 	for _, e := range a.Effects {

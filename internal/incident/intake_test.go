@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/minz1/mediafixer/internal/incident"
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
@@ -27,6 +28,7 @@ func TestI1_17_HandleSystemicOneWrite(t *testing.T) {
 	if kinds := env.kinds(t, id); !slices.Equal(kinds, []string{"incident_created", "reporter_added"}) {
 		t.Fatalf("events %v, want one insert with no status write after it", kinds)
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	eventually(t, "the systemic alert", func() bool { return len(env.notif.ownerCards()) == 1 })
 }
 
@@ -98,6 +100,7 @@ func TestHandle_SeerrCommentOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	seerr.mu.Lock()
 	defer seerr.mu.Unlock()
 	if n := len(seerr.comments["9"]); n != 1 {

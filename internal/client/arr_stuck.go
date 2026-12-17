@@ -68,13 +68,18 @@ type queueEntryJSON struct {
 	} `json:"movie"`
 }
 
-type queueEntriesPage struct {
-	TotalRecords int              `json:"totalRecords"`
-	Records      []queueEntryJSON `json:"records"`
+type queuePage[T any] struct {
+	TotalRecords int `json:"totalRecords"`
+	Records      []T `json:"records"`
 }
 
-func (c *ArrClient) QueueEntries(ctx context.Context) ([]QueueEntry, error) {
-	var out []QueueEntry
+func fetchQueuePages[T any](
+	ctx context.Context,
+	c *ArrClient,
+	extra url.Values,
+	idOf func(T) int,
+) ([]T, error) {
+	var out []T
 	seen := map[int]bool{}
 	for page := 1; ; page++ {
 		q := url.Values{
@@ -82,24 +87,45 @@ func (c *ArrClient) QueueEntries(ctx context.Context) ([]QueueEntry, error) {
 			"pageSize":                  {strconv.Itoa(queuePageSize)},
 			"includeUnknownSeriesItems": {queryTrue},
 			"includeUnknownMovieItems":  {queryTrue},
-			paramIncludeEpisode:         {queryTrue},
-			"includeMovie":              {queryTrue},
 		}
-		var resp queueEntriesPage
+		for k, vals := range extra {
+			q[k] = vals
+		}
+		var resp queuePage[T]
 		if err := c.get(ctx, "/api/v3/queue", q, &resp); err != nil {
 			return nil, err
 		}
 		for _, r := range resp.Records {
-			if seen[r.ID] {
-				continue
+			if id := idOf(r); id != 0 {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
 			}
-			seen[r.ID] = true
-			out = append(out, r.entry())
+			out = append(out, r)
 		}
 		if len(resp.Records) == 0 || len(out) >= resp.TotalRecords || (page-1)*queuePageSize >= resp.TotalRecords {
 			return out, nil
 		}
 	}
+}
+
+func (c *ArrClient) QueueEntries(ctx context.Context) ([]QueueEntry, error) {
+	raw, err := fetchQueuePages(ctx, c, url.Values{
+		paramIncludeEpisode: {queryTrue},
+		"includeMovie":      {queryTrue},
+	}, func(r queueEntryJSON) int { return r.ID })
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]QueueEntry, len(raw))
+	for i, r := range raw {
+		out[i] = r.entry()
+	}
+	return out, nil
 }
 
 func (r queueEntryJSON) entry() QueueEntry {

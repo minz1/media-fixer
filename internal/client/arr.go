@@ -466,30 +466,10 @@ type QueueRecord struct {
 	SizeLeft float64 `json:"sizeleft"`
 }
 
-// queueResponse is the paginated envelope GET /api/v3/queue returns.
-type queueResponse struct {
-	Records []QueueRecord `json:"records"`
-}
-
-// queuePageSize is generously large for a single self-hosted instance's
-// queue — large enough that pagination is never needed in practice.
 const queuePageSize = 250
 
-// GetQueue returns every item currently in Sonarr/Radarr's download queue —
-// the live "is anything actually downloading for this" signal, checked by
-// the pending-outcome sweeper instead of guessing how long a search+download
-// should take. includeUnknownSeriesItems/includeUnknownMovieItems are
-// harmless no-ops on whichever API (Sonarr/Radarr) doesn't recognize them.
 func (c *ArrClient) GetQueue(ctx context.Context) ([]QueueRecord, error) {
-	q := url.Values{}
-	q.Set("pageSize", strconv.Itoa(queuePageSize))
-	q.Set("includeUnknownSeriesItems", "true")
-	q.Set("includeUnknownMovieItems", "true")
-	var resp queueResponse
-	if err := c.get(ctx, "/api/v3/queue", q, &resp); err != nil {
-		return nil, err
-	}
-	return resp.Records, nil
+	return fetchQueuePages(ctx, c, nil, func(r QueueRecord) int { return r.ID })
 }
 
 // MarkHistoryFailed blocklists the release behind a history grab record —

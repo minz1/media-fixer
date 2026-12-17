@@ -369,6 +369,7 @@ func TestStartPendingOutcomeTracking_FirstCheckFromSavedTimers(t *testing.T) {
 		search: &agent.SearchTarget{MediaType: "movie", Title: "Arrival", Season: -1, Episode: -1},
 	}
 	svc, database, notif := newPendingOutcomeTestService(t, ag)
+	startOutbox(t, svc)
 	ag.database = database
 	saveTimers(t, database, func(tm *incident.Timers) { tm.CheckEveryMinutes = 30 })
 
@@ -444,6 +445,7 @@ func TestAdvancePendingOutcome_SavedCap(t *testing.T) {
 	})
 
 	svc.CheckNowForTest(t.Context(), inc.ID)
+	svc.FlushOutboxForTest(t.Context(), time.Now())
 
 	if got := incidentStatus(t, database, inc.ID); got != db.StatusManualTestNeeded {
 		t.Fatalf("status %q, want manual_test_needed", got)
@@ -489,6 +491,7 @@ func TestKeepSearching_SavedDurationAndText(t *testing.T) {
 			MediaType: "movie", Title: "Tracked", Season: -1, Episode: -1, StartedAt: started, LastProgressAt: started,
 		})
 		svc.CheckNowForTest(t.Context(), esc.ID)
+		svc.FlushOutboxForTest(t.Context(), time.Now())
 		if got := incidentStatus(t, database, esc.ID); got != db.StatusManualTestNeeded {
 			t.Fatalf("days %d: status %q, want manual_test_needed", days, got)
 		}

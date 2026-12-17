@@ -2,11 +2,16 @@ package incident_test
 
 import (
 	"context"
+	"log/slog"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/minz1/mediafixer/internal/card"
+	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/incident"
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
 )
@@ -107,6 +112,7 @@ func TestEffects_RunOnlyAfterCommit(t *testing.T) {
 	if _, err := env.svc.ApplyForTest(ctx, s.ID, lifecycle.Event{Kind: lifecycle.OwnerResolve}); err == nil {
 		t.Fatal("resolve committed through a refusing trigger")
 	}
+	env.svc.FlushOutboxForTest(ctx, time.Now())
 	if got := env.notif.userCards(); len(got) != 0 {
 		t.Fatalf("effects ran for a rolled-back Apply: %+v", got)
 	}
@@ -114,6 +120,7 @@ func TestEffects_RunOnlyAfterCommit(t *testing.T) {
 	if _, err := env.svc.ApplyForTest(ctx, s.ID, lifecycle.Event{Kind: lifecycle.OwnerResolve}); err != nil {
 		t.Fatal(err)
 	}
+	env.svc.FlushOutboxForTest(ctx, time.Now())
 	if got := env.notif.userCards(); len(got) != 1 || !strings.Contains(got[0].Plain(), "has been resolved") {
 		t.Fatalf("reporter cards after commit: %+v", got)
 	}
@@ -135,6 +142,7 @@ func TestEffects_FailureLoggedRestStillRun(t *testing.T) {
 	if _, err := env.svc.ApplyForTest(ctx, s.ID, ev); err != nil {
 		t.Fatal(err)
 	}
+	env.svc.FlushOutboxForTest(ctx, time.Now())
 	if !env.logged("msg=\"outbox send failed\"") {
 		t.Fatalf("owner DM failure not logged: %s", env.logs.String())
 	}
@@ -144,4 +152,73 @@ func TestEffects_FailureLoggedRestStillRun(t *testing.T) {
 	if got := env.snap(t, s.ID); got.Status != lifecycle.ManualTestNeeded {
 		t.Fatalf("status %s", got.Status)
 	}
+}
+
+type blockingNotifier struct {
+	unblock chan struct{}
+	mu      sync.Mutex
+	owner   []card.Card
+	users   []card.Card
+}
+
+func (n *blockingNotifier) NotifyOwner(ctx context.Context, c card.Card) error {
+	select {
+	case <-n.unblock:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	n.mu.Lock()
+	n.owner = append(n.owner, c)
+	n.mu.Unlock()
+	return nil
+}
+
+func (n *blockingNotifier) NotifyUser(ctx context.Context, _ string, c card.Card) error {
+	select {
+	case <-n.unblock:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	n.mu.Lock()
+	n.users = append(n.users, c)
+	n.mu.Unlock()
+	return nil
+}
+
+func TestOutbox_WakeDoesNotBlockTransitions(t *testing.T) {
+	t.Parallel()
+	database, err := db.Open(filepath.Join(t.TempDir(), "wake.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	notif := &blockingNotifier{unblock: make(chan struct{})}
+	svc := incident.NewService(
+		t.Context(), database, nil, nil, nil, nil, notif, slog.New(slog.DiscardHandler),
+	)
+	t.Cleanup(func() { stopService(t, svc) })
+	ctx := t.Context()
+
+	inc, err := svc.Handle(ctx, &incident.Report{
+		Source: "discord", ReportedBy: "alice", ReporterDiscordID: "u-1", What: "cant_play", Title: "Blocked",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Resolve(ctx, inc.ID, incident.Version{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.NotifyLLMAlert(ctx, "llm-alert-1", card.Card{Title: "LLM down"}); err != nil {
+		t.Fatal(err)
+	}
+	svc.NotifyReportersForTest(ctx, inc, "progress")
+
+	startOutbox(t, svc)
+	close(notif.unblock)
+
+	eventually(t, "async outbox delivery", func() bool {
+		notif.mu.Lock()
+		defer notif.mu.Unlock()
+		return len(notif.owner) == 1 && len(notif.users) == 2
+	})
 }

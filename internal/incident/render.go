@@ -54,7 +54,7 @@ func (s *Service) NotifyLLMAlert(ctx context.Context, key string, c card.Card) e
 	if err := s.db.EnqueueOutbox(ctx, row); err != nil {
 		return err
 	}
-	s.outbox.Flush(context.WithoutCancel(ctx), now)
+	s.outbox.Wake()
 	return nil
 }
 
@@ -230,7 +230,7 @@ func (s *Service) queueNotes(ctx context.Context, id string, now time.Time, o db
 		s.log.ErrorContext(ctx, "queue reporter note", "incident", id, "error", err)
 		return
 	}
-	s.outbox.Flush(ctx, time.Now())
+	s.outbox.Wake()
 }
 
 func (s *Service) notifyReporters(ctx context.Context, inc *db.Incident, c card.Card) {

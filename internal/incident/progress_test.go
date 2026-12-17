@@ -121,6 +121,7 @@ func TestF7_HourlyCap(t *testing.T) {
 	svc.ArmReporterNoteForTest(ctx, inc.ID, start)
 	logApplied(t, database, inc.ID, "sonarr_rescan")
 	svc.ArmReporterNoteForTest(ctx, inc.ID, start.Add(30*time.Minute))
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	want := []string{"⏳ Still working on **X**: fixing the media storage."}
 	if strings.Join(notif.msgs, "|") != strings.Join(want, "|") {
@@ -128,6 +129,7 @@ func TestF7_HourlyCap(t *testing.T) {
 	}
 
 	svc.ArmReporterNoteForTest(ctx, inc.ID, start.Add(61*time.Minute))
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	want = append(want, "⏳ Still working on **X**: updating the library.")
 	if strings.Join(notif.msgs, "|") != strings.Join(want, "|") {
@@ -161,6 +163,7 @@ func TestF7_SavedGap(t *testing.T) {
 	logApplied(t, database, inc.ID, "refresh_decypharr_links")
 
 	svc.ArmReporterNoteForTest(ctx, inc.ID, now)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	want := []string{"⏳ Still working on **X**: fixing the media storage."}
 	if strings.Join(notif.msgs, "|") != strings.Join(want, "|") {
@@ -180,6 +183,7 @@ func TestE6_ActionAfterGapSendsNow(t *testing.T) {
 	logAppliedAt(t, database, inc.ID, "refresh_decypharr_links", base.Add(20*time.Minute))
 
 	svc.ArmReporterNoteForTest(ctx, inc.ID, base.Add(21*time.Minute))
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	want := []string{"⏳ Still working on **X**: fixing the media storage."}
 	if strings.Join(notif.msgs, "|") != strings.Join(want, "|") {
@@ -208,6 +212,7 @@ func TestE6_TwoActionsInsideGapGiveOneNote(t *testing.T) {
 	}
 
 	svc.FireProgressTimerForTest(ctx, inc.ID, base.Add(15*time.Minute))
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	want := []string{"⏳ Still working on **X**: fixing the media storage, updating the library."}
 	if strings.Join(notif.msgs, "|") != strings.Join(want, "|") {
@@ -250,6 +255,7 @@ func TestE6_RestartRearmsUnsentAction(t *testing.T) {
 		t.Fatal("the restart did not re-arm the unsent action's deferred note")
 	}
 	svc2.FireProgressTimerForTest(ctx, inc.ID, base.Add(15*time.Minute))
+	svc2.FlushOutboxForTest(ctx, time.Now())
 
 	want := []string{"⏳ Still working on **X**: fixing the media storage."}
 	if strings.Join(notif2.msgs, "|") != strings.Join(want, "|") {
@@ -285,6 +291,7 @@ func TestE6_ActionPathTriggersNote(t *testing.T) {
 	if _, err := svc.ApplyForTest(ctx, inc.ID, finished); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	want := []string{"⏳ Still working on **X**: fixing the media storage."}
 	if strings.Join(notif.msgs, "|") != strings.Join(want, "|") {
@@ -313,6 +320,7 @@ func TestE6_DownloadProgressSendsNote(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	want := []string{"⏳ Still working on **X**: downloading a new copy (40%)."}
 	if strings.Join(notif.msgs, "|") != strings.Join(want, "|") {
@@ -381,6 +389,7 @@ func TestF2_MidRunActionSendsNote(t *testing.T) {
 	notif := newSyncNotifier()
 	svc := incident.NewService(context.Background(), database, nil, ag, nil, nil, notif, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { stopService(t, svc) })
+	startOutbox(t, svc)
 	released := false
 	release := func() {
 		if !released {
@@ -445,6 +454,7 @@ func TestF36_ReporterNoteSurvivesRunCancel(t *testing.T) {
 	notif := newSyncNotifier()
 	svc := incident.NewService(context.Background(), database, nil, ag, nil, nil, notif, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { stopService(t, svc) })
+	startOutbox(t, svc)
 
 	if _, err := svc.Handle(context.Background(), &incident.Report{
 		Source: "discord", ReportedBy: "alice", ReporterDiscordID: "discord-alice",

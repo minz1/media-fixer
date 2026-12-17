@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/card"
@@ -157,6 +158,7 @@ func TestRerun_PausedParksAndNotesReporters(t *testing.T) {
 	if got := env.snap(t, s.ID); got.Status != lifecycle.Reopened || !got.Parked {
 		t.Fatalf("paused rerun: %s parked=%v", got.Status, got.Parked)
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	cards := env.notif.userCards()
 	if len(cards) != 1 || !strings.Contains(cards[0].Plain(), "Taking another look") {
 		t.Fatalf("reporter cards %+v", cards)

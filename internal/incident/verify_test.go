@@ -80,6 +80,7 @@ func TestI1_11_VerifyingSurvivesRestart(t *testing.T) {
 	s := env.verifying(t, "Survives restart", "cant_play")
 	env.svc.StartRecovery()
 	env.waitFixed(t, s.ID)
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	eventually(t, "the fixed note", func() bool {
 		cards := env.notif.userCards()
 		return len(cards) == 1 && strings.Contains(cards[0].Plain(), "fixed automatically")
@@ -103,6 +104,7 @@ func TestI1_12_ServiceScanRunningRechecks(t *testing.T) {
 		t.Fatalf("after a scan-running last check: %+v scans=%d", got, ag.scans.Load())
 	}
 	eventually(t, "the recheck", func() bool { return env.svc.ArmedForTest(s.ID) == got.Generation })
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	eventually(t, "the ETA note", func() bool {
 		cards := env.notif.userCards()
 		return len(cards) == 1 && strings.Contains(cards[0].Plain(), "still rebuilding")

@@ -215,6 +215,7 @@ func TestBackgroundLoop_LockEpisodeTickRearmsAlert(t *testing.T) {
 		lifecycletest.MoveTo(t, database, inc.ID, db.StatusReopened)
 	}
 	report(t, svc, "G")
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 	notif.mu.Lock()
 	defer notif.mu.Unlock()
 	if n := containsCount(notif.msgs, "possible systemic failure"); n != 2 {

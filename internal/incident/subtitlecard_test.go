@@ -122,6 +122,7 @@ func controlReviewCard(t *testing.T, what, verdict string) card.Card {
 	env := newRoutingEnv(t, ag, controlServer(t, nil, verdict), func(tm *incident.Timers) {
 		tm.RetryFirstMinutes, tm.RetrySecondMinutes = 1, 1
 	})
+	startOutbox(t, env.svc)
 	if _, err := env.svc.Handle(t.Context(), &incident.Report{
 		Source: "discord", ReportedBy: "alice", ReporterDiscordID: "u-alice", What: what, Title: "Show",
 	}); err != nil {

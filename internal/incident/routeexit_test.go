@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	openai "github.com/sashabaranov/go-openai"
 
@@ -107,6 +108,7 @@ func TestRouteExit_EveryStateHasARoute(t *testing.T) {
 			if !fx.svc.RouteExitForTest(context.Background(), inc, manualExit(s)) {
 				t.Fatalf("%s left the retry loop running", s)
 			}
+			fx.svc.FlushOutboxForTest(context.Background(), time.Now())
 			if slices.Contains(quiet, s) != (len(notif.msgs) == 0) {
 				t.Errorf("%s sent %v to the owner", s, notif.msgs)
 			}
@@ -150,6 +152,7 @@ func TestRunAgent_BudgetTrippedExitReachesOwner(t *testing.T) {
 	inc := &db.Incident{Status: db.StatusInvestigating, Source: "discord", What: "cant_play", Title: "The Boys"}
 	lifecycletest.Incident(t, fx.db, inc)
 	fx.svc.RunAgentForTest(context.Background(), inc)
+	fx.svc.FlushOutboxForTest(context.Background(), time.Now())
 	if len(notif.msgs) != 1 || !strings.Contains(notif.msgs[0], "needs your attention") {
 		t.Fatalf("owner messages = %v, want the budget exit surfaced", notif.msgs)
 	}

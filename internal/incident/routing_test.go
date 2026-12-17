@@ -346,6 +346,7 @@ func TestRun_BudgetTripEscalatesBudgetSpent(t *testing.T) {
 	if s.Reason != lifecycle.ReasonBudgetSpent {
 		t.Fatalf("reason %q", s.Reason)
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	eventually(t, "the owner card", func() bool {
 		cards := env.notif.ownerCards()
 		return len(cards) == 1 && strings.Contains(cards[0].Plain(), "needs your attention")

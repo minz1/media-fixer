@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/db"
@@ -42,6 +43,7 @@ func TestHandleAgentError_LLMConfigSendsOneAlertForNIncidents(t *testing.T) {
 		}
 	}
 
+	fx.svc.FlushOutboxForTest(context.Background(), time.Now())
 	if len(notif.cards) != 1 {
 		t.Fatalf("owner cards = %d (%+v), want 1 deduplicated LLM misconfigured card", len(notif.cards), notif.cards)
 	}

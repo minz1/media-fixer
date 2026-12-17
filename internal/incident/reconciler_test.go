@@ -108,6 +108,7 @@ func TestReconciler_PlanLostAfterRestart(t *testing.T) {
 		lcReport("Plan crashed"),
 		lifecycletest.Spec{State: lifecycle.ExecutingPlan},
 	)
+	startOutbox(t, env.svc)
 	env.svc.StartRecovery()
 	eventually(t, "the interrupted card", func() bool {
 		cards := env.notif.ownerCards()
@@ -146,6 +147,7 @@ func TestReconciler_LiveStaleRunSendsCard(t *testing.T) {
 	if c := env.svc.ReconcileForTest(t.Context()); c.Runs != 1 {
 		t.Fatalf("stale reconcile %+v", c)
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	want := fmt.Sprintf("⏱️ Incident **Hung** (#%s) stopped making progress for 40 min and is being re-run.", id[:8])
 	eventually(t, "the stale card", func() bool {
 		cards := env.notif.ownerCards()

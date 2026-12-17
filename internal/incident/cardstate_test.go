@@ -442,6 +442,7 @@ func TestOwnerCards_HaveSubject(t *testing.T) {
 		svc, d, _ := newCardService(t, notif, nil)
 		inc := cardIncident(t, d, db.StatusInvestigating, "")
 		svc.EscalateToOwnerForTest(ctx, inc, "needs you")
+		svc.FlushOutboxForTest(ctx, time.Now())
 		assertSubject(t, notif.ownerCards(), card.IncidentSubject(inc.ID))
 	})
 	t.Run("systemic lock", func(t *testing.T) {
@@ -458,6 +459,7 @@ func TestOwnerCards_HaveSubject(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		svc.FlushOutboxForTest(ctx, time.Now())
 		assertSubject(t, notif.ownerCards(), card.IncidentSubject(inc.ID))
 	})
 	t.Run("could not DM reporter", func(t *testing.T) {
@@ -471,6 +473,7 @@ func TestOwnerCards_HaveSubject(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc.EscalateToOwnerForTest(ctx, inc, "needs you")
+		svc.FlushOutboxForTest(ctx, time.Now())
 		assertUntracked(t, notif.ownerCards(), "Could not DM reporter")
 	})
 	t.Run("seerr failed", func(t *testing.T) {
@@ -481,6 +484,7 @@ func TestOwnerCards_HaveSubject(t *testing.T) {
 		if _, err := svc.Handle(ctx, seerrReport("7")); err != nil {
 			t.Fatal(err)
 		}
+		svc.FlushOutboxForTest(ctx, time.Now())
 		assertUntracked(t, notif.ownerCards(), "Could not comment on Seerr issue")
 	})
 }
@@ -528,6 +532,7 @@ func TestReporterCard_HasNoSubject(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.EscalateToOwnerForTest(ctx, inc, "needs you")
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	assertSubject(t, notif.ownerCards(), card.IncidentSubject(inc.ID))
 	notif.mu.Lock()
@@ -554,6 +559,7 @@ func TestSystemicLock_UntrackedIsDelivered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 	if len(notif.ownerCards()) == 0 {
 		t.Fatal("no systemic lock card sent")
 	}

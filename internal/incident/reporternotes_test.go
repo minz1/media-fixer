@@ -45,6 +45,7 @@ func TestIntakeNote_NewSeerrIncident(t *testing.T) {
 	if _, err := svc.Handle(context.Background(), seerrReport("7")); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 
 	want := []string{"👀 Thanks, we're looking into **Breaking Bad**."}
 	if got := seerr.comments["7"]; strings.Join(got, "|") != strings.Join(want, "|") {
@@ -68,6 +69,7 @@ func TestIntakeNote_CollapsedSecondIssue(t *testing.T) {
 	if _, err := svc.Handle(ctx, seerrReport("8")); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if len(seerr.comments["7"]) != 1 || len(seerr.comments["8"]) != 1 {
 		t.Fatalf("comments = %q, want one on each of 7 and 8", seerr.comments)
@@ -90,6 +92,7 @@ func TestIntakeNote_ReopenAttachedIssue(t *testing.T) {
 	if _, err := svc.Handle(ctx, seerrReport("7")); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if len(seerr.comments["7"]) != 1 {
 		t.Errorf("comments on 7 = %q, want only the first intake note", seerr.comments["7"])
@@ -114,6 +117,7 @@ func TestIntakeNote_SeerrFailureDoesNotBlockIncident(t *testing.T) {
 	if err != nil || len(reporters) != 1 {
 		t.Fatalf("reporters = %v, %v; want one", reporters, err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 1 || !strings.Contains(notif.msgs[0], "Could not comment on Seerr issue 7") {
 		t.Errorf("owner msgs = %q, want one Could not comment DM", notif.msgs)
 	}
@@ -135,6 +139,7 @@ func TestRerunNote_RateLimited(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if n := countMsgs(notif.msgs, rerunNote); n != 1 {
 		t.Errorf("rerun notes = %d, want 1; msgs %q", n, notif.msgs)
@@ -187,6 +192,7 @@ func TestEscalationNote_Once(t *testing.T) {
 		wg.Go(func() { svc.EscalateToOwnerForTest(context.Background(), inc, "owner: look at Lost") })
 	}
 	wg.Wait()
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 
 	notif.mu.Lock()
 	defer notif.mu.Unlock()
@@ -227,9 +233,12 @@ func TestIntakeNote_OutlivesTheWebhookRequest(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	seerr := &detachedSeerr{}
 	svc.SetSeerr(seerr)
-	if _, err := svc.Handle(t.Context(), seerrReport("7")); err != nil {
+	reqCtx, cancel := context.WithCancel(t.Context())
+	if _, err := svc.Handle(reqCtx, seerrReport("7")); err != nil {
 		t.Fatal(err)
 	}
+	cancel()
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 	if len(seerr.comments["7"]) != 1 {
 		t.Fatalf("comments on 7 = %q, want one", seerr.comments["7"])
 	}
@@ -251,6 +260,7 @@ func TestSeerrFailureDM_OncePerHour(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 1 {
 		t.Fatalf("owner msgs = %q, want one Seerr failure DM per hour", notif.msgs)
 	}
@@ -264,6 +274,7 @@ func TestSeerrFailureDM_OncePerHour(t *testing.T) {
 	if _, err := svc.Handle(ctx, r); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 2 {
 		t.Errorf("owner msgs = %q, want a second DM after an hour", notif.msgs)
 	}
@@ -297,6 +308,7 @@ func TestSeerrAlert_FailedDMRetriesNext(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 	svc.FlushOutboxForTest(context.Background(), time.Now().Add(2*time.Minute))
 	n := 0
 	for _, m := range notif.msgs {
@@ -320,6 +332,7 @@ func TestSeerrFailureDM_SavedGap(t *testing.T) {
 	if _, err := svc.Handle(ctx, seerrReport("7")); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 1 ||
 		!strings.Contains(notif.msgs[0], "Further Seerr failures in the next 15 minutes are only logged.") {
 		t.Fatalf("owner msgs = %q, want one DM with the 15 minute hint", notif.msgs)
@@ -329,6 +342,7 @@ func TestSeerrFailureDM_SavedGap(t *testing.T) {
 	if _, err := svc.Handle(ctx, seerrReport("9")); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 2 {
 		t.Errorf("owner msgs = %q, want a second DM after 16 minutes", notif.msgs)
 	}
@@ -346,6 +360,7 @@ func TestRerunNote_SavedGap(t *testing.T) {
 	if err := svc.Rerun(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if n := countMsgs(notif.msgs, "🔁 Taking another look at **X**."); n != 1 {
 		t.Errorf("rerun notes = %d, want 1 with a saved 5 minute gap; msgs %q", n, notif.msgs)

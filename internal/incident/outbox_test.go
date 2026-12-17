@@ -27,6 +27,7 @@ func TestF9_EscalationDMSurvivesDiscordOutage(t *testing.T) {
 	notif.ownerFails = 3
 	svc.EscalateToOwnerForTest(ctx, inc, "owner: look at Lost")
 	start := time.Now()
+	svc.FlushOutboxForTest(ctx, start)
 	for _, after := range []time.Duration{time.Minute, 6 * time.Minute} {
 		svc.FlushOutboxForTest(ctx, start.Add(after))
 		if n := countMsgs(notif.msgs, "owner: look at Lost"); n != 0 {
@@ -84,6 +85,7 @@ func TestF16_SeerrCommentKeepsDiscordWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.ArmReporterNoteForTest(ctx, inc.ID, time.Now().Add(61*time.Minute))
+	svc.FlushOutboxForTest(ctx, time.Now())
 	want := "⏳ Still working on **X**: fixing the media storage."
 	if n := countMsgs(notif.msgs, want); n != 1 {
 		t.Fatalf("Discord progress notes = %d, want 1 (the Seerr comment must not hide the action); msgs %q",
@@ -101,6 +103,7 @@ func TestF17_UnreachableReporterOneOwnerDMPerDay(t *testing.T) {
 		at := start.Add(time.Duration(i) * 61 * time.Minute)
 		logAppliedAt(t, database, inc.ID, "refresh_decypharr_links", at.Add(-time.Second))
 		svc.ArmReporterNoteForTest(ctx, inc.ID, at)
+		svc.FlushOutboxForTest(ctx, time.Now())
 	}
 	n := 0
 	for _, m := range notif.msgs {

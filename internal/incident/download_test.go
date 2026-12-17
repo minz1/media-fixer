@@ -184,6 +184,7 @@ func TestDownload_StallEscalatesWithoutKeepSearching(t *testing.T) {
 	f := newDLFixture(t, statusAwaiting, po)
 	f.obs.Store(&agent.PendingOutcomeObservation{QueueStage: "downloading", ProgressPct: 40})
 	f.svc.CheckNowForTest(t.Context(), f.inc.ID)
+	f.svc.FlushOutboxForTest(t.Context(), time.Now())
 	s := f.snap(t)
 	if s.Status != lifecycle.ManualTestNeeded || s.Reason != lifecycle.ReasonDownloadProblem || s.Download != nil {
 		t.Fatalf("stalled download: %s/%s pending %v", s.Status, s.Reason, s.Download != nil)

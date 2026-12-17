@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -559,5 +560,88 @@ func TestB7_HistoryDecodesScore(t *testing.T) {
 	}
 	if events[0].CustomFormatScore != 507 {
 		t.Errorf("score = %d, want 507", events[0].CustomFormatScore)
+	}
+}
+
+func TestArr_GetQueue_PaginatesPast250AndDeduplicates(t *testing.T) {
+	t.Parallel()
+	const pageSize = 250
+	const total = 260
+	var mu sync.Mutex
+	var pages []int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/queue" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("pageSize") != "250" ||
+			q.Get("includeUnknownSeriesItems") != "true" ||
+			q.Get("includeUnknownMovieItems") != "true" {
+			t.Errorf("unexpected query: %s", r.URL.RawQuery)
+		}
+		page, _ := strconv.Atoi(q.Get("page"))
+		mu.Lock()
+		pages = append(pages, page)
+		mu.Unlock()
+
+		var recs []client.QueueRecord
+		switch page {
+		case 1:
+			for i := 1; i <= pageSize; i++ {
+				recs = append(recs, client.QueueRecord{
+					ID:        i,
+					SeriesID:  100 + i,
+					EpisodeID: 1000 + i,
+					Title:     fmt.Sprintf("Show %d", i),
+					Status:    "downloading",
+					Size:      1000,
+					SizeLeft:  float64(i),
+				})
+			}
+		case 2:
+			for i := pageSize - 2; i <= total; i++ {
+				recs = append(recs, client.QueueRecord{
+					ID:        i,
+					SeriesID:  100 + i,
+					EpisodeID: 1000 + i,
+					MovieID:   2000 + i,
+					Title:     fmt.Sprintf("Show %d", i),
+					Status:    "downloading",
+					Size:      2000,
+					SizeLeft:  500,
+				})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"page":         page,
+			"totalRecords": total,
+			"records":      recs,
+		})
+	}))
+	defer srv.Close()
+
+	records, err := client.NewArr(srv.URL, "key").GetQueue(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != total {
+		t.Fatalf("records = %d, want %d", len(records), total)
+	}
+	if len(pages) != 2 || pages[0] != 1 || pages[1] != 2 {
+		t.Fatalf("pages = %v, want [1 2]", pages)
+	}
+	seen := make(map[int]bool, len(records))
+	for _, rec := range records {
+		if seen[rec.ID] {
+			t.Fatalf("duplicate record ID %d", rec.ID)
+		}
+		seen[rec.ID] = true
+	}
+	last := records[total-1]
+	if last.ID != total || last.SeriesID != 100+total || last.EpisodeID != 1000+total ||
+		last.MovieID != 2000+total || last.Size != 2000 || last.SizeLeft != 500 || last.Status != "downloading" {
+		t.Errorf("last record = %+v", last)
 	}
 }

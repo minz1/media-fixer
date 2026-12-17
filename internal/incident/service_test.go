@@ -178,6 +178,7 @@ func TestHandle_SystemicLock(t *testing.T) {
 	if got.Status != db.StatusBlocked {
 		t.Errorf("expected status blocked for systemic-locked incident, got %q", got.Status)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 1 {
 		t.Fatalf("owner cards = %d, want 1 systemic lock card", len(notif.cards))
 	}
@@ -204,6 +205,7 @@ func TestHandle_SystemicLockAlertsOncePerEpisode(t *testing.T) {
 	for _, title := range []string{"B", "C", "D", "E", "F", "G", "H"} {
 		report(title)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 1 {
 		t.Fatalf("owner cards after 8 titles = %d, want 1 lock alert", len(notif.cards))
 	}
@@ -211,6 +213,7 @@ func TestHandle_SystemicLockAlertsOncePerEpisode(t *testing.T) {
 	lifecycletest.MoveTo(t, database, first.ID, db.StatusResolved)
 	report("I")
 	report("J")
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 2 {
 		t.Fatalf("owner cards after the lock ended and started again = %d, want 2", len(notif.cards))
 	}
@@ -232,11 +235,13 @@ func TestHandle_SystemicLockEndsWhenActiveCountDrops(t *testing.T) {
 	for _, title := range []string{"C", "D", "E", "F"} {
 		report(title)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 1 {
 		t.Fatalf("owner cards = %d, want 1 lock alert", len(notif.cards))
 	}
 	svc.EndLockEpisodeForTest(ctx)
 	report("X")
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 1 {
 		t.Fatalf("owner cards after a tick with 5 still active = %d, want 1", len(notif.cards))
 	}
@@ -248,6 +253,7 @@ func TestHandle_SystemicLockEndsWhenActiveCountDrops(t *testing.T) {
 		lifecycletest.MoveTo(t, database, id, db.StatusReopened)
 	}
 	report("G")
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 2 {
 		t.Fatalf("owner cards after the count dropped under the lock and rose again = %d, want 2", len(notif.cards))
 	}
@@ -319,6 +325,7 @@ func TestHandle_SystemicLockRetriesFailedAlert(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	svc.FlushOutboxForTest(ctx, time.Now().Add(2*time.Minute))
 	if len(notif.cards) != 1 {
 		t.Fatalf("owner cards = %d, want 1 (the outbox retried the failed alert)", len(notif.cards))
@@ -369,6 +376,7 @@ func TestHandle_SystemicLockRealertsAfterConfiguredGap(t *testing.T) {
 	for _, title := range []string{"A", "B", "C", "D", "E", "F", "G"} {
 		report(title)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 1 {
 		t.Fatalf("owner cards = %d, want 1", len(notif.cards))
 	}
@@ -377,6 +385,7 @@ func TestHandle_SystemicLockRealertsAfterConfiguredGap(t *testing.T) {
 	}
 	time.Sleep(650 * time.Millisecond)
 	report("H")
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 2 {
 		t.Fatalf("owner cards after the configured gap = %d, want 2", len(notif.cards))
 	}
@@ -787,6 +796,7 @@ func TestRerun_SupersedesInFlightRun_NotifiesReporterExactlyOnce(t *testing.T) {
 		context.Background(), database, nil, fakeAgent, nil, nil, notif, slog.New(slog.DiscardHandler),
 	)
 	t.Cleanup(func() { stopService(t, svc) })
+	startOutbox(t, svc)
 	ctx := context.Background()
 
 	inc, err := svc.Handle(ctx, &incident.Report{
@@ -904,6 +914,20 @@ func (a *alwaysFixedAgent) CheckPendingOutcome(
 	return &agent.PendingOutcomeObservation{}, nil
 }
 
+func startOutbox(t *testing.T, svc *incident.Service) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		svc.Outbox().Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
 func waitForUserMsg(t *testing.T, n *syncNotifier) string {
 	return waitForUserMsgWithin(t, n, notifyWaitTimeout)
 }
@@ -946,6 +970,7 @@ func TestRerun_OfTerminalIncident_ActuallyRunsAgain(t *testing.T) {
 		context.Background(), database, nil, fakeAgent, nil, nil, notif, slog.New(slog.DiscardHandler),
 	)
 	t.Cleanup(func() { stopService(t, svc) })
+	startOutbox(t, svc)
 	ctx := context.Background()
 
 	inc, err := svc.Handle(ctx, &incident.Report{
@@ -1386,6 +1411,7 @@ func TestRunAgent_LowConfidence_TriggersControlReview_ApproveProceedsAutonomousl
 		context.Background(), database, nil, fakeAgent, control, nil, notif, slog.New(slog.DiscardHandler),
 	)
 	t.Cleanup(func() { stopService(t, svc) })
+	startOutbox(t, svc)
 	ctx := context.Background()
 
 	if _, err = svc.Handle(ctx, &incident.Report{
@@ -1449,6 +1475,7 @@ func TestNotifyReporters_FailedDMFallsBackToOwner(t *testing.T) {
 	}
 
 	svc.NotifyReportersForTest(ctx, inc, "✅ your report has been fixed")
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if len(notif.ownerMsgs) != 1 {
 		t.Fatalf("expected 1 owner fallback message, got %d: %v", len(notif.ownerMsgs), notif.ownerMsgs)
@@ -1506,6 +1533,7 @@ func TestResolve_UpdatesLinkedSeerrIssues(t *testing.T) {
 	if err = svc.Resolve(ctx, inc.ID, incident.Version{}); err != nil {
 		t.Fatal(err)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	for _, id := range []string{"42", "43"} {
 		if c := seerr.comments[id]; len(c) != 2 || !strings.HasPrefix(c[1], "✅") {
@@ -1641,6 +1669,7 @@ func TestEscalateToOwner_Cards(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.EscalateToOwnerForTest(ctx, inc, "owner: look at House")
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 1 || len(notif.users) != 1 {
 		t.Fatalf("owner cards %d, reporter cards %d, want 1 each", len(notif.cards), len(notif.users))
 	}

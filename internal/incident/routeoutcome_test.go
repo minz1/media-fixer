@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/db"
@@ -129,6 +130,7 @@ func TestRouteExit_UnclassifiedFindingGoesToOwner(t *testing.T) {
 		inc,
 		agent.RunExit{State: agent.RunConcluded, Finding: r, Started: true},
 	)
+	fx.svc.FlushOutboxForTest(context.Background(), time.Now())
 	s := routeSnap(t, fx, inc.ID)
 	if s.Status != lifecycle.ManualTestNeeded || s.Reason != lifecycle.ReasonAgentError || len(notif.msgs) == 0 {
 		t.Errorf("unclassified finding → %s/%q owner=%v, want Escalate{agent_error}", s.Status, s.Reason, notif.msgs)
