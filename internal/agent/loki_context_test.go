@@ -31,7 +31,7 @@ type contextLoki struct {
 	forward []url.Values
 }
 
-var exactUnitSelector = regexp.MustCompile(`^\{unit="([^"]*)"\}$`)
+var exactUnitSelector = regexp.MustCompile(`^\{unit="([^"]*)"(?:,job!="jellyfin-transcode")?\}$`)
 
 func encodeLokiLines(w http.ResponseWriter, lines []fakeLine) {
 	streams := map[string][][]string{}
@@ -145,11 +145,13 @@ func TestG3_ContextAfterReturnsFfmpegBlock(t *testing.T) {
 		t.Fatalf("follow-ups = %d, want 1", len(f.forward))
 	}
 	q := f.forward[0]
-	if q.Get("query") != `{unit="jellyfin.service"}` || q.Get("limit") != "21" {
+	wantQuery := `{unit="jellyfin.service",job!="jellyfin-transcode"}`
+	if q.Get("query") != wantQuery || q.Get("limit") != "21" {
 		t.Errorf(
-			"follow-up = query %q limit %q, want {unit=\"jellyfin.service\"} limit 21",
+			"follow-up = query %q limit %q, want %s limit 21",
 			q.Get("query"),
 			q.Get("limit"),
+			wantQuery,
 		)
 	}
 }

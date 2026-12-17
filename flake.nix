@@ -35,7 +35,10 @@
             commonArgs
             // {
               pname = "media-fixer";
-              subPackages = [ "." ];
+              subPackages = [
+                "."
+                "cmd/media-fixer-check"
+              ];
               meta = {
                 description = "Self-healing media stack manager";
                 mainProgram = "mediafixer";

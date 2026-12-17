@@ -153,9 +153,11 @@ const promptPlaybackStep5Logs = `Step 5 — Log review (always required).
   you only see lines about THIS item.
   On reruns, loki_query defaults to the current window (anchor="now") so you see live state; pass
   around_incident: true only when you explicitly want report-time history. Check the window_from /
-  window_to and line timestamps: evidence older than the last rerun or action is history, NOT proof
-  of current state — never recommend a destructive action like remove_and_search from old logs alone
-  without fresh dd_readability_test evidence for the specific file in this run.
+  window_to and line timestamps: evidence older than the last rerun or action (and anything under
+  history_lines / history_transcode / history_window_*) is report-time history, NOT fresh or
+  current state — when citing history_* data, describe it as "at report time", never "fresh", and
+  never recommend a destructive action like remove_and_search from old logs alone without fresh
+  dd_readability_test evidence for the specific file in this run.
   Without filters you get every line from both services in the window, including ones about a
   completely different title — those are not evidence about this incident and must not be cited
   as the root cause, no matter how relevant-sounding the error looks.

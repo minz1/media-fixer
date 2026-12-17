@@ -1723,6 +1723,8 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 		}
 		units += ` |~ "` + escapeLogQLString(re) + `"`
 		filtered = true
+	} else if journalSel := excludeLokiJob(baseUnits, jellyfinTranscodeJob); journalSel != "" {
+		units = journalSel
 	}
 
 	minutes, _ := args["minutes_back"].(float64)
@@ -2931,7 +2933,7 @@ func lokiContextStream(m client.LokiLine) (string, string) {
 		return m.Filename, `{job="` + jellyfinTranscodeJob + `",filename="` + escapeLogQLString(m.Filename) + `"}`
 	}
 	if m.Unit != "" {
-		return m.Unit, `{unit="` + escapeLogQLString(m.Unit) + `"}`
+		return m.Unit, `{unit="` + escapeLogQLString(m.Unit) + `",job!="` + jellyfinTranscodeJob + `"}`
 	}
 	return "", ""
 }
