@@ -278,6 +278,61 @@ func TestConn_StopIsClosed(t *testing.T) {
 	})
 }
 
+func TestConn_DownSinceKeptAcrossRetriesAndDuplicateDrop(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	now := base
+	setNow := func(at time.Time) {
+		clockMu.Lock()
+		now = at
+		clockMu.Unlock()
+	}
+	var calls atomic.Int32
+	var retryDown []time.Time
+	var retryMu sync.Mutex
+	var b *discord.Bot
+	b = testBot(t, func() error {
+		n := calls.Add(1)
+		if n > 1 {
+			retryMu.Lock()
+			retryDown = append(retryDown, b.Conn().DownSince)
+			retryMu.Unlock()
+		}
+		if n <= 3 {
+			setNow(base.Add(time.Duration(n) * time.Second))
+			return errors.New("dial")
+		}
+		return nil
+	})
+	discord.SetClockForTest(b, func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	})
+	b.Start(t.Context())
+	defer func() { _ = b.Close() }()
+	c := waitConn(t, b, discord.ConnConnected)
+	if !c.DownSince.IsZero() || c.Err != "" || c.Attempt != 0 {
+		t.Fatalf("connected = %+v", c)
+	}
+	retryMu.Lock()
+	for i, d := range retryDown {
+		if !d.Equal(base) {
+			t.Errorf("retry %d DownSince = %v, want %v", i+2, d, base)
+		}
+	}
+	retryMu.Unlock()
+	drop := base.Add(time.Hour)
+	setNow(drop)
+	discord.GatewayForTest(b, false)
+	setNow(drop.Add(time.Minute))
+	discord.GatewayForTest(b, false)
+	if got := b.Conn(); got.State != discord.ConnReconnecting || !got.DownSince.Equal(drop) {
+		t.Errorf("after duplicate drop = %+v, want reconnecting since %v", got, drop)
+	}
+}
+
 func TestF14_ReportReplyFollowsStatus(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

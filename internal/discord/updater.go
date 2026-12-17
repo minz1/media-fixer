@@ -21,13 +21,66 @@ import (
 )
 
 const (
-	cardKeep     = 14 * 24 * time.Hour
-	pruneEvery   = 24 * time.Hour
-	resyncEvery  = 10 * time.Second
-	prefixSuffix = ":"
+	cardKeep              = 14 * 24 * time.Hour
+	pruneEvery            = 24 * time.Hour
+	resyncEvery           = 10 * time.Second
+	cardRetryFirstDefault = 10 * time.Second
+	cardRetryCapDefault   = 30 * time.Minute
+	prefixSuffix          = ":"
 
 	detailsTooLong = "Details too long for Discord; review them on the dashboard"
 )
+
+type cardTrigger uint8
+
+const (
+	triggerMark cardTrigger = iota + 1
+	triggerRetryDue
+	triggerPress
+)
+
+type refreshOutcome uint8
+
+const (
+	refreshShown refreshOutcome = iota
+	refreshHeld
+	refreshMissing
+	refreshUndecodable
+	refreshAllGone
+	refreshFailed
+)
+
+type cardRetryState struct {
+	failures  int
+	nextRetry time.Time
+	rateUntil time.Time
+}
+
+func (e cardRetryState) shouldDefer(trig cardTrigger, now time.Time) bool {
+	switch trig {
+	case triggerMark:
+		return true
+	case triggerPress:
+		return now.Before(e.rateUntil)
+	case triggerRetryDue:
+		return now.Before(e.nextRetry)
+	}
+	return false
+}
+
+func cardBackoff(n int, first, ceiling time.Duration) time.Duration {
+	if first <= 0 {
+		first = cardRetryFirstDefault
+	}
+	if ceiling <= 0 {
+		ceiling = cardRetryCapDefault
+	}
+	d := first
+	for i := 1; i < n && d < ceiling; i++ {
+		d += d
+	}
+	return min(d, ceiling)
+}
 
 type cardState struct {
 	pending  map[string]bool
@@ -91,7 +144,7 @@ func (b *Bot) cardStore() *db.DB {
 
 func (b *Bot) cardLoop(ctx context.Context, d *db.DB, events <-chan *db.Event) {
 	defer close(b.cardsDone)
-	msgs := map[string]cardSnap{}
+	msgs := map[string]cardRetryState{}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
@@ -102,7 +155,7 @@ func (b *Bot) cardLoop(ctx context.Context, d *db.DB, events <-chan *db.Event) {
 	defer resync.Stop()
 	var last int64
 	for {
-		trig := map[string]cardKind{}
+		trig := map[string]cardTrigger{}
 		select {
 		case <-resync.C:
 		case <-ctx.Done():
@@ -133,9 +186,9 @@ func (b *Bot) cardLoop(ctx context.Context, d *db.DB, events <-chan *db.Event) {
 	}
 }
 
-func (b *Bot) startupTriggers(ctx context.Context, d *db.DB) map[string]cardKind {
+func (b *Bot) startupTriggers(ctx context.Context, d *db.DB) map[string]cardTrigger {
 	b.prune(ctx, d)
-	trig := map[string]cardKind{}
+	trig := map[string]cardTrigger{}
 	b.collect(ctx, d, trig)
 	rows, err := d.ListDiscordCards(ctx, "")
 	if err != nil {
@@ -143,39 +196,38 @@ func (b *Bot) startupTriggers(ctx context.Context, d *db.DB) map[string]cardKind
 		return trig
 	}
 	for _, id := range messageIDs(rows) {
-		addTrigger(trig, id, cardMark)
+		addTrigger(trig, id, triggerMark)
 	}
 	return trig
 }
 
-func addTrigger(trig map[string]cardKind, id string, k cardKind) {
-	rank := func(k cardKind) int { return slices.Index([]cardKind{cardPress, cardRetryDue, cardMark}, k) }
-	if cur, ok := trig[id]; !ok || rank(k) < rank(cur) {
-		trig[id] = k
+func addTrigger(trig map[string]cardTrigger, id string, t cardTrigger) {
+	if t > trig[id] {
+		trig[id] = t
 	}
 }
 
-func (b *Bot) collect(ctx context.Context, d *db.DB, trig map[string]cardKind) {
+func (b *Bot) collect(ctx context.Context, d *db.DB, trig map[string]cardTrigger) {
 	marks, pressed := b.takePending(ctx, d)
 	for _, id := range marks {
-		addTrigger(trig, id, cardMark)
+		addTrigger(trig, id, triggerMark)
 	}
 	for _, id := range pressed {
-		addTrigger(trig, id, cardPress)
+		addTrigger(trig, id, triggerPress)
 	}
 }
 
 func (b *Bot) cardPass(
-	ctx context.Context, d *db.DB, msgs map[string]cardSnap, trig map[string]cardKind, timer *time.Timer,
+	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, trig map[string]cardTrigger, timer *time.Timer,
 ) {
 	now := b.now()
-	for id, s := range msgs {
-		if s.Phase == cardFailing && !s.NextRetry.After(now) {
-			addTrigger(trig, id, cardRetryDue)
+	for id, entry := range msgs {
+		if !entry.nextRetry.After(now) {
+			addTrigger(trig, id, triggerRetryDue)
 		}
 	}
 	for _, id := range b.expireConfirms(now) {
-		addTrigger(trig, id, cardMark)
+		addTrigger(trig, id, triggerMark)
 	}
 	for _, id := range slices.Sorted(maps.Keys(trig)) {
 		if ctx.Err() != nil {
@@ -189,12 +241,12 @@ func (b *Bot) cardPass(
 	}
 }
 
-func (b *Bot) armTimer(msgs map[string]cardSnap, timer *time.Timer) {
+func (b *Bot) armTimer(msgs map[string]cardRetryState, timer *time.Timer) {
 	timer.Stop()
 	next := b.nextConfirmExpiry()
-	for _, s := range msgs {
-		if s.Phase == cardFailing && (next.IsZero() || s.NextRetry.Before(next)) {
-			next = s.NextRetry
+	for _, entry := range msgs {
+		if next.IsZero() || entry.nextRetry.Before(next) {
+			next = entry.nextRetry
 		}
 	}
 	if !next.IsZero() {
@@ -239,66 +291,63 @@ func (b *Bot) nextConfirmExpiry() time.Time {
 	return next
 }
 
-func (b *Bot) cardEventAt(kind cardKind) cardEvent {
-	return cardEvent{Kind: kind, At: b.now(), Retry: cardRetry{First: b.cardRetryFirst, Cap: b.cardRetryCap}}
-}
-
-func (b *Bot) applyCard(ctx context.Context, id string, s cardSnap, ev cardEvent) cardSnap {
-	next, err := nextCard(s, ev)
-	if err != nil {
-		b.log.DebugContext(ctx, "discord card event rejected", "message", id, "error", err)
-		return s
-	}
-	return next
-}
-
-func (b *Bot) cardStep(ctx context.Context, d *db.DB, msgs map[string]cardSnap, id string, kind cardKind) {
-	snap, ok := msgs[id]
-	if !ok {
-		snap = cardSnap{Phase: cardCurrent}
-	}
-	snap = b.applyCard(ctx, id, snap, b.cardEventAt(kind))
-	if snap.Phase != cardDirty {
-		msgs[id] = snap
+func (b *Bot) cardStep(
+	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, id string, trig cardTrigger,
+) {
+	entry, failing := msgs[id]
+	if failing && entry.shouldDefer(trig, b.now()) {
 		return
 	}
 	res := b.refreshMessage(ctx, d, id)
-	if res.Kind == cardFailed && ctx.Err() != nil {
+	if res.outcome == refreshFailed && ctx.Err() != nil {
 		return
 	}
-	ev := b.cardEventAt(res.Kind)
-	ev.Live = res.Live
-	var limited *discordgo.RateLimitError
-	if errors.As(res.Err, &limited) && limited.RateLimit != nil && limited.TooManyRequests != nil {
-		ev.RetryAfter = limited.RetryAfter
-	}
-	next := b.applyCard(ctx, id, snap, ev)
-	b.cardEffects(ctx, d, id, snap, next, res)
-	if next.Phase == cardGone {
-		delete(msgs, id)
-		b.forget(id)
-		return
-	}
-	msgs[id] = next
+	b.recordCardResult(ctx, d, msgs, id, entry.failures, res)
 }
 
-func (b *Bot) cardEffects(
-	ctx context.Context, d *db.DB, id string, before, after cardSnap, res attemptResult,
+func (b *Bot) recordCardResult(
+	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, id string, prevFailures int, res attemptResult,
 ) {
-	switch {
-	case res.Kind == cardUndecodable && after.Phase == cardGone:
+	switch res.outcome {
+	case refreshShown, refreshHeld:
+		delete(msgs, id)
+		if prevFailures > 0 {
+			b.log.InfoContext(ctx, "discord card edit recovered", "message", id, "failures", prevFailures)
+		}
+	case refreshMissing, refreshAllGone:
+		delete(msgs, id)
+		b.forget(id)
+	case refreshUndecodable:
 		if err := d.DeleteDiscordMessage(ctx, id); err != nil {
 			b.log.WarnContext(ctx, "discord cards: drop undecodable message", "message", id, "error", err)
 		}
-		b.log.WarnContext(ctx, "discord card undecodable, dropped", "message", id, "error", res.Err)
-	case after.Phase == cardFailing && after.Failures == 1:
-		b.log.WarnContext(ctx, "discord card edit failed", "message", id, "error", res.Err)
-	case after.Phase == cardFailing:
-		b.log.InfoContext(ctx, "discord card edit failed", "message", id, "failures", after.Failures,
-			"error", res.Err)
-	case before.Failures > 0 && (after.Phase == cardCurrent || after.Phase == cardLive):
-		b.log.InfoContext(ctx, "discord card edit recovered", "message", id, "failures", before.Failures)
+		b.log.WarnContext(ctx, "discord card undecodable, dropped", "message", id, "error", res.err)
+		delete(msgs, id)
+		b.forget(id)
+	case refreshFailed:
+		now := b.now()
+		failures := prevFailures + 1
+		retryAfter := rateLimitRetryAfter(res.err)
+		wait := max(cardBackoff(failures, b.cardRetryFirst, b.cardRetryCap), retryAfter)
+		next := cardRetryState{failures: failures, nextRetry: now.Add(wait)}
+		if retryAfter > 0 {
+			next.rateUntil = now.Add(retryAfter)
+		}
+		msgs[id] = next
+		if failures == 1 {
+			b.log.WarnContext(ctx, "discord card edit failed", "message", id, "error", res.err)
+		} else {
+			b.log.InfoContext(ctx, "discord card edit failed", "message", id, "failures", failures, "error", res.err)
+		}
 	}
+}
+
+func rateLimitRetryAfter(err error) time.Duration {
+	if limited, ok := errors.AsType[*discordgo.RateLimitError](err); ok &&
+		limited.RateLimit != nil && limited.TooManyRequests != nil {
+		return limited.RetryAfter
+	}
+	return 0
 }
 
 func (b *Bot) onEvent(ev *db.Event, last int64) int64 {
@@ -349,16 +398,14 @@ func messageIDs(rows []db.DiscordCard) []string {
 }
 
 type attemptResult struct {
-	Kind cardKind
-	Live bool
-	Err  error
+	outcome refreshOutcome
+	err     error
 }
 
 type subjectPlan struct {
 	row   db.DiscordCard
 	gone  bool
 	held  bool
-	live  bool
 	shown *card.Update
 	store json.RawMessage
 }
@@ -374,19 +421,16 @@ func (b *Bot) refreshMessage(ctx context.Context, d *db.DB, id string) attemptRe
 			b.log.WarnContext(ctx, "discord cards: drop gone message", "message", id, "error", err)
 		}
 		b.forget(id)
-		return attemptResult{Kind: cardAllGone}
+		return attemptResult{outcome: refreshAllGone}
 	}
-	live := slices.ContainsFunc(plans, func(p subjectPlan) bool { return p.live })
 	if slices.ContainsFunc(plans, func(p subjectPlan) bool { return p.held }) {
-		return attemptResult{Kind: cardHeld, Live: live}
+		return attemptResult{outcome: refreshHeld}
 	}
 	comps, hash, err := b.renderPlans(id, c, plans)
 	if err != nil {
-		return attemptResult{Kind: cardFailed, Live: live, Err: err}
+		return attemptResult{outcome: refreshFailed, err: err}
 	}
-	res = b.sendAndStore(ctx, d, rows[0], hash, comps, storedUpdates(plans))
-	res.Live = live
-	return res
+	return b.sendAndStore(ctx, d, rows[0], hash, comps, storedUpdates(plans))
 }
 
 func (b *Bot) loadMessage(
@@ -398,14 +442,14 @@ func (b *Bot) loadMessage(
 		if ctx.Err() == nil {
 			b.log.WarnContext(ctx, "discord cards: load message", "message", id, "error", err)
 		}
-		return nil, c, attemptResult{Kind: cardFailed, Err: err}, false
+		return nil, c, attemptResult{outcome: refreshFailed, err: err}, false
 	}
 	if len(rows) == 0 {
 		b.forget(id)
-		return nil, c, attemptResult{Kind: cardMissing}, false
+		return nil, c, attemptResult{outcome: refreshMissing}, false
 	}
 	if err = json.Unmarshal(rows[0].Card, &c); err != nil {
-		return nil, c, attemptResult{Kind: cardUndecodable, Err: err}, false
+		return nil, c, attemptResult{outcome: refreshUndecodable, err: err}, false
 	}
 	return rows, c, attemptResult{}, true
 }
@@ -430,7 +474,7 @@ func (b *Bot) planSubject(ctx context.Context, d *db.DB, c card.Card, r db.Disco
 	switch res.Outcome {
 	case card.Render:
 		kept := keepSentVerbs(c, r.Subject, res.Update)
-		p.shown, p.live = &kept, res.Update.Live
+		p.shown = &kept
 		if j, err := json.Marshal(res.Update); err == nil && string(j) != string(r.LastUpdate) {
 			p.store = j
 		}
@@ -528,17 +572,17 @@ func (b *Bot) sendAndStore(
 				b.log.WarnContext(ctx, "discord cards: drop deleted message", "message", id, "error", err)
 			}
 			b.forget(id)
-			return attemptResult{Kind: cardMissing}
+			return attemptResult{outcome: refreshMissing}
 		case err != nil:
-			return attemptResult{Kind: cardFailed, Err: err}
+			return attemptResult{outcome: refreshFailed, err: err}
 		}
 	} else if len(updates) == 0 {
-		return attemptResult{Kind: cardShown}
+		return attemptResult{outcome: refreshShown}
 	}
 	if err := d.SetDiscordMessageRendered(ctx, id, hash, updates); err != nil && ctx.Err() == nil {
 		b.log.WarnContext(ctx, "discord cards: store render", "message", id, "error", err)
 	}
-	return attemptResult{Kind: cardShown}
+	return attemptResult{outcome: refreshShown}
 }
 
 func textLen(cs []discordgo.MessageComponent) int {

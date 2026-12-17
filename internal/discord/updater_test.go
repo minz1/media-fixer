@@ -1352,3 +1352,45 @@ func (e *cardEnv) editsOf(messageID string) int {
 	}
 	return n
 }
+
+func TestCardBackoff_DoublesToCap(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{
+		10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second,
+		320 * time.Second, 640 * time.Second, 1280 * time.Second, 30 * time.Minute, 30 * time.Minute,
+	}
+	for i, w := range want {
+		if got := discord.CardBackoffForTest(i+1, 0, 0); got != w {
+			t.Fatalf("backoff(%d) = %v, want %v", i+1, got, w)
+		}
+	}
+	if got := discord.CardBackoffForTest(200, 0, 0); got != 30*time.Minute {
+		t.Errorf("backoff(200) = %v, want 30m cap", got)
+	}
+	if got := discord.CardBackoffForTest(2, 200*time.Millisecond, time.Second); got != 400*time.Millisecond {
+		t.Errorf("custom backoff(2) = %v, want 400ms", got)
+	}
+	if got := discord.CardBackoffForTest(5, 200*time.Millisecond, time.Second); got != time.Second {
+		t.Errorf("custom backoff(5) = %v, want 1s cap", got)
+	}
+}
+
+func TestUpdater_PressAfterShortRateLimitBypassesBackoff(t *testing.T) {
+	t.Parallel()
+	e := newCardEnv(t, "")
+	e.api.errQueue = []error{rateLimited(80 * time.Millisecond)}
+	discord.SetCardRetryForTest(e.bot, time.Hour, time.Hour)
+	r := newRenderer(true)
+	r.set("inc:1", card.Update{Status: "Escalated"})
+	e.trackInc("m1", "inc:1")
+	e.start(map[string]card.Renderer{"inc": r.render})
+	e.waitEdits(1)
+	discord.SetOverlayForTest(e.bot, "m1", "Early press")
+	time.Sleep(30 * time.Millisecond)
+	if n := len(e.api.editList()); n != 1 {
+		t.Fatalf("edits inside short Retry-After = %d, want 1", n)
+	}
+	time.Sleep(70 * time.Millisecond)
+	discord.SetOverlayForTest(e.bot, "m1", "After rate limit")
+	e.waitEdits(2)
+}

@@ -20,7 +20,28 @@ const (
 	connectRetryFirst = 5 * time.Second
 	connectRetryCap   = 5 * time.Minute
 	connectLogEvery   = time.Hour
+	connErrUnknown    = "open failed"
 )
+
+type ConnState string
+
+const (
+	ConnIdle         ConnState = "idle"
+	ConnConnecting   ConnState = "connecting"
+	ConnBackoff      ConnState = "backoff"
+	ConnConnected    ConnState = "connected"
+	ConnReconnecting ConnState = "reconnecting"
+	ConnClosed       ConnState = "closed"
+)
+
+type Conn struct {
+	State     ConnState
+	Attempt   int
+	Since     time.Time
+	DownSince time.Time
+	RetryAt   time.Time
+	Err       string
+}
 
 // Bot wraps discordgo and registers the /report slash command.
 type Bot struct {
@@ -119,36 +140,99 @@ func (b *Bot) SetOnConnected(fn func(context.Context)) {
 }
 
 func (b *Bot) onConnect(_ *discordgo.Session, _ *discordgo.Connect) {
-	b.stepConn(context.Background(), connEvent{Kind: connGatewayUp})
+	b.updateConn(context.Background(), func(c *Conn, now time.Time) bool {
+		if c.State != ConnReconnecting {
+			return false
+		}
+		*c = Conn{State: ConnConnected, Since: now}
+		return true
+	})
 }
 
 func (b *Bot) onDisconnect(_ *discordgo.Session, _ *discordgo.Disconnect) {
-	b.stepConn(context.Background(), connEvent{Kind: connGatewayDown})
+	b.updateConn(context.Background(), func(c *Conn, now time.Time) bool {
+		if c.State != ConnConnected {
+			return false
+		}
+		c.State, c.Since, c.DownSince = ConnReconnecting, now, now
+		return true
+	})
 }
 
-func (b *Bot) stepConn(ctx context.Context, ev connEvent) {
-	ev.At = b.now()
+func (b *Bot) connStart(ctx context.Context) {
+	b.updateConn(ctx, func(c *Conn, now time.Time) bool {
+		if c.State != ConnIdle {
+			return false
+		}
+		c.State, c.Since, c.Attempt, c.DownSince = ConnConnecting, now, 1, now
+		return true
+	})
+}
+
+func (b *Bot) connOpenOK(ctx context.Context) {
+	b.updateConn(ctx, func(c *Conn, now time.Time) bool {
+		if c.State != ConnConnecting {
+			return false
+		}
+		*c = Conn{State: ConnConnected, Since: now}
+		return true
+	})
+}
+
+func (b *Bot) connOpenFailed(ctx context.Context, errMsg string, wait time.Duration) {
+	b.updateConn(ctx, func(c *Conn, now time.Time) bool {
+		if c.State != ConnConnecting {
+			return false
+		}
+		if errMsg == "" {
+			errMsg = connErrUnknown
+		}
+		c.State, c.Since, c.RetryAt, c.Err = ConnBackoff, now, now.Add(wait), errMsg
+		return true
+	})
+}
+
+func (b *Bot) connRetryDue(ctx context.Context) {
+	b.updateConn(ctx, func(c *Conn, now time.Time) bool {
+		if c.State != ConnBackoff {
+			return false
+		}
+		c.State, c.Since, c.Attempt, c.RetryAt = ConnConnecting, now, c.Attempt+1, time.Time{}
+		return true
+	})
+}
+
+func (b *Bot) connStop(ctx context.Context) {
+	b.updateConn(ctx, func(c *Conn, now time.Time) bool {
+		if c.State == ConnClosed {
+			return false
+		}
+		*c = Conn{State: ConnClosed, Since: now, Err: c.Err}
+		return true
+	})
+}
+
+func (b *Bot) updateConn(ctx context.Context, apply func(c *Conn, now time.Time) bool) {
+	now := b.now()
 	b.mu.Lock()
 	prev := b.conn
-	next, err := nextConn(prev, ev)
+	next := prev
+	changed := apply(&next, now)
 	var onConn func(context.Context)
-	if err == nil {
+	if changed {
 		b.conn = next
 		if next.State == ConnConnected && prev.State != ConnConnected {
 			onConn = b.onConnected
 		}
 	}
 	b.mu.Unlock()
-	if err != nil {
-		b.log.DebugContext(ctx, "discord gateway event rejected", "error", err)
+	if !changed {
 		return
 	}
-	if next.State != prev.State || next.Attempt != prev.Attempt {
-		if (next.State == ConnConnecting || next.State == ConnBackoff) && next.Attempt > 1 {
-			b.log.DebugContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
-		} else {
-			b.log.InfoContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
-		}
+	if (next.State == ConnConnecting || next.State == ConnBackoff) && next.Attempt > 1 {
+		b.log.DebugContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
+	} else {
+		b.log.InfoContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
 	}
 	if onConn != nil {
 		onConn(ctx)
@@ -169,7 +253,7 @@ func (b *Bot) Start(ctx context.Context) {
 }
 
 func (b *Bot) connectLoop(ctx context.Context) {
-	b.stepConn(ctx, connEvent{Kind: connStart})
+	b.connStart(ctx)
 	wait := b.retryFirst
 	var firstFail time.Time
 	lastLogged := make(map[string]time.Time)
@@ -178,22 +262,22 @@ func (b *Bot) connectLoop(ctx context.Context) {
 		if err == nil {
 			if ctx.Err() != nil {
 				_ = b.session.Close()
-				b.stepConn(ctx, connEvent{Kind: connStop})
+				b.connStop(ctx)
 				return
 			}
-			b.stepConn(ctx, connEvent{Kind: connOpenOK})
+			b.connOpenOK(ctx)
 			b.logConnectStarted(ctx, attempt, firstFail)
 			return
 		}
 		firstFail = b.logConnectFailure(ctx, attempt, firstFail, lastLogged, err)
-		b.stepConn(ctx, connEvent{Kind: connOpenFailed, Err: err.Error(), Wait: wait})
+		b.connOpenFailed(ctx, err.Error(), wait)
 		select {
 		case <-ctx.Done():
-			b.stepConn(ctx, connEvent{Kind: connStop})
+			b.connStop(ctx)
 			return
 		case <-time.After(wait):
 		}
-		b.stepConn(ctx, connEvent{Kind: connRetryDue})
+		b.connRetryDue(ctx)
 		wait = min(wait+wait, b.retryCap)
 	}
 }
@@ -280,7 +364,7 @@ func (b *Bot) openAndRegister() error {
 // handlers, then stops the card updater.
 func (b *Bot) Close() error {
 	b.StopIntake()
-	b.stepConn(context.Background(), connEvent{Kind: connStop})
+	b.connStop(context.Background())
 	err := b.session.Close()
 	b.mu.Lock()
 	b.closed = true
@@ -334,7 +418,7 @@ func (b *Bot) Disconnect(ctx context.Context) error {
 			err = errors.Join(err, ctx.Err())
 		}
 	}
-	b.stepConn(ctx, connEvent{Kind: connStop})
+	b.connStop(ctx)
 	connClosed := make(chan error, 1)
 	go func() { connClosed <- b.closeConn() }()
 	select {
