@@ -28,7 +28,8 @@ const (
 		       COALESCE(finding,''), COALESCE(recommended_actions,''),
 		       action_count, autonomous_locked, version, generation, parked, COALESCE(reason, ''), stuck_read_reran
 		FROM incidents
-		WHERE LOWER(COALESCE(jellyfin_item_id, '')) = LOWER(?)
+		WHERE jellyfin_item_id IS NOT NULL AND jellyfin_item_id != ''
+		  AND LOWER(jellyfin_item_id) = LOWER(?)
 		  AND status IN (SELECT value FROM json_each(?))
 		ORDER BY CASE WHEN status = 'manual_test_needed' THEN 1 ELSE 0 END, created_at DESC`
 	findActiveByTitleAllQuery = `
@@ -49,7 +50,7 @@ const (
 		WHERE id != ?
 		  AND status != 'resolved'
 		  AND (
-		    (? != '' AND LOWER(COALESCE(jellyfin_item_id, '')) = LOWER(?))
+		    (? != '' AND jellyfin_item_id IS NOT NULL AND jellyfin_item_id != '' AND LOWER(jellyfin_item_id) = LOWER(?))
 		    OR LOWER(title) = LOWER(?)
 		    OR LOWER(title) LIKE LOWER(?) || ' (%)' ESCAPE '\'
 		  )

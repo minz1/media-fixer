@@ -510,6 +510,34 @@ func TestOpen_MigratesV26ToV27(t *testing.T) {
 	mustExec(t, raw, `ALTER TABLE incidents ADD COLUMN pending_outcome_next_check DATETIME`)
 	mustExec(t, raw, `CREATE TABLE stuck_queue_downloads (app TEXT, download_id TEXT)`)
 	mustExec(t, raw, `DROP INDEX idx_incidents_jellyfin_item_id`)
+	mustExec(t, raw, `DROP TABLE operations`)
+	mustExec(t, raw, `CREATE TABLE operations (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		subject_kind TEXT     NOT NULL CHECK (subject_kind IN ('incident', 'download')),
+		subject_id   TEXT     NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 200),
+		kind         TEXT     NOT NULL CHECK (kind IN ('replace', 'torrent_readd', 'regrab')),
+		title        TEXT     NOT NULL DEFAULT '',
+		source       TEXT     NOT NULL CHECK (json_valid(source)),
+		steps        TEXT     NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array'
+		                                      AND json_array_length(steps) BETWEEN 1 AND 2000),
+		results      TEXT     NOT NULL CHECK (json_valid(results) AND json_type(results) = 'array'),
+		step_index   INTEGER  NOT NULL CHECK (step_index >= 0),
+		status       TEXT     NOT NULL CHECK (status IN ('running', 'done', 'failed_at_step')),
+		cause        TEXT     NOT NULL DEFAULT '' CHECK (cause IN ('', 'error', 'restart', 'store')),
+		version      INTEGER  NOT NULL DEFAULT 0 CHECK (version >= 0),
+		created_at   DATETIME NOT NULL,
+		updated_at   DATETIME NOT NULL,
+		CONSTRAINT operations_results_len CHECK (json_array_length(results) = json_array_length(steps)),
+		CONSTRAINT operations_index_range CHECK (step_index < json_array_length(steps)),
+		CONSTRAINT operations_cause_iff_failed CHECK ((status = 'failed_at_step') = (cause <> '')),
+		CONSTRAINT operations_done_at_last CHECK (status <> 'done' OR step_index = json_array_length(steps) - 1),
+		CONSTRAINT operations_regrab_download CHECK ((kind = 'regrab') = (subject_kind = 'download'))
+	)`)
+	mustExec(t, raw, `INSERT INTO operations
+		(subject_kind, subject_id, kind, title, source, steps, results, step_index, status, cause, version, created_at, updated_at)
+		VALUES
+		('incident', 'inc-1', 'replace', 'Show', '{}', '[{}]', '[{}]', 0, 'done', '', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+		('incident', 'inc-2', 'torrent_readd', 'Old', '{}', '[{}]', '[{}]', 0, 'done', '', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`)
 	mustExec(t, raw, `UPDATE schema_version SET version = 26, name = 'schema_v26' WHERE version = 27`)
 	if err = raw.Close(); err != nil {
 		t.Fatal(err)
@@ -532,19 +560,61 @@ func TestOpen_MigratesV26ToV27(t *testing.T) {
 	if err != nil || got.Title != "Z" || got.JellyfinItemID != "item-z" {
 		t.Fatalf("incident after migration = %+v, err = %v", got, err)
 	}
+	assertV27SchemaArtifacts(t, path)
+}
+
+func assertV27SchemaArtifacts(t *testing.T, path string) {
+	t.Helper()
 	verifyRaw := rawOpen(t, path)
 	defer verifyRaw.Close()
 	var oldTbl int
-	if err = verifyRaw.QueryRowContext(context.Background(),
+	if err := verifyRaw.QueryRowContext(context.Background(),
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'stuck_queue_downloads'`,
 	).Scan(&oldTbl); err != nil || oldTbl != 0 {
 		t.Errorf("stuck_queue_downloads count = %d (err=%v), want 0", oldTbl, err)
 	}
 	var idxCount int
-	if err = verifyRaw.QueryRowContext(context.Background(),
+	if err := verifyRaw.QueryRowContext(context.Background(),
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_incidents_jellyfin_item_id'`,
 	).Scan(&idxCount); err != nil || idxCount != 1 {
 		t.Errorf("idx_incidents_jellyfin_item_id count = %d (err=%v), want 1", idxCount, err)
+	}
+	var opKinds []string
+	opRows, err := verifyRaw.QueryContext(context.Background(), `SELECT kind FROM operations ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opRows.Close()
+	for opRows.Next() {
+		var k string
+		if scanErr := opRows.Scan(&k); scanErr != nil {
+			t.Fatal(scanErr)
+		}
+		opKinds = append(opKinds, k)
+	}
+	if err = opRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(opKinds, []string{"replace"}) {
+		t.Errorf("operations kinds after migration = %v, want [replace]", opKinds)
+	}
+	if _, insErr := verifyRaw.ExecContext(context.Background(), `INSERT INTO operations
+		(subject_kind, subject_id, kind, title, source, steps, results, step_index, status, cause, version, created_at, updated_at)
+		VALUES ('incident', 'inc-3', 'torrent_readd', 'Bad', '{}', '[{}]', '[{}]', 0, 'done', '', 1,
+		'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`); insErr == nil {
+		t.Error("expected v27 operations CHECK to reject torrent_readd")
+	}
+	const explainItemQuery = `EXPLAIN QUERY PLAN SELECT id FROM incidents ` +
+		`WHERE jellyfin_item_id IS NOT NULL AND jellyfin_item_id != '' ` +
+		`AND LOWER(jellyfin_item_id) = LOWER('item-z')`
+	var planDetail string
+	var p1, p2, p3 int
+	if err = verifyRaw.QueryRowContext(context.Background(), explainItemQuery).
+		Scan(&p1, &p2, &p3, &planDetail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(planDetail, "idx_incidents_jellyfin_item_id") {
+		t.Errorf("query plan = %q, want idx_incidents_jellyfin_item_id", planDetail)
 	}
 }
 
