@@ -353,6 +353,12 @@ func stepRunFinishedUnclaimed(cur Snapshot, ev Event, _ time.Time) (Decision, er
 	return moved(cur)
 }
 
+func applyFinding(next *Snapshot, f *Finding) {
+	if f != nil {
+		next.Finding = *f
+	}
+}
+
 func stepVerifyObserved(cur Snapshot, ev Event, now time.Time) (Decision, error) {
 	next := cur
 	v, l := next.Verify, next.In.Limits
@@ -368,6 +374,7 @@ func stepVerifyObserved(cur Snapshot, ev Event, now time.Time) (Decision, error)
 	}
 	switch ev.Verify {
 	case VerifyFixed:
+		applyFinding(&next, ev.Finding)
 		return toFixed(next)
 	case VerifyNotYet:
 		if v.ChecksLeft > 1 {
@@ -375,6 +382,7 @@ func stepVerifyObserved(cur Snapshot, ev Event, now time.Time) (Decision, error)
 			return reschedule(now.Add(l.VerifyGap))
 		}
 		if !ev.Scan || v.Spec.Extensions >= l.ExtensionsMax {
+			applyFinding(&next, ev.Finding)
 			return toOwner(cur, next, ReasonNotVerified, ev.Notice)
 		}
 		eta := etaMinutes(v.Spec)
@@ -387,6 +395,7 @@ func stepVerifyObserved(cur Snapshot, ev Event, now time.Time) (Decision, error)
 		return reschedule(now.Add(max(l.VerifyGap, time.Duration(eta)*l.Minute)), effs...)
 	case VerifyUnknown:
 		if v.Spec.Extensions >= l.ExtensionsMax {
+			applyFinding(&next, ev.Finding)
 			return toOwner(cur, next, ReasonNotVerified, ev.Notice)
 		}
 		v.Spec.Extensions++

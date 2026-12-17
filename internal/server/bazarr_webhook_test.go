@@ -155,9 +155,13 @@ func (*resyncWakeAgent) CheckPendingOutcome(
 ) (*agent.PendingOutcomeObservation, error) {
 	return &agent.PendingOutcomeObservation{}, nil
 }
-func (a *resyncWakeAgent) VerifyResync(context.Context, agent.ResyncCheck) agent.ResyncProbe {
+func (a *resyncWakeAgent) VerifyResync(context.Context, agent.ResyncCheck) agent.ResyncProbeResult {
 	a.probed.Add(1)
-	return agent.ResyncFixed
+	return agent.ResyncProbeResult{
+		Status:  agent.ResyncFixed,
+		Synced:  true,
+		Summary: "Resynced en subtitles to the audio",
+	}
 }
 
 func TestC10_BazarrIngestWakesVerifyingResync(t *testing.T) {

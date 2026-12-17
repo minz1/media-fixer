@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -65,6 +66,76 @@ func (o *runObservations) recordWrite(tool string, result any) {
 	case toolBazarrResync:
 		if res, ok := result.(*BazarrResyncResult); ok && res != nil {
 			o.BazarrResync = res
+		}
+	}
+}
+
+type seedToolCall struct {
+	name   string
+	itemID string
+}
+
+func (o *runObservations) hydrateFromSeed(seed []openai.ChatCompletionMessage) {
+	calls := map[string]seedToolCall{}
+	for _, m := range seed {
+		for _, tc := range m.ToolCalls {
+			o.indexSeedCall(calls, tc)
+		}
+		if m.Role != openai.ChatMessageRoleTool {
+			continue
+		}
+		if sc, ok := calls[m.ToolCallID]; ok {
+			o.hydrateToolReply(sc, m.Content)
+		}
+	}
+}
+
+func (*runObservations) indexSeedCall(calls map[string]seedToolCall, tc openai.ToolCall) {
+	switch tc.Function.Name {
+	case toolStreamAlignment:
+		var args map[string]any
+		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
+		id, _ := args[paramItemID].(string)
+		calls[tc.ID] = seedToolCall{name: toolStreamAlignment, itemID: id}
+	case toolBazarrSearch, toolBazarrResync, toolDDReadability:
+		calls[tc.ID] = seedToolCall{name: tc.Function.Name}
+	}
+}
+
+func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
+	if sc.name == toolDDReadability {
+		var dd mediaagentapi.DDTestResult
+		if json.Unmarshal([]byte(content), &dd) == nil && (dd.Error != "" || dd.NotFound || dd.BytesRead == 0) {
+			o.Unreadable = true
+		}
+		return
+	}
+	var probe map[string]json.RawMessage
+	if json.Unmarshal([]byte(content), &probe) != nil || probe[keyError] != nil {
+		return
+	}
+	switch sc.name {
+	case toolStreamAlignment:
+		var al Alignment
+		if json.Unmarshal([]byte(content), &al) != nil {
+			return
+		}
+		o.Alignment = &al
+		if sc.itemID != "" {
+			if o.AlignedItems == nil {
+				o.AlignedItems = map[string]bool{}
+			}
+			o.AlignedItems[sc.itemID] = true
+		}
+	case toolBazarrSearch:
+		var res BazarrSearchResult
+		if json.Unmarshal([]byte(content), &res) == nil {
+			o.BazarrSearch = &res
+		}
+	case toolBazarrResync:
+		var res BazarrResyncResult
+		if json.Unmarshal([]byte(content), &res) == nil {
+			o.BazarrResync = &res
 		}
 	}
 }

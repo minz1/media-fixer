@@ -22,7 +22,7 @@ type Observer interface {
 }
 
 type resyncVerifier interface {
-	VerifyResync(ctx context.Context, check agent.ResyncCheck) agent.ResyncProbe
+	VerifyResync(ctx context.Context, check agent.ResyncCheck) agent.ResyncProbeResult
 }
 
 func (s *Service) observer() Observer {
@@ -148,18 +148,50 @@ func (s *Service) verifyCheck(ctx context.Context, id string, gen int64, seq int
 	if !ok || snap.Verify == nil {
 		return
 	}
-	res, scan := s.observeVerify(ctx, inc, snap)
+	res, scan, resyncProbe := s.observeVerify(ctx, inc, snap)
+	noticeInc, finding := applyResyncProbeToFinding(inc, resyncProbe)
 	ev := lifecycle.Event{
-		Kind:   lifecycle.VerifyObserved,
-		Gen:    gen,
-		Seq:    seq,
-		Verify: res,
-		Scan:   scan,
-		Notice: s.notVerified(inc),
+		Kind:    lifecycle.VerifyObserved,
+		Gen:     gen,
+		Seq:     seq,
+		Verify:  res,
+		Scan:    scan,
+		Finding: finding,
+		Notice:  s.notVerified(noticeInc),
 	}
 	if _, err := s.apply(ctx, id, ev, nil); err != nil {
 		s.logCheckErr(ctx, id, err)
 	}
+}
+
+func applyResyncProbeToFinding(inc *db.Incident, probe *agent.ResyncProbeResult) (*db.Incident, *lifecycle.Finding) {
+	if probe == nil {
+		return inc, nil
+	}
+	result, ok := agent.ParseDiagnosticResult(inc.Finding)
+	if !ok || result == nil {
+		return inc, nil
+	}
+	if result.SubtitleResync == nil {
+		result.SubtitleResync = &agent.BazarrResyncResult{}
+	}
+	result.SubtitleResync.Synced = probe.Synced
+	if probe.Status == agent.ResyncFixed {
+		result.SubtitleResync.Submitted = true
+	}
+	if probe.Offset != "" {
+		result.SubtitleResync.Offset = probe.Offset
+	}
+	if probe.Summary != "" {
+		result.SubtitleResync.Summary = probe.Summary
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return inc, nil
+	}
+	copied := *inc
+	copied.Finding = result
+	return &copied, &lifecycle.Finding{EscalateAction: result.EscalateAction, JSON: raw}
 }
 
 func (s *Service) logCheckErr(ctx context.Context, id string, err error) {
@@ -175,61 +207,67 @@ func (s *Service) logCheckErr(ctx context.Context, id string, err error) {
 }
 
 func (s *Service) observeVerify(ctx context.Context, inc *db.Incident, snap lifecycle.Snapshot) (
-	lifecycle.VerifyResult, bool,
+	lifecycle.VerifyResult, bool, *agent.ResyncProbeResult,
 ) {
 	spec := snap.Verify.Spec
 	if spec.Kind == lifecycle.VerifyStuckRead {
 		if s.stuckRead == nil {
-			return lifecycle.VerifyUnknown, false
+			return lifecycle.VerifyUnknown, false, nil
 		}
 		switch s.stuckRead.Clear(inc.Title) {
 		case ReadClear:
-			return lifecycle.VerifyFixed, false
+			return lifecycle.VerifyFixed, false, nil
 		case ReadStuck:
-			return lifecycle.VerifyNotYet, false
+			return lifecycle.VerifyNotYet, false, nil
 		case ReadUnknown:
-			return lifecycle.VerifyUnknown, false
+			return lifecycle.VerifyUnknown, false, nil
 		}
-		return lifecycle.VerifyUnknown, false
+		return lifecycle.VerifyUnknown, false, nil
 	}
 	obs := s.observer()
 	if obs == nil {
-		return lifecycle.VerifyUnknown, false
+		return lifecycle.VerifyUnknown, false, nil
 	}
 	if spec.Kind == lifecycle.VerifySubtitleResync {
 		return s.observeResyncVerify(ctx, spec, obs)
 	}
 	if spec.Kind == lifecycle.VerifySubtitles {
 		if obs.VerifySubtitle(ctx, spec.SubtitleItemID, agent.SubtitleLanguage(spec.Language)) {
-			return lifecycle.VerifyFixed, false
+			return lifecycle.VerifyFixed, false, nil
 		}
 		if snap.Verify.ChecksLeft > 1 {
-			return lifecycle.VerifyNotYet, false
+			return lifecycle.VerifyNotYet, false, nil
 		}
-		return lifecycle.VerifyNotYet, obs.ScanRunning(ctx)
+		return lifecycle.VerifyNotYet, obs.ScanRunning(ctx), nil
 	}
 	var pre *agent.FixSignature
 	if len(spec.PreFix) > 0 {
 		_ = json.Unmarshal(spec.PreFix, &pre)
 	}
 	if obs.VerifyResolved(ctx, spec.ItemID, inc.Title, pre) {
-		return lifecycle.VerifyFixed, false
+		return lifecycle.VerifyFixed, false, nil
 	}
 	if snap.Verify.ChecksLeft > 1 {
-		return lifecycle.VerifyNotYet, false
+		return lifecycle.VerifyNotYet, false, nil
 	}
-	return lifecycle.VerifyNotYet, obs.ScanRunning(ctx)
+	return lifecycle.VerifyNotYet, obs.ScanRunning(ctx), nil
 }
 
 func (s *Service) observeResyncVerify(
 	ctx context.Context, spec lifecycle.VerifySpec, obs Observer,
-) (lifecycle.VerifyResult, bool) {
+) (lifecycle.VerifyResult, bool, *agent.ResyncProbeResult) {
 	if spec.Resync == nil {
-		return lifecycle.VerifyUnknown, false
+		return lifecycle.VerifyUnknown, false, &agent.ResyncProbeResult{
+			Status:  agent.ResyncUnknown,
+			Summary: "Subtitle resync verification details are missing",
+		}
 	}
 	rv, ok := obs.(resyncVerifier)
 	if !ok {
-		return lifecycle.VerifyUnknown, false
+		return lifecycle.VerifyUnknown, false, &agent.ResyncProbeResult{
+			Status:  agent.ResyncUnknown,
+			Summary: "Subtitle resync verification is unavailable",
+		}
 	}
 	probe := rv.VerifyResync(ctx, agent.ResyncCheck{
 		Target: client.BazarrTarget{
@@ -243,15 +281,15 @@ func (s *Service) observeResyncVerify(
 		ItemID:   spec.SubtitleItemID,
 		Language: spec.Language,
 	})
-	switch probe {
+	switch probe.Status {
 	case agent.ResyncFixed:
-		return lifecycle.VerifyFixed, false
+		return lifecycle.VerifyFixed, false, &probe
 	case agent.ResyncNotYet:
-		return lifecycle.VerifyNotYet, false
+		return lifecycle.VerifyNotYet, false, &probe
 	case agent.ResyncUnknown:
-		return lifecycle.VerifyUnknown, false
+		return lifecycle.VerifyUnknown, false, &probe
 	}
-	return lifecycle.VerifyUnknown, false
+	return lifecycle.VerifyUnknown, false, &probe
 }
 
 func (s *Service) WakeBazarrResync(ctx context.Context, key string) error {

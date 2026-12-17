@@ -548,8 +548,8 @@ func TestCheckPendingOutcome_QueueMatch_ReportsStageAndProgress(t *testing.T) {
 	srv, rec := newArrStatusFixtureServer(t)
 	defer srv.Close()
 	rec.SetQueue([]client.QueueRecord{
-		{SeriesID: 999, Status: "queued"},                                // different series: must not match
-		{SeriesID: 42, Status: "downloading", Size: 1000, SizeLeft: 250}, // Rick and Morty: 75% done
+		{SeriesID: 999, Status: "queued"},
+		{SeriesID: 42, EpisodeID: 903, Status: "downloading", Size: 1000, SizeLeft: 250},
 	})
 
 	a := agent.New(
@@ -592,6 +592,7 @@ func TestCheckPendingOutcome_TVMatchesByEpisodeID(t *testing.T) {
 	)
 
 	rec.SetQueue([]client.QueueRecord{
+		{SeriesID: 42, EpisodeID: 0, Status: "downloading", Size: 1000, SizeLeft: 500},
 		{SeriesID: 42, EpisodeID: 901, Status: "downloading", Size: 1000, SizeLeft: 900},
 	})
 	obs, err := a.CheckPendingOutcome(t.Context(), &db.PendingOutcome{
@@ -601,10 +602,11 @@ func TestCheckPendingOutcome_TVMatchesByEpisodeID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if obs.HasFile || obs.QueueStage != "" {
-		t.Fatalf("different episode of same series matched: %+v", obs)
+		t.Fatalf("id-less or different episode of same series matched: %+v", obs)
 	}
 
 	rec.SetQueue([]client.QueueRecord{
+		{SeriesID: 42, EpisodeID: 0, Status: "queued", Size: 1000, SizeLeft: 1000},
 		{SeriesID: 42, EpisodeID: 901, Status: "downloading", Size: 1000, SizeLeft: 900},
 		{SeriesID: 42, EpisodeID: 903, Status: "downloading", Size: 1000, SizeLeft: 400},
 	})
@@ -619,17 +621,36 @@ func TestCheckPendingOutcome_TVMatchesByEpisodeID(t *testing.T) {
 		t.Fatalf("target episode obs = %+v, want downloading at 60%%", obs)
 	}
 
-	rec.SetQueue([]client.QueueRecord{
-		{SeriesID: 42, EpisodeID: 901, Status: "queued", Size: 1000, SizeLeft: 1000},
-	})
 	obs, err = a.CheckPendingOutcome(t.Context(), &db.PendingOutcome{
-		MediaType: "tv", Title: "Rick and Morty", Season: 9, Episode: -1,
+		MediaType: "tv", Title: "Rick and Morty", Season: 9, Episode: 99,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if obs.QueueStage != "queued" {
-		t.Fatalf("season-level tracking obs = %+v, want queued", obs)
+	if obs.QueueStage != "" {
+		t.Fatalf("unknown episode matched queue: %+v", obs)
+	}
+
+	rec.SetQueue([]client.QueueRecord{
+		{SeriesID: 42, EpisodeID: 0, Status: "queued", Size: 1000, SizeLeft: 1000},
+	})
+	for _, tc := range []struct {
+		name    string
+		season  int
+		episode int
+	}{
+		{"season-level", 9, -1},
+		{"whole-series", -1, -1},
+	} {
+		obs, err = a.CheckPendingOutcome(t.Context(), &db.PendingOutcome{
+			MediaType: "tv", Title: "Rick and Morty", Season: tc.season, Episode: tc.episode,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if obs.QueueStage != "queued" {
+			t.Fatalf("%s tracking obs = %+v, want queued", tc.name, obs)
+		}
 	}
 }
 

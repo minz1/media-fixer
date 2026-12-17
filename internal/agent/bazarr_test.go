@@ -465,3 +465,64 @@ func TestC11_SubtitleItemFromSearch(t *testing.T) {
 		})
 	}
 }
+
+func TestC11_RunCollectsBazarrSearchAndIgnoresErroredFollowup(t *testing.T) {
+	t.Parallel()
+	const foundOnRead = 2
+	var reads atomic.Int32
+	bz := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/episodes/subtitles":
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/api/episodes":
+			if reads.Add(1) >= foundOnRead {
+				_, _ = w.Write([]byte(subsBody(`{"code2":"en","path":"/tv/Show.S01E02.en.srt","file_size":100}`)))
+				return
+			}
+			_, _ = w.Write([]byte(subsBody("")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(bz.Close)
+	arr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series":
+			_, _ = w.Write([]byte(`[{"id":1,"title":"Show"}]`))
+		case "/api/v3/episode":
+			_, _ = w.Write([]byte(`[{"id":42,"seriesId":1,"seasonNumber":1,"episodeNumber":2}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(arr.Close)
+
+	const (
+		goodSearch = `{"media_type":"tv","title":"Show","season":1,"episode":2,"language":"en"}`
+		badSearch  = `{"media_type":"tv","title":"Show","season":1,"episode":2,"language":"zz"}`
+		diagArgs   = `{"root_cause":"missing en subs","confidence":"high","primary_action":"bazarr_search_subtitles",` +
+			`"primary_reason":"downloaded","requires_approval":false,"verify_after_seconds":60,` +
+			`"verify_subtitle_language":"en","subtitle_search":{"found":false,"summary":"forged"}}`
+	)
+	ag, database := newRunTestAgent(t, &scriptedLLM{responses: []string{
+		toolCallResponse("bazarr_search_subtitles", goodSearch),
+		toolCallResponse("bazarr_search_subtitles", badSearch),
+		toolCallResponse("complete_diagnosis", diagArgs),
+	}}, func(d *agent.Dispatcher) {
+		d.Sonarr = client.NewArr(arr.URL, "k")
+		d.Bazarr = client.NewBazarr(bz.URL, "k")
+		d.BazarrWaits = &agent.BazarrWaits{}
+	})
+	inc := seedRunIncident(t, database)
+	inc.What = agent.WhatSubtitles
+	inc.Title = "Show"
+	res, _, err := runOnce(t.Context(), t, ag, inc)
+	if err != nil || res == nil {
+		t.Fatalf("runOnce: %v %v", res, err)
+	}
+	if res.SubtitleSearch == nil || !res.SubtitleSearch.Found ||
+		res.SubtitleSearch.Path != "/tv/Show.S01E02.en.srt" {
+		t.Fatalf("SubtitleSearch = %+v, want found search preserved over errored followup and forged input",
+			res.SubtitleSearch)
+	}
+}

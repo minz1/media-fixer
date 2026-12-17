@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,21 +69,74 @@ const (
 	ResyncUnknown ResyncProbe = "unknown"
 )
 
-func (a *Agent) VerifyResync(ctx context.Context, check ResyncCheck) ResyncProbe {
-	if a.disp == nil || a.disp.Bazarr == nil || check.Path == "" {
-		return ResyncUnknown
+type ResyncProbeResult struct {
+	Status  ResyncProbe
+	Synced  bool
+	Offset  string
+	Summary string
+}
+
+var resyncOffsetRE = regexp.MustCompile(`offset of (-?[0-9.]+) seconds`)
+
+func resyncOffset(description string) string {
+	m := resyncOffsetRE.FindStringSubmatch(description)
+	if m == nil {
+		return ""
 	}
-	count, _, err := a.disp.Bazarr.SyncHistory(ctx, check.Target, check.Path)
+	v, err := strconv.ParseFloat(m[1], 64)
 	if err != nil {
-		return ResyncUnknown
+		return ""
+	}
+	return fmt.Sprintf("%+.1f s", v)
+}
+
+func resyncLangLabel(lang string) string {
+	if iso1, _, ok := langCodes(lang); ok {
+		return iso1
+	}
+	return lang
+}
+
+func (a *Agent) VerifyResync(ctx context.Context, check ResyncCheck) ResyncProbeResult {
+	if a.disp == nil || a.disp.Bazarr == nil || check.Path == "" {
+		return ResyncProbeResult{Status: ResyncUnknown, Summary: "Could not read Bazarr sync state"}
+	}
+	base := path.Base(check.Path)
+	count, latest, err := a.disp.Bazarr.SyncHistory(ctx, check.Target, check.Path)
+	if err != nil {
+		return ResyncProbeResult{
+			Status:  ResyncUnknown,
+			Summary: fmt.Sprintf("Could not read Bazarr sync state for %s", base),
+		}
 	}
 	if count <= check.Baseline {
-		return ResyncNotYet
+		return ResyncProbeResult{
+			Status:  ResyncNotYet,
+			Summary: fmt.Sprintf("Bazarr did not report a finished sync of %s before verification timed out", base),
+		}
 	}
+	offset := resyncOffset(latest)
 	if check.ItemID == "" || !a.VerifySubtitle(ctx, check.ItemID, SubtitleLanguage(check.Language)) {
-		return ResyncNotYet
+		return ResyncProbeResult{
+			Status: ResyncNotYet,
+			Offset: offset,
+			Summary: fmt.Sprintf(
+				"Subtitle resync finished in Bazarr for %s, but subtitle extraction verification failed",
+				base,
+			),
+		}
 	}
-	return ResyncFixed
+	lang := resyncLangLabel(check.Language)
+	summary := fmt.Sprintf("Resynced %s subtitles to the audio", lang)
+	if offset != "" {
+		summary = fmt.Sprintf("Resynced %s subtitles to the audio (offset %s)", lang, offset)
+	}
+	return ResyncProbeResult{
+		Status:  ResyncFixed,
+		Synced:  true,
+		Offset:  offset,
+		Summary: summary,
+	}
 }
 
 func resyncToolSpec() toolSpec {

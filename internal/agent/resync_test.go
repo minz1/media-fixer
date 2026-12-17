@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	openai "github.com/sashabaranov/go-openai"
+
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/journal"
@@ -410,33 +412,52 @@ func newVerifyResyncAgent(
 
 func TestRS4_VerifyResync(t *testing.T) {
 	t.Parallel()
+	const noOffsetRow = `{"action":5,"subtitles_path":"/tv/Show.S01E02.en.srt","description":"Synchronized"}`
 	for _, tc := range []struct {
-		name       string
-		histStatus int
-		histRows   []string
-		baseline   int
-		srt        string
-		movie      bool
-		want       agent.ResyncProbe
-		wantJF     bool
+		name        string
+		histStatus  int
+		histRows    []string
+		baseline    int
+		srt         string
+		movie       bool
+		wantStatus  agent.ResyncProbe
+		wantSynced  bool
+		wantOffset  string
+		wantSummary string
+		wantJF      bool
 	}{
 		{
-			name:       "history advanced and subtitle extracts",
-			histStatus: http.StatusOK,
-			histRows:   []string{syncedRow},
-			baseline:   0,
-			srt:        srtBody(4),
-			want:       agent.ResyncFixed,
-			wantJF:     true,
+			name:        "history advanced and subtitle extracts with offset",
+			histStatus:  http.StatusOK,
+			histRows:    []string{syncedRow},
+			baseline:    0,
+			srt:         srtBody(4),
+			wantStatus:  agent.ResyncFixed,
+			wantSynced:  true,
+			wantOffset:  "+2.3 s",
+			wantSummary: "Resynced en subtitles to the audio (offset +2.3 s)",
+			wantJF:      true,
 		},
 		{
-			name:       "old row does not count",
-			histStatus: http.StatusOK,
-			histRows:   []string{syncedRow},
-			baseline:   1,
-			srt:        srtBody(4),
-			want:       agent.ResyncNotYet,
-			wantJF:     false,
+			name:        "history advanced without offset in description",
+			histStatus:  http.StatusOK,
+			histRows:    []string{noOffsetRow},
+			baseline:    0,
+			srt:         srtBody(4),
+			wantStatus:  agent.ResyncFixed,
+			wantSynced:  true,
+			wantSummary: "Resynced en subtitles to the audio",
+			wantJF:      true,
+		},
+		{
+			name:        "old row does not count",
+			histStatus:  http.StatusOK,
+			histRows:    []string{syncedRow},
+			baseline:    1,
+			srt:         srtBody(4),
+			wantStatus:  agent.ResyncNotYet,
+			wantSummary: "Bazarr did not report a finished sync of Show.S01E02.en.srt before verification timed out",
+			wantJF:      false,
 		},
 		{
 			name:       "history advanced but subtitle extraction fails",
@@ -444,26 +465,33 @@ func TestRS4_VerifyResync(t *testing.T) {
 			histRows:   []string{syncedRow},
 			baseline:   0,
 			srt:        srtBody(1),
-			want:       agent.ResyncNotYet,
-			wantJF:     true,
+			wantStatus: agent.ResyncNotYet,
+			wantOffset: "+2.3 s",
+			wantSummary: "Subtitle resync finished in Bazarr for Show.S01E02.en.srt, " +
+				"but subtitle extraction verification failed",
+			wantJF: true,
 		},
 		{
-			name:       "history read error returns unknown",
-			histStatus: http.StatusInternalServerError,
-			baseline:   0,
-			srt:        srtBody(4),
-			want:       agent.ResyncUnknown,
-			wantJF:     false,
+			name:        "history read error returns unknown",
+			histStatus:  http.StatusInternalServerError,
+			baseline:    0,
+			srt:         srtBody(4),
+			wantStatus:  agent.ResyncUnknown,
+			wantSummary: "Could not read Bazarr sync state for Show.S01E02.en.srt",
+			wantJF:      false,
 		},
 		{
-			name:       "movie history advanced and subtitle extracts",
-			histStatus: http.StatusOK,
-			histRows:   []string{syncedRow},
-			baseline:   0,
-			srt:        srtBody(4),
-			movie:      true,
-			want:       agent.ResyncFixed,
-			wantJF:     true,
+			name:        "movie history advanced and subtitle extracts",
+			histStatus:  http.StatusOK,
+			histRows:    []string{syncedRow},
+			baseline:    0,
+			srt:         srtBody(4),
+			movie:       true,
+			wantStatus:  agent.ResyncFixed,
+			wantSynced:  true,
+			wantOffset:  "+2.3 s",
+			wantSummary: "Resynced en subtitles to the audio (offset +2.3 s)",
+			wantJF:      true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -482,8 +510,10 @@ func TestRS4_VerifyResync(t *testing.T) {
 				ItemID:   "ep1",
 				Language: "en",
 			})
-			if got != tc.want {
-				t.Fatalf("VerifyResync = %q, want %q", got, tc.want)
+			if got.Status != tc.wantStatus || got.Synced != tc.wantSynced ||
+				got.Offset != tc.wantOffset || got.Summary != tc.wantSummary {
+				t.Fatalf("VerifyResync = %+v, want status=%q synced=%v offset=%q summary=%q",
+					got, tc.wantStatus, tc.wantSynced, tc.wantOffset, tc.wantSummary)
 			}
 			if p, _ := histPath.Load().(string); p != wantPath {
 				t.Errorf("history path = %q, want %q", p, wantPath)
@@ -577,6 +607,75 @@ func TestRS4_RunTracksTypedSubtitleObservations(t *testing.T) {
 	}
 	if res.Outcome.Kind != agent.DiagnosisDeferredVerify || res.VerifyAfterSeconds <= 0 {
 		t.Fatalf("outcome = %+v verify_after = %d, want deferred verify", res.Outcome, res.VerifyAfterSeconds)
+	}
+	if res.SubtitleResync == nil || !res.SubtitleResync.Submitted || res.SubtitleResync.Target != "ep:42" {
+		t.Fatalf("SubtitleResync = %+v", res.SubtitleResync)
+	}
+}
+
+func TestRS4_SeededRetryPreservesObservations(t *testing.T) {
+	t.Parallel()
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"Id": "admin-1"}})
+		case r.URL.Path == "/Items":
+			it := client.ItemInfo{ID: "ep1", Type: "Episode", SeriesID: "s1", SeriesName: "Show", Season: 1, Episode: 2}
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []client.ItemInfo{it}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	resyncBody, _ := json.Marshal(agent.BazarrResyncResult{
+		Submitted: true, Status: "started",
+		Summary:  "Started en subtitle resync for Show.S01E02.en.srt; verification will check completion",
+		Language: "en", Path: "/tv/Show.S01E02.en.srt", Target: "ep:42", Baseline: 1,
+		SeriesID: 1, EpisodeID: 42, Title: "Show", Season: 1, Episode: 2,
+	})
+	alignBody, _ := json.Marshal(desyncAlignment())
+	const resyncCallArgs = `{"media_type":"tv","title":"Show","season":1,"episode":2,"language":"en"}`
+	seed := []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleSystem, Content: "sys"},
+		{Role: openai.ChatMessageRoleUser, Content: "inc"},
+		{Role: openai.ChatMessageRoleAssistant, ToolCalls: []openai.ToolCall{
+			{ID: "a1", Type: openai.ToolTypeFunction, Function: openai.FunctionCall{
+				Name: "stream_alignment", Arguments: `{"item_id":"ep1","language":"en"}`,
+			}},
+			{ID: "r1", Type: openai.ToolTypeFunction, Function: openai.FunctionCall{
+				Name: "bazarr_resync_subtitle", Arguments: resyncCallArgs,
+			}},
+		}},
+		{Role: openai.ChatMessageRoleTool, ToolCallID: "a1", Content: string(alignBody)},
+		{Role: openai.ChatMessageRoleTool, ToolCallID: "r1", Content: string(resyncBody)},
+		{Role: openai.ChatMessageRoleUser, Content: "Control review suggests re-evaluating."},
+	}
+
+	ag, database := newRunTestAgent(t, &scriptedLLM{responses: []string{
+		toolCallResponse("complete_diagnosis", `{"root_cause":"subs out of sync","confidence":"high",`+
+			`"primary_action":"bazarr_resync_subtitle","primary_reason":"submitted resync on attempt 1",`+
+			`"requires_approval":false,"verify_subtitle_language":"en","verify_item_id":"ep1"}`),
+	}}, func(d *agent.Dispatcher) {
+		d.Jellyfin = client.NewJellyfin(jf.URL, "k")
+		d.Attempts = &fakeAttempts{}
+	})
+	inc := seedRunIncident(t, database)
+	inc.What = agent.WhatSubtitles
+	inc.Title = "Show"
+	inc.Details = "the subs are out of sync by 2s"
+	inc.JellyfinItemID = ""
+	gate := &callsGate{calls: agent.FixCalls("bazarr_resync_subtitle")}
+	exit := ag.Run(t.Context(), inc, seed, gate)
+	if exit.State != agent.RunConcluded || exit.Finding == nil {
+		t.Fatalf("exit %s err %v", exit.State, exit.Err)
+	}
+	res := exit.Finding
+	if res.SubtitleDesync || res.RequiresApproval {
+		t.Fatalf("seeded retry escalated: %+v", res)
+	}
+	if res.SubtitleItemID != "ep1" || res.Outcome.Kind != agent.DiagnosisDeferredVerify || res.VerifyAfterSeconds <= 0 {
+		t.Fatalf("item=%q outcome=%+v after=%d", res.SubtitleItemID, res.Outcome, res.VerifyAfterSeconds)
 	}
 	if res.SubtitleResync == nil || !res.SubtitleResync.Submitted || res.SubtitleResync.Target != "ep:42" {
 		t.Fatalf("SubtitleResync = %+v", res.SubtitleResync)

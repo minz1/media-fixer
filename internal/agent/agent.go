@@ -817,6 +817,9 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title)
 	l.tools = a.toolDefsFor(inc.What)
 	l.messages = a.initMessages(ctx, inc, seed, obs)
+	if len(seed) > 0 {
+		l.obs.hydrateFromSeed(seed)
+	}
 
 	l.fire(ctx, runEvent{kind: evClaimed})
 }
@@ -1666,8 +1669,8 @@ func queueRecordMatches(q client.QueueRecord, po *db.PendingOutcome, status *Med
 	if q.SeriesID != status.SeriesID {
 		return false
 	}
-	if po.Season >= 0 && po.Episode >= 0 && status.foundEpisode && status.episodeID > 0 && q.EpisodeID > 0 {
-		return q.EpisodeID == status.episodeID
+	if po.Season >= 0 && po.Episode >= 0 {
+		return status.foundEpisode && status.episodeID > 0 && q.EpisodeID > 0 && q.EpisodeID == status.episodeID
 	}
 	return true
 }

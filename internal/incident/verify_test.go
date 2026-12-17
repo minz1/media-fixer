@@ -507,13 +507,13 @@ type resyncVerifyAgent struct {
 	lastCheck atomic.Value
 }
 
-func (a *resyncVerifyAgent) VerifyResync(_ context.Context, check agent.ResyncCheck) agent.ResyncProbe {
+func (a *resyncVerifyAgent) VerifyResync(_ context.Context, check agent.ResyncCheck) agent.ResyncProbeResult {
 	a.calls.Add(1)
 	a.lastCheck.Store(check)
-	if p, ok := a.probe.Load().(agent.ResyncProbe); ok {
+	if p, ok := a.probe.Load().(agent.ResyncProbeResult); ok {
 		return p
 	}
-	return agent.ResyncNotYet
+	return agent.ResyncProbeResult{Status: agent.ResyncNotYet}
 }
 
 func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
@@ -521,12 +521,14 @@ func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
 	const (
 		wantBaseline  = 2
 		wantEpisodeID = 42
+		fixedSummary  = "Resynced en subtitles to the audio (offset +2.3 s)"
 	)
 	res := subtitleResult("ep1")
 	res.VerifyAfterSeconds = 3600
 	res.SubtitleResync = &agent.BazarrResyncResult{
 		Submitted: true,
 		Status:    "started",
+		Summary:   "Started en subtitle resync for Show.S01E02.en.srt; verification will check completion",
 		Language:  "en",
 		Path:      "/tv/Show.S01E02.en.srt",
 		Target:    "ep:42",
@@ -535,11 +537,15 @@ func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
 		EpisodeID: wantEpisodeID,
 	}
 	ag := &resyncVerifyAgent{subtitleAgent: &subtitleAgent{observingAgent: newObservingAgent(), result: res}}
-	ag.probe.Store(agent.ResyncNotYet)
+	ag.probe.Store(agent.ResyncProbeResult{
+		Status:  agent.ResyncNotYet,
+		Summary: "Bazarr did not report a finished sync of Show.S01E02.en.srt before verification timed out",
+	})
 	env := newLifecycleEnv(t, ag)
 
 	inc, err := env.svc.Handle(t.Context(), &incident.Report{
-		Source: "discord", ReportedBy: "alice", What: agent.WhatSubtitles, Title: "Show", Details: "subs out of sync",
+		Source: "discord", ReportedBy: "alice", ReporterDiscordID: "u-alice",
+		What: agent.WhatSubtitles, Title: "Show", Details: "subs out of sync",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -580,7 +586,10 @@ func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
 		t.Fatalf("check = %+v", chk)
 	}
 
-	ag.probe.Store(agent.ResyncUnknown)
+	ag.probe.Store(agent.ResyncProbeResult{
+		Status:  agent.ResyncUnknown,
+		Summary: "Could not read Bazarr sync state for Show.S01E02.en.srt",
+	})
 	env.svc.CheckNowForTest(t.Context(), inc.ID)
 	afterUnknown := env.snap(t, inc.ID)
 	if afterUnknown.Status != lifecycle.Verifying || afterUnknown.Verify.ChecksLeft != afterNotYet.Verify.ChecksLeft ||
@@ -588,7 +597,12 @@ func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
 		t.Fatalf("after unknown = %+v", afterUnknown)
 	}
 
-	ag.probe.Store(agent.ResyncFixed)
+	ag.probe.Store(agent.ResyncProbeResult{
+		Status:  agent.ResyncFixed,
+		Synced:  true,
+		Offset:  "+2.3 s",
+		Summary: fixedSummary,
+	})
 	env.svc.ScheduleCheckForTest(&db.Incident{ID: inc.ID}, afterUnknown.Generation, time.Now().Add(time.Hour))
 	if err = env.svc.WakeBazarrResync(t.Context(), "ep:42"); err != nil {
 		t.Fatal(err)
@@ -600,4 +614,78 @@ func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
 	if _, armed := env.svc.ArmedAtForTest(plainSub.ID); armed {
 		t.Error("plain subtitle verify was armed by ep:42 wake")
 	}
+
+	storedInc, err := env.db.GetIncident(t.Context(), inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, ok := agent.ParseDiagnosticResult(storedInc.Finding)
+	if !ok || parsed.SubtitleResync == nil || !parsed.SubtitleResync.Synced ||
+		parsed.SubtitleResync.Offset != "+2.3 s" || parsed.SubtitleResync.Summary != fixedSummary {
+		t.Fatalf("persisted SubtitleResync = %+v", parsed)
+	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
+	eventually(t, "resync fixed reporter note with offset and guidance", func() bool {
+		cards := env.notif.userCards()
+		if len(cards) == 0 {
+			return false
+		}
+		text := cards[len(cards)-1].Plain()
+		return strings.Contains(text, fixedSummary) &&
+			strings.Contains(text, "If they are still out of sync, report it again.")
+	})
+}
+
+func TestVerifyResync_TimeoutEscalationUpdatesFinding(t *testing.T) {
+	t.Parallel()
+	const timeoutSummary = "Bazarr did not report a finished sync of Show.S01E02.en.srt before verification timed out"
+	res := subtitleResult("ep1")
+	res.VerifyAfterSeconds = 3600
+	res.SubtitleResync = &agent.BazarrResyncResult{
+		Submitted: true,
+		Status:    "started",
+		Summary:   "Started en subtitle resync for Show.S01E02.en.srt; verification will check completion",
+		Language:  "en",
+		Path:      "/tv/Show.S01E02.en.srt",
+		Target:    "ep:42",
+		Baseline:  0,
+		SeriesID:  1,
+		EpisodeID: 42,
+	}
+	ag := &resyncVerifyAgent{subtitleAgent: &subtitleAgent{observingAgent: newObservingAgent(), result: res}}
+	ag.probe.Store(agent.ResyncProbeResult{Status: agent.ResyncNotYet, Summary: timeoutSummary})
+	env := newLifecycleEnv(t, ag)
+
+	inc, err := env.svc.Handle(t.Context(), &incident.Report{
+		Source: "discord", ReportedBy: "alice", ReporterDiscordID: "u-alice",
+		What: agent.WhatSubtitles, Title: "Show", Details: "subs out of sync",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.waitStatusWithin(t, inc.ID, lifecycle.Verifying, loadedWaitTimeout)
+	lifecycletest.Force(t, env.db, inc.ID, func(n *lifecycle.Snapshot) {
+		n.Verify.ChecksLeft = 1
+	})
+	env.svc.CheckNowForTest(t.Context(), inc.ID)
+	env.waitStatusWithin(t, inc.ID, lifecycle.ManualTestNeeded, loadedWaitTimeout)
+
+	storedInc, err := env.db.GetIncident(t.Context(), inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, ok := agent.ParseDiagnosticResult(storedInc.Finding)
+	if !ok || parsed.SubtitleResync == nil || parsed.SubtitleResync.Synced ||
+		parsed.SubtitleResync.Summary != timeoutSummary {
+		t.Fatalf("persisted SubtitleResync after timeout = %+v", parsed)
+	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
+	eventually(t, "owner escalation card without stale Started summary", func() bool {
+		cards := env.notif.ownerCards()
+		if len(cards) == 0 {
+			return false
+		}
+		text := cards[len(cards)-1].Plain()
+		return strings.Contains(text, timeoutSummary) && !strings.Contains(text, "Started en subtitle resync")
+	})
 }
