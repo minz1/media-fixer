@@ -114,8 +114,23 @@ func (c *ArrClient) EpisodeReleases(ctx context.Context, episodeID int) ([]Relea
 	return rels, err
 }
 
+const (
+	paramMovieID   = "movieId"
+	paramGUID      = "guid"
+	paramIndexerID = "indexerId"
+	paramQuality   = "quality"
+	paramLanguages = "languages"
+)
+
+func (c *ArrClient) MovieReleases(ctx context.Context, movieID int) ([]Release, error) {
+	q := url.Values{paramMovieID: {strconv.Itoa(movieID)}}
+	var rels []Release
+	err := c.do(ctx, c.slow, http.MethodGet, pathRelease, q, nil, &rels)
+	return rels, err
+}
+
 func (c *ArrClient) GrabRelease(ctx context.Context, guid string, indexerID int) error {
-	body := map[string]any{"guid": guid, "indexerId": indexerID}
+	body := map[string]any{paramGUID: guid, paramIndexerID: indexerID}
 	return c.do(ctx, c.slow, http.MethodPost, pathRelease, nil, body, nil)
 }
 
@@ -127,8 +142,21 @@ func (c *ArrClient) GrabReleaseOverride(
 	quality, languages json.RawMessage,
 ) error {
 	body := map[string]any{
-		"guid": guid, "indexerId": indexerID, "shouldOverride": true, "seriesId": seriesID,
-		"episodeIds": episodeIDs, "quality": quality, "languages": languages,
+		paramGUID: guid, paramIndexerID: indexerID, "shouldOverride": true, "seriesId": seriesID,
+		"episodeIds": episodeIDs, paramQuality: quality, paramLanguages: languages,
+	}
+	return c.do(ctx, c.slow, http.MethodPost, pathRelease, nil, body, nil)
+}
+
+func (c *ArrClient) GrabMovieReleaseOverride(
+	ctx context.Context,
+	guid string,
+	indexerID, movieID int,
+	quality, languages json.RawMessage,
+) error {
+	body := map[string]any{
+		paramGUID: guid, paramIndexerID: indexerID, "shouldOverride": true, paramMovieID: movieID,
+		paramQuality: quality, paramLanguages: languages,
 	}
 	return c.do(ctx, c.slow, http.MethodPost, pathRelease, nil, body, nil)
 }
@@ -254,4 +282,13 @@ func (c *ArrClient) GetSeries(ctx context.Context, id int) (Series, error) {
 		return Series{}, fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return s, err
+}
+
+func (c *ArrClient) GetMovie(ctx context.Context, id int) (Movie, error) {
+	var m Movie
+	err := c.get(ctx, fmt.Sprintf("/api/v3/movie/%d", id), nil, &m)
+	if se, ok := errors.AsType[*HTTPStatusError](err); ok && se.Status == http.StatusNotFound {
+		return Movie{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return m, err
 }

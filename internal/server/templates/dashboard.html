@@ -1277,6 +1277,25 @@
     {{end}}
   </div>
 
+  {{if or .List.Movies .List.RadarrErr}}
+  <div class="space-y-2">
+    <h3 class="section-title">Movies (Radarr)</h3>
+    {{with .List.RadarrErr}}<p class="notice notice-err">Radarr could not be read: {{.}}</p>{{end}}
+    {{range .List.Movies}}
+    <a class="row" href="{{$.BaseURL}}/monitoring/movies/{{.MovieID}}">
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-medium text-gray-900">{{.Title}}</span>
+          {{if .QueueItems}}{{template "badge" (dict "Tone" "orange" "Word" "stuck download")}}{{else}}{{template "badge" (dict "Tone" "red" "Word" "missing")}}{{end}}
+        </div>
+        <div class="stats mt-1">{{template "stat" (dict "N" .QueueItems "Label" "in queue")}}</div>
+      </div>
+      <span class="text-xl text-gray-500" aria-hidden="true">›</span>
+    </a>
+    {{end}}
+  </div>
+  {{end}}
+
   <details{{if or .Notice .Failure}} open{{end}}>
     <summary class="text-sm font-semibold text-gray-800 cursor-pointer">Excluded ({{len .List.Excluded}})</summary>
     <ul class="mt-2 space-y-1">
@@ -1554,4 +1573,124 @@
   </form>
   {{end}}
 </div>
+{{end}}
+
+{{define "monitor_movie"}}{{template "page_top" (dict "Title" "Monitoring · Media Fixer" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
+      <p class="text-sm mb-6"><a href="{{.BaseURL}}/monitoring" class="text-blue-600 hover:underline">All shows &amp; movies</a></p>
+      {{template "monitor_movie_card" .}}
+{{template "page_bottom"}}{{end}}
+
+{{define "monitor_movie_card"}}
+<div id="monitor-movie" class="card space-y-6">
+  <div class="card-head justify-start">
+    <h2 class="card-title">{{.Title}}</h2>
+    {{if .Show.Stuck}}{{template "badge" (dict "Tone" "orange" "Word" "stuck")}}{{end}}
+    {{if and .Show.Movie (not .Show.Movie.HasFile)}}{{template "badge" (dict "Tone" "red" "Word" "missing")}}{{end}}
+  </div>
+  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+  {{with .Show.RadarrErr}}<p class="notice notice-err">Radarr could not be read: {{.}}</p>{{end}}
+
+  <div>
+    <form hx-post="{{.BaseURL}}/monitoring/movies/{{.ID}}/releases" hx-target="#movie-releases" hx-swap="innerHTML"
+      hx-disable="find button" hx-indicator="this, #progress">
+      <button type="submit" class="btn btn-secondary">Find releases</button>
+    </form>
+    <div id="movie-releases" class="mt-2"></div>
+  </div>
+
+  <div>
+    <h3 class="section-title">Stuck downloads</h3>
+    <ul class="space-y-2">
+      {{range $i, $l := .Live}}
+      <li class="text-sm text-gray-700">
+        <span class="break-all">{{.Title}}</span>
+        {{if .Verdict}}{{template "badge" (dict "Tone" "gray" "Word" .Verdict)}} <span class="text-gray-500">{{.Age}}</span>{{end}}
+        {{range .Messages}}<div class="text-xs text-gray-500 break-all">{{.}}</div>{{end}}
+        <form hx-post="{{$.BaseURL}}/monitoring/movies/{{$.ID}}/import/propose" hx-target="#movie-import-{{$i}}" hx-swap="innerHTML" hx-disable="find button" hx-indicator="this, #progress" class="mt-1">
+          <input type="hidden" name="download_id" value="{{.DownloadID}}">
+          <button type="submit" class="btn btn-secondary">Propose import</button>
+        </form>
+        <div id="movie-import-{{$i}}"></div>
+      </li>
+      {{else}}{{if not .Show.RadarrErr}}
+      <li>{{template "empty" "Nothing stuck in Radarr's queue for this movie."}}</li>
+      {{end}}{{end}}
+    </ul>
+  </div>
+</div>
+{{end}}
+
+{{define "monitor_movie_proposal"}}
+{{if .Err}}<p class="notice notice-err">{{.Err}}</p>{{else}}
+<form hx-post="{{.BaseURL}}/monitoring/movies/{{.ID}}/import" hx-target="#monitor-movie" hx-swap="outerHTML"
+  hx-confirm="Import the selected file(s) of {{.P.Title}} into {{.Movie}}? Radarr moves them into the library."
+  hx-disable="find button" class="mt-2 space-y-2">
+  <input type="hidden" name="download_id" value="{{.P.DownloadID}}">
+  <input type="hidden" name="targets_fp" value="{{.P.TargetsFP}}">
+  <div class="overflow-x-auto">
+    <table class="tbl text-xs">
+      <thead>
+        <tr>
+          <th class="py-1 pr-2">Import</th><th class="py-1 pr-3">File</th><th class="py-1 pr-3 num">Size</th>
+          <th class="py-1 pr-3">Rejections</th><th class="py-1">Note</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .P.Rows}}
+        <tr class="border-t border-gray-100 align-top">
+          <td class="py-1 pr-2"><input type="checkbox" name="path" value="{{.Path}}"{{if .Ticked}} checked{{end}}></td>
+          <td class="py-1 pr-3 break-all">{{.Rel}}</td>
+          <td class="py-1 pr-3 num whitespace-nowrap">{{size .Size}}</td>
+          <td class="py-1 pr-3">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
+          <td class="py-1">{{.Skip}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{if .P.Importable}}<button type="submit" class="btn btn-danger">Import selected files</button>
+  {{else}}<p class="text-sm text-gray-600">No importable video files found.</p>{{end}}
+</form>
+{{end}}
+{{end}}
+
+{{define "monitor_movie_releases"}}
+{{if .Err}}<p class="notice notice-err">{{.Err}}</p>{{else if not .F.Releases}}<p class="empty">No releases found for this movie.</p>{{else}}
+<div class="overflow-x-auto">
+  <table class="tbl text-xs">
+    <thead>
+      <tr>
+        <th class="py-1 pr-3">Title</th><th class="py-1 pr-3">Indexer</th><th class="py-1 pr-3 num">Size</th>
+        <th class="py-1 pr-3">Quality</th><th class="py-1 pr-3">Rejections</th><th class="py-1"></th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .F.Releases}}
+      <tr class="border-t border-gray-100 align-top">
+        <td class="py-1 pr-3 break-all">{{.Title}}</td>
+        <td class="py-1 pr-3">{{.Indexer}}</td>
+        <td class="py-1 pr-3 num whitespace-nowrap">{{size .Size}}</td>
+        <td class="py-1 pr-3">{{.Quality.Quality.Name}}</td>
+        <td class="py-1 pr-3">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
+        <td class="py-1">
+          <form hx-post="{{$.BaseURL}}/monitoring/movies/{{$.ID}}/grab" hx-target="#monitor-movie" hx-swap="outerHTML"
+            hx-confirm="Grab {{.Title}} ({{size .Size}}) for {{$.Movie}}?{{with .Rejections}} Radarr rejects it: {{index . 0}}.{{end}}"
+            hx-disable="find button">
+            <input type="hidden" name="guid" value="{{.GUID}}">
+            <input type="hidden" name="indexer_id" value="{{.IndexerID}}">
+            <input type="hidden" name="title" value="{{.Title}}">
+            {{if .Rejections}}
+            <input type="hidden" name="override" value="1">
+            <input type="hidden" name="quality" value="{{printf "%s" .QualityJSON}}">
+            <input type="hidden" name="languages" value="{{printf "%s" .Languages}}">
+            {{end}}
+            <button type="submit" class="btn btn-danger">Grab</button>
+          </form>
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
 {{end}}

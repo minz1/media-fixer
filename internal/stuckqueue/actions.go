@@ -280,6 +280,107 @@ func (s *Scheduler) ImportMapped(
 	), nil
 }
 
+func (s *Scheduler) ImportMappedMovie(
+	ctx context.Context, movieID int, downloadID, targetsFp string, paths []string,
+) (string, error) {
+	release, err := s.claim(holderOwner, s.r.Now())
+	if err != nil {
+		return "", err
+	}
+	var u update
+	var subject string
+	defer func() { s.refreshSubject(subject) }()
+	defer func() { release(u) }()
+	c := s.r.client(AppRadarr)
+	if c == nil {
+		return "", refuse("Radarr is not configured")
+	}
+	snap, minAge, err := s.guard(ctx, c, Key{App: AppRadarr, DownloadID: downloadID}, OwnerImport)
+	if err != nil {
+		return "", err
+	}
+	key := snap.Key
+	entries, err := c.QueueEntries(ctx)
+	if err != nil {
+		return "", err
+	}
+	d, err := ownedStuckMovie(entries, movieID, downloadID, targetsFp)
+	if err != nil {
+		return "", err
+	}
+	cands, err := c.ManualImportCandidates(ctx, d.DownloadID)
+	if err != nil {
+		return "", err
+	}
+	if err = s.refusePending(ctx, c, cands); err != nil {
+		return "", err
+	}
+	files, err := mappedMovieCandidates(movieID, paths, cands)
+	if err != nil {
+		return "", err
+	}
+	cmdID, err := c.ManualImport(ctx, files)
+	if err != nil {
+		return "", err
+	}
+	s.r.logger().InfoContext(ctx, "stuck-queue: manual movie import",
+		"movie", movieID, "download", d.DownloadID, "files", len(files))
+	ev := Event{Kind: EvActed, Action: ActionImport, Files: Files{N: len(files), M: len(cands)}, Mapped: true}
+	if cmdID > 0 {
+		ev.Kind, ev.CommandID = EvImportPosted, cmdID
+	}
+	u, subject = s.record(ctx, key, ev, minAge), subjectOf(d)
+	return fmt.Sprintf(
+		"Import started for %d file(s). Radarr moves them; the page shows the movie on disk once it is done.",
+		len(files),
+	), nil
+}
+
+func ownedStuckMovie(entries []client.QueueEntry, movieID int, downloadID, targetsFp string) (Download, error) {
+	downloads := Group(AppRadarr, entries)
+	i := slices.IndexFunc(downloads, func(d Download) bool { return strings.EqualFold(d.DownloadID, downloadID) })
+	if i < 0 {
+		return Download{}, refuse("this download is no longer in the Radarr queue")
+	}
+	d := downloads[i]
+	switch {
+	case !d.Stuck():
+		return Download{}, refuse("this download is no longer stuck")
+	case !d.OwnedByMovie(movieID):
+		return Download{}, refuse("this download is not only this movie's")
+	case d.TargetsFP() != targetsFp:
+		return Download{}, refuse("this download changed; propose again")
+	}
+	return d, nil
+}
+
+func mappedMovieCandidates(
+	movieID int, paths []string, cands []client.ImportCandidate,
+) ([]client.ImportCandidate, error) {
+	if len(paths) == 0 {
+		return nil, refuse("nothing to import")
+	}
+	byPath := make(map[string]client.ImportCandidate, len(cands))
+	for _, ic := range cands {
+		byPath[ic.Path] = ic
+	}
+	seen := map[string]bool{}
+	files := make([]client.ImportCandidate, 0, len(paths))
+	for _, p := range paths {
+		ic, ok := byPath[p]
+		if !ok {
+			return nil, refuse("%s is not a file of this download", p)
+		}
+		if seen[p] {
+			return nil, refuse("%s listed twice", p)
+		}
+		seen[p] = true
+		ic.MovieID = movieID
+		files = append(files, ic)
+	}
+	return files, nil
+}
+
 func ownedStuck(entries []client.QueueEntry, seriesID int, downloadID, targetsFp string) (Download, error) {
 	downloads := Group(AppSonarr, entries)
 	i := slices.IndexFunc(downloads, func(d Download) bool { return strings.EqualFold(d.DownloadID, downloadID) })

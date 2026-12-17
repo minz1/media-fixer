@@ -118,3 +118,17 @@ func (d Download) OwnedBy(seriesID int) bool {
 	}
 	return mine
 }
+
+func (d Download) OwnedByMovie(movieID int) bool {
+	mine := false
+	for _, r := range d.Records {
+		switch r.MovieID {
+		case movieID:
+			mine = true
+		case 0:
+		default:
+			return false
+		}
+	}
+	return mine
+}

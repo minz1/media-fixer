@@ -147,7 +147,7 @@ func startMaintenance(
 	stuckSch := startStuckQueue(ctx, clients, database, bot, srv, log, handlers, renderers, ob)
 	if sweepSch != nil && stuckSch != nil {
 		srv.SetBabysit(&babysit.Service{
-			DB: database, Sonarr: clients.Sonarr, State: stuckSch.State, LLM: bundle.summary,
+			DB: database, Sonarr: clients.Sonarr, Radarr: clients.Radarr, State: stuckSch.State, LLM: bundle.summary,
 			Model: cfg.LLM.Model, Now: time.Now, Log: log,
 		})
 	}

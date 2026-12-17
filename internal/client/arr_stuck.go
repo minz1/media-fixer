@@ -228,11 +228,11 @@ func (c *ArrClient) ManualImport(ctx context.Context, cands []ImportCandidate) (
 	files := make([]map[string]any, 0, len(cands))
 	for _, ic := range cands {
 		f := map[string]any{
-			"path": ic.Path, "quality": ic.Quality, "languages": ic.Languages, "releaseGroup": ic.ReleaseGroup,
+			"path": ic.Path, paramQuality: ic.Quality, paramLanguages: ic.Languages, "releaseGroup": ic.ReleaseGroup,
 			"indexerFlags": ic.IndexerFlags, "releaseType": ic.ReleaseType, "downloadId": ic.DownloadID,
 		}
 		if ic.MovieID != 0 {
-			f["movieId"] = ic.MovieID
+			f[paramMovieID] = ic.MovieID
 		} else {
 			ids := make([]int, 0, len(ic.Episodes))
 			for _, e := range ic.Episodes {

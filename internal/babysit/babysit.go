@@ -24,6 +24,7 @@ type Completer interface {
 type Service struct {
 	DB     *db.DB
 	Sonarr *client.ArrClient
+	Radarr *client.ArrClient
 	State  func() (stuckqueue.Result, bool, bool)
 	LLM    Completer
 	Model  string
@@ -78,9 +79,11 @@ type Row struct {
 
 type List struct {
 	Rows               []Row
+	Movies             []MovieRow
 	Excluded           []client.Series
 	Pickable           []client.Series
 	SonarrErr          string
+	RadarrErr          string
 	SettingsUnreadable bool
 }
 
@@ -363,6 +366,7 @@ func (s *Service) List(ctx context.Context) (List, error) {
 		}
 	}
 	sortList(&l)
+	s.fillMovieList(ctx, &l)
 	return l, nil
 }
 

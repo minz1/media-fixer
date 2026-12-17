@@ -46,6 +46,7 @@ type Movie struct {
 	Path        string `json:"path"`
 	MovieFileID int    `json:"movieFileId"`
 	HasFile     bool   `json:"hasFile"`
+	Monitored   bool   `json:"monitored"`
 }
 
 type Episode struct {
@@ -248,7 +249,7 @@ func (c *ArrClient) RescanSeries(ctx context.Context, seriesID int) error {
 func (c *ArrClient) RescanMovie(ctx context.Context, movieID int) error {
 	_, err := c.postCommand(ctx, map[string]any{
 		paramCommandName: "RescanMovie",
-		"movieId":        movieID,
+		paramMovieID:     movieID,
 	})
 	return err
 }
@@ -325,7 +326,7 @@ func (c *ArrClient) DeleteEpisodeFile(ctx context.Context, fileID int) error {
 // GetMovieFiles returns the on-disk files Radarr tracks for a movie.
 func (c *ArrClient) GetMovieFiles(ctx context.Context, movieID int) ([]MovieFile, error) {
 	q := url.Values{}
-	q.Set("movieId", strconv.Itoa(movieID))
+	q.Set(paramMovieID, strconv.Itoa(movieID))
 
 	var files []MovieFile
 	if err := c.get(ctx, "/api/v3/moviefile", q, &files); err != nil {
@@ -439,7 +440,7 @@ func (c *ArrClient) SeriesHistory(ctx context.Context, seriesID int) ([]SeriesEv
 // MovieGrabHistory returns grab events for a movie.
 func (c *ArrClient) MovieGrabHistory(ctx context.Context, movieID int) ([]HistoryRecord, error) {
 	q := url.Values{}
-	q.Set("movieId", strconv.Itoa(movieID))
+	q.Set(paramMovieID, strconv.Itoa(movieID))
 	q.Set("eventType", grabEventType)
 
 	var records []HistoryRecord
@@ -519,7 +520,7 @@ func (c *ArrClient) FailedForDownload(
 		q.Set(paramSeriesID, strconv.Itoa(mediaID))
 	case ReplaceMediaMovie:
 		path = "/api/v3/history/movie"
-		q.Set("movieId", strconv.Itoa(mediaID))
+		q.Set(paramMovieID, strconv.Itoa(mediaID))
 	default:
 		return false, fmt.Errorf("arr history: unknown media_type %q", mediaType)
 	}
