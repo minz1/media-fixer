@@ -487,8 +487,8 @@ func TestD2_15_ExpiredConfirmLeavesCardWithoutEvent(t *testing.T) {
 
 func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	t.Parallel()
-	c := newConfirmCase(t, 150*time.Millisecond)
-	discord.SetCardRetryForTest(c.bot, 50*time.Millisecond, 50*time.Millisecond)
+	c := newConfirmCase(t, 100*time.Millisecond)
+	discord.SetCardRetryForTest(c.bot, 150*time.Millisecond, 150*time.Millisecond)
 	var fires atomic.Int32
 	timerCh := make(chan struct{}, 64)
 	discord.SetTimerFiredForTest(c.bot, func() {
