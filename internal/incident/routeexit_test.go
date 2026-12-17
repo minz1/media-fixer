@@ -121,6 +121,7 @@ func TestRouteExit_SupersededIsQuiet(t *testing.T) {
 	for _, s := range []agent.RunState{agent.RunSuperseded, agent.RunNotClaimed} {
 		fx, notif, inc := routeFixture(t)
 		fx.svc.RouteExitForTest(context.Background(), inc, agent.RunExit{State: s, Err: context.Canceled})
+		fx.svc.FlushOutboxForTest(context.Background(), time.Now())
 		if len(notif.msgs) != 0 {
 			t.Errorf("%s notified %v", s, notif.msgs)
 		}
@@ -136,6 +137,7 @@ func TestClaimDBError_LeavesOpenForReconciler(t *testing.T) {
 	fx.svc.RouteExitForTest(context.Background(), inc, agent.RunExit{
 		State: agent.RunClaimFailed, Err: errors.New("database is locked"),
 	})
+	fx.svc.FlushOutboxForTest(context.Background(), time.Now())
 	if len(notif.msgs) != 0 {
 		t.Fatalf("owner messages = %v, want none: the reconciler retries a claim error", notif.msgs)
 	}

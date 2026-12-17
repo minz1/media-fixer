@@ -209,6 +209,7 @@ func TestEscalationNote_SkippedAfterAgentFixed(t *testing.T) {
 	svc, inc, notif := newEscalationService(t, db.StatusAgentFixed)
 
 	svc.EscalateToOwnerForTest(context.Background(), inc, "owner: look at Lost")
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 
 	notif.mu.Lock()
 	defer notif.mu.Unlock()
@@ -285,6 +286,7 @@ func TestRerunNote_NotOnRestartRecovery(t *testing.T) {
 	svc, _, notif := newEscalationService(t, db.StatusInvestigating)
 
 	svc.ReconcileForTest(context.Background())
+	svc.FlushOutboxForTest(context.Background(), time.Now())
 
 	notif.mu.Lock()
 	defer notif.mu.Unlock()

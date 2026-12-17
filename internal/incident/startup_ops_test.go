@@ -272,6 +272,7 @@ func TestReconciler_PlanLostRechecksPlanLiveBeforeApply(t *testing.T) {
 	if got := env.snap(t, s.ID); got.Status != lifecycle.ExecutingPlan {
 		t.Errorf("incident = %s, want executing_plan untouched by PlanLost", got.Status)
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	if cards := env.notif.ownerCards(); len(cards) != 0 {
 		t.Errorf("%d owner DMs, want none", len(cards))
 	}

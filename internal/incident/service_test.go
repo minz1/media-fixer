@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1573,35 +1574,48 @@ func (a *verifyingAgent) VerifyResolved(_ context.Context, _, _ string, _ *agent
 type heldNoteNotifier struct {
 	*syncNotifier
 
+	held    chan struct{}
 	release chan struct{}
 }
 
 func (n *heldNoteNotifier) NotifyUser(ctx context.Context, id string, msg card.Card) error {
 	if strings.HasPrefix(msg.Plain(), "🔁") {
-		<-n.release
+		select {
+		case n.held <- struct{}{}:
+		default:
+		}
+		select {
+		case <-n.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return n.syncNotifier.NotifyUser(ctx, id, msg)
 }
 
 func TestRerun_HeldNoteDoesNotLetTheOldRunFinish(t *testing.T) {
 	t.Parallel()
-	f, err := os.CreateTemp(t.TempDir(), "*.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	database, err := db.Open(f.Name())
+	database, err := db.Open(filepath.Join(t.TempDir(), "held.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { database.Close() })
 
 	fakeAgent := &verifyingAgent{newSequencedAgent()}
-	notif := &heldNoteNotifier{syncNotifier: newSyncNotifier(), release: make(chan struct{})}
+	notif := &heldNoteNotifier{
+		syncNotifier: newSyncNotifier(),
+		held:         make(chan struct{}, 1),
+		release:      make(chan struct{}),
+	}
 	svc := incident.NewService(
 		context.Background(), database, nil, fakeAgent, nil, nil, notif, slog.New(slog.DiscardHandler),
 	)
 	t.Cleanup(func() { stopService(t, svc) })
+	startOutbox(t, svc)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(notif.release) }) }
+	t.Cleanup(release)
+
 	ctx := context.Background()
 	inc, err := svc.Handle(ctx, &incident.Report{
 		Source: "discord", ReportedBy: "alice", ReporterDiscordID: "discord-alice",
@@ -1618,14 +1632,22 @@ func TestRerun_HeldNoteDoesNotLetTheOldRunFinish(t *testing.T) {
 
 	rerunDone := make(chan error, 1)
 	go func() { rerunDone <- rerunCurrent(ctx, svc, inc.ID) }()
-	time.Sleep(1500 * time.Millisecond)
-	close(notif.release)
+	select {
+	case <-notif.held:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("timed out waiting for rerun note to reach NotifyUser")
+	}
 	if err = <-rerunDone; err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(1500 * time.Millisecond)
 
 	if calls := fakeAgent.verifyResolvedCalls.Load(); calls != 0 {
 		t.Errorf("run A verified %d times while the rerun note was held; it should have been cancelled first", calls)
+	}
+	release()
+	if note := waitForUserMsg(t, notif.syncNotifier); !strings.HasPrefix(note, "🔁 Taking another look") {
+		t.Errorf("delivered DM = %q, want the rerun note", note)
 	}
 	notif.mu.Lock()
 	defer notif.mu.Unlock()

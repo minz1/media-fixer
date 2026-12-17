@@ -101,6 +101,7 @@ func TestF7_NothingNew(t *testing.T) {
 	ctx := context.Background()
 
 	svc.ArmReporterNoteForTest(ctx, inc.ID, time.Now())
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if len(notif.msgs) != 0 {
 		t.Errorf("msgs = %q, want none", notif.msgs)
@@ -144,6 +145,7 @@ func TestF7_OnlyActiveStatuses(t *testing.T) {
 		logApplied(t, database, inc.ID, "restart_jellyfin")
 
 		svc.ArmReporterNoteForTest(context.Background(), inc.ID, time.Now())
+		svc.FlushOutboxForTest(context.Background(), time.Now())
 
 		if len(notif.msgs) != 0 {
 			t.Errorf("%s: msgs = %q, want none", status, notif.msgs)
@@ -202,11 +204,13 @@ func TestE6_TwoActionsInsideGapGiveOneNote(t *testing.T) {
 	}
 	logAppliedAt(t, database, inc.ID, "refresh_decypharr_links", base.Add(time.Minute))
 	svc.ArmReporterNoteForTest(ctx, inc.ID, base.Add(time.Minute))
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 0 {
 		t.Fatalf("inside the gap sent %q, want none yet", notif.msgs)
 	}
 	logAppliedAt(t, database, inc.ID, "sonarr_rescan", base.Add(2*time.Minute))
 	svc.ArmReporterNoteForTest(ctx, inc.ID, base.Add(2*time.Minute))
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 0 {
 		t.Fatalf("inside the gap sent %q, want none yet", notif.msgs)
 	}
@@ -225,6 +229,7 @@ func TestE6_NoActionNoNote(t *testing.T) {
 	svc, _, inc, notif := newProgressIncident(t, db.StatusInvestigating)
 	ctx := context.Background()
 	svc.ArmReporterNoteForTest(ctx, inc.ID, time.Now())
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != 0 {
 		t.Fatalf("msgs = %q, want none", notif.msgs)
 	}
@@ -270,6 +275,7 @@ func TestE6_NonProgressStateSendsNothing(t *testing.T) {
 		ctx := context.Background()
 		logApplied(t, database, inc.ID, "restart_jellyfin")
 		svc.ArmReporterNoteForTest(ctx, inc.ID, time.Now())
+		svc.FlushOutboxForTest(ctx, time.Now())
 		if len(notif.msgs) != 0 {
 			t.Fatalf("%s: msgs = %q, want none", status, notif.msgs)
 		}
@@ -344,6 +350,7 @@ func TestE6_ShutdownDropsDeferredNote(t *testing.T) {
 	}
 
 	stopService(t, svc)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if svc.HasProgressTimerForTest(inc.ID) {
 		t.Fatal("shutdown left the deferred progress note armed")

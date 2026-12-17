@@ -434,11 +434,13 @@ func TestResolve_AlreadyResolvedRefuses(t *testing.T) {
 	if resolveErr := svc.Resolve(ctx, inc.ID, incident.Version{}); resolveErr != nil {
 		t.Fatal(resolveErr)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	msgs, resolved, comments := len(notif.msgs), len(seerr.resolved), len(seerr.comments["7"])
 
 	if resolveErr := svc.Resolve(ctx, inc.ID, incident.Version{}); !errors.Is(resolveErr, incident.ErrAlreadyResolved) {
 		t.Fatalf("second Resolve err = %v, want ErrAlreadyResolved", resolveErr)
 	}
+	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.msgs) != msgs || len(seerr.resolved) != resolved || len(seerr.comments["7"]) != comments {
 		t.Errorf("second Resolve notified again: msgs %d→%d, seerr resolved %d→%d, comments %d→%d",
 			msgs, len(notif.msgs), resolved, len(seerr.resolved), comments, len(seerr.comments["7"]))

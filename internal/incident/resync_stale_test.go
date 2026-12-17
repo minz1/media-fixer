@@ -31,7 +31,9 @@ func TestRS3_HoldStaleKeepsRunAlive(t *testing.T) {
 	}
 
 	env.exec(t, `UPDATE incident_events SET at = ? WHERE incident_id = ?`, time.Now().Add(-16*time.Minute), id)
-	if c := env.svc.ReconcileForTest(t.Context()); c.Runs != 0 || len(env.notif.ownerCards()) != 0 {
+	c := env.svc.ReconcileForTest(t.Context())
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
+	if c.Runs != 0 || len(env.notif.ownerCards()) != 0 {
 		t.Fatalf("a held run was judged stale at 16 min: %+v", c)
 	}
 	env.exec(t, `UPDATE incident_events SET at = ? WHERE incident_id = ?`, time.Now().Add(-26*time.Minute), id)

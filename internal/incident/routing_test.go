@@ -189,6 +189,7 @@ func TestA5_3_PauseStopsInFlightRunAtNextAction(t *testing.T) {
 		s = env.snap(t, id)
 		return s.Status == lifecycle.Reopened && s.Parked
 	})
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	if env.count(t, id, "run_finished") != 1 || len(env.notif.ownerCards()) != 0 {
 		t.Fatalf("events %v, owner cards %d", env.kinds(t, id), len(env.notif.ownerCards()))
 	}
@@ -265,6 +266,7 @@ func TestI5_9_ResolveSupersedesRun(t *testing.T) {
 	if got := env.snap(t, id); got.Status != lifecycle.Resolved {
 		t.Fatalf("status %s", got.Status)
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	for _, c := range env.notif.userCards() {
 		if strings.Contains(c.Plain(), "fixed automatically") {
 			t.Fatal("a superseded run told the reporter it was fixed")
@@ -305,6 +307,7 @@ func TestAttemptFinished_SigtermCutRunStillRecorded(t *testing.T) {
 	if env.count(t, id, "run_finished") != 1 {
 		t.Fatalf("events %v, want run_finished recorded for the cut run", env.kinds(t, id))
 	}
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	if got := env.snap(t, id); got.Status != lifecycle.Investigating || len(env.notif.ownerCards()) != 0 {
 		t.Fatalf("a shutdown-cut run escalated: %s", got.Status)
 	}
@@ -372,6 +375,7 @@ func TestShutdownCancelledRun_QuietThenSystemRerun(t *testing.T) {
 	waitGateStart(t, ag)
 	eventually(t, "two counted actions", func() bool { return env.snap(t, id).ActionCount == 2 })
 	stopService(t, env.svc)
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	if got := env.snap(t, id); got.Status != lifecycle.Investigating || len(env.notif.ownerCards()) != 0 {
 		t.Fatalf("the cut run was not quiet: %s, %d owner cards", got.Status, len(env.notif.ownerCards()))
 	}
@@ -379,6 +383,7 @@ func TestShutdownCancelledRun_QuietThenSystemRerun(t *testing.T) {
 	t.Cleanup(func() { stopService(t, next) })
 	next.StartRecovery()
 	waitGateStart(t, ag)
+	next.FlushOutboxForTest(t.Context(), time.Now())
 	if got := env.snap(t, id); got.ActionCount != 2 || len(env.notif.ownerCards()) != 0 {
 		t.Fatalf("restart rerun: count %d, %d owner cards", got.ActionCount, len(env.notif.ownerCards()))
 	}

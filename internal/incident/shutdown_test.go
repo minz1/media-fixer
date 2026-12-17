@@ -179,6 +179,7 @@ func TestA10_10_ReportDuringShutdownIsDrivenAfterRestart(t *testing.T) {
 	if seed != nil {
 		t.Errorf("recovered open incident ran with seed %v, want a first run", seed)
 	}
+	second.FlushOutboxForTest(context.Background(), time.Now())
 	notif.mu.Lock()
 	defer notif.mu.Unlock()
 	if n := countMsgs(notif.msgs, "🔁 Taking another look at **Halt and Catch Fire**."); n != 0 {

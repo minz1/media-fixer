@@ -82,6 +82,7 @@ func TestReconciler_ReopenedWithoutRunRelaunchesQuietly(t *testing.T) {
 		svc.ReconcileForTest(context.Background())
 
 		waitForRun(t, ag)
+		svc.FlushOutboxForTest(context.Background(), time.Now())
 		notif.mu.Lock()
 		if n := countMsgs(notif.msgs, "stopped making progress"); n != 0 {
 			t.Errorf("age %v: a reopened incident without a run sent a stale card; msgs %q", age, notif.msgs)
@@ -103,6 +104,7 @@ func TestReconciler_PausedRelaunchParks(t *testing.T) {
 	}
 
 	svc.ReconcileForTest(ctx)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	got, err := database.GetIncident(ctx, inc.ID)
 	if err != nil {
@@ -150,6 +152,7 @@ func TestSweepStaleRuns_LeavesReopenedIncidentWaitingForTheGlobalSlot(t *testing
 	}
 
 	svc.ReconcileForTest(ctx)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	if strings.Contains(logs.String(), "recovering stale reopened incident") {
 		t.Errorf("a reopened incident with a registered run was rerun; logs:\n%s", logs.String())

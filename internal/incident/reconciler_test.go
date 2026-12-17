@@ -131,6 +131,7 @@ func TestReconciler_StartupStaleRunNoCard(t *testing.T) {
 		t.Fatalf("startup reconcile %+v", c)
 	}
 	waitGateStart(t, ag)
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
 	if got := env.snap(t, s.ID); got.ActionCount != 2 || len(env.notif.ownerCards()) != 0 {
 		t.Fatalf("restart rerun: count %d, %d owner cards", got.ActionCount, len(env.notif.ownerCards()))
 	}
@@ -166,7 +167,9 @@ func TestReconciler_KeepsRunsRetryFloor(t *testing.T) {
 	waitGateStart(t, ag)
 	saveTimers(t, env.db, func(tm *incident.Timers) { tm.StaleRunMinutes = 13 })
 	env.exec(t, `UPDATE incident_events SET at = ? WHERE incident_id = ?`, time.Now().Add(-20*time.Minute), id)
-	if c := env.svc.ReconcileForTest(t.Context()); c.Runs != 0 || len(env.notif.ownerCards()) != 0 {
+	c := env.svc.ReconcileForTest(t.Context())
+	env.svc.FlushOutboxForTest(t.Context(), time.Now())
+	if c.Runs != 0 || len(env.notif.ownerCards()) != 0 {
 		t.Fatalf("a run inside its retry floor was judged stale at the lowered value: %+v", c)
 	}
 }
