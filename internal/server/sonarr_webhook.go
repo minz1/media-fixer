@@ -14,12 +14,11 @@ import (
 type sonarrKind string
 
 const (
-	sonarrGrab           sonarrKind = "grab"
-	sonarrImport         sonarrKind = "import"
-	sonarrManual         sonarrKind = "manual-interaction"
-	sonarrDownloadFailed sonarrKind = "download-failed"
-	sonarrTest           sonarrKind = "test"
-	sonarrOther          sonarrKind = "other"
+	sonarrGrab   sonarrKind = "grab"
+	sonarrImport sonarrKind = "import"
+	sonarrManual sonarrKind = "manual-interaction"
+	sonarrTest   sonarrKind = "test"
+	sonarrOther  sonarrKind = "other"
 )
 
 const (
@@ -62,8 +61,6 @@ func parseSonarr(body []byte) (sonarrEvent, error) {
 		ev.kind = sonarrImport
 	case "ManualInteractionRequired":
 		ev.kind = sonarrManual
-	case "DownloadFailed", "ImportFailed":
-		ev.kind = sonarrDownloadFailed
 	case "Test":
 		ev.kind = sonarrTest
 	}
@@ -81,8 +78,6 @@ func sonarrConsumers(k sonarrKind) []string {
 		return []string{wakeDownload, wakeGrabWait}
 	case sonarrManual:
 		return []string{wakeDownload, wakeStuck}
-	case sonarrDownloadFailed:
-		return []string{wakeDownload, wakeGrabWait, wakeStuck}
 	case sonarrTest, sonarrOther:
 	}
 	return nil

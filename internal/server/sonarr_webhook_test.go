@@ -127,7 +127,6 @@ func TestE1_EachRoutingPathWakesItsConsumer(t *testing.T) {
 		"grab":               {"grab-wait"},
 		"import":             {"download", "grab-wait"},
 		"manual-interaction": {"download", "stuck-queue"},
-		"download-failed":    {"download", "grab-wait", "stuck-queue"},
 		"test":               nil,
 		"other":              nil,
 	}
@@ -254,31 +253,5 @@ func TestSonarrWebhook_MultiEpisodePackLoadsOnce(t *testing.T) {
 	}
 	if got := counter.count("sonarr webhook: download wake"); got != 1 {
 		t.Fatalf("download wake error count after empty payload = %d, want 1", got)
-	}
-}
-
-func TestSonarrWebhook_DownloadFailedWakesAllConsumers(t *testing.T) {
-	t.Parallel()
-	for _, evType := range []string{"DownloadFailed", "ImportFailed"} {
-		payload := []byte(`{"eventType":"` + evType + `","series":{"title":"Andor"},` +
-			`"downloadId":"FAIL-1","episodes":[{"seasonNumber":2,"episodeNumber":5}]}`)
-		ev, err := server.ParseSonarrForTest(payload)
-		if err != nil {
-			t.Fatalf("%s: %v", evType, err)
-		}
-		if ev.Kind != "download-failed" || ev.DownloadID != "FAIL-1" {
-			t.Errorf("%s: got %+v, want kind=download-failed download=FAIL-1", evType, ev)
-		}
-		env := newStuckEnv(t)
-		env.srv.SetSonarrWebhookSecret("hook")
-		ts := httptest.NewServer(env.srv.Handler())
-		if code := postSonarr(t, ts, payload, bearer("hook")); code != http.StatusNoContent {
-			t.Fatalf("%s: status = %d, want 204", evType, code)
-		}
-		ts.Close()
-		env.sch.Wait()
-		if env.sch.StartedAt().IsZero() {
-			t.Errorf("%s: expected stuck-queue wake to run", evType)
-		}
 	}
 }
