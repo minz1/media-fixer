@@ -41,6 +41,7 @@ type Service struct {
 	log         *slog.Logger
 	runs        *runManager
 	work        *workers
+	llmHealth   *agent.LLMHealth
 	seedTimeout time.Duration
 	unit        atomic.Int64
 	timersWarn  atomic.Bool
@@ -100,6 +101,7 @@ func NewService(
 	s.applyFn = s.apply
 	s.outbox = outbox.New(database, outboxSender{s}, log)
 	s.outbox.OnFailed(s.outboxFailed)
+	s.llmHealth = agent.NewLLMHealth(s.NotifyLLMAlert, log)
 	s.runs.wake = s.wakeReconciler
 	s.progressTimers = make(map[string]*time.Timer)
 	if paused, err := database.IsAutonomousPaused(base); err == nil {

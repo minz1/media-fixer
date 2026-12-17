@@ -53,16 +53,19 @@ func extractJSONObject(content string) string {
 	return trimmed[start : end+1]
 }
 
-// ControlReviewer performs a single-shot review of a diagnostic agent run
-// before surfacing approval-required escalations to the owner.
 type ControlReviewer struct {
-	llm   *openai.Client
-	model string
-	log   *slog.Logger
+	llm    *openai.Client
+	model  string
+	log    *slog.Logger
+	health *LLMHealth
 }
 
 func NewControlReviewer(llm *openai.Client, model string, log *slog.Logger) *ControlReviewer {
 	return &ControlReviewer{llm: llm, model: model, log: log}
+}
+
+func (r *ControlReviewer) SetLLMHealth(h *LLMHealth) {
+	r.health = h
 }
 
 // controlSystemPrompt covers two distinct reasons a diagnosis reaches review,
@@ -136,12 +139,20 @@ func (r *ControlReviewer) Review(
 		},
 	})
 	if err != nil {
+		if _, cfgErr, status, msg := classifyLLMError(err); cfgErr {
+			ce := &LLMConfigError{
+				Role: LLMRoleControl, Model: r.model, StatusCode: status, Message: msg, Err: err,
+			}
+			r.health.ReportConfigError(ctx, ce)
+			return nil, fmt.Errorf("control review llm: %w", ce)
+		}
 		return nil, fmt.Errorf("control review llm: %w", err)
 	}
 
 	if len(resp.Choices) == 0 {
 		return nil, errNoChoices
 	}
+	r.health.RecordSuccess(LLMRoleControl, r.model)
 	raw := extractJSONObject(resp.Choices[0].Message.Content)
 	var verdict ControlVerdict
 	if decodeErr := json.Unmarshal([]byte(raw), &verdict); decodeErr != nil {

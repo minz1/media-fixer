@@ -128,6 +128,16 @@ func (s *Service) escalate(ctx context.Context, inc *db.Incident, gen int64, rea
 }
 
 func (s *Service) handleAgentError(ctx context.Context, inc *db.Incident, gen int64, err error) {
+	if ce, ok := agent.LLMConfigErrorOf(err); ok {
+		s.log.ErrorContext(ctx, "agent llm misconfigured",
+			"incident", inc.ID, "role", ce.Role, "model", ce.Model, "status", ce.StatusCode, "error", err)
+		s.llmHealth.ReportConfigError(ctx, ce)
+		s.applyOutcome(ctx, inc.ID, lifecycle.Event{
+			Kind: lifecycle.RunFinished, Gen: gen,
+			Outcome: lifecycle.Outcome{Kind: lifecycle.OutcomeEscalate, Reason: lifecycle.ReasonAgentError},
+		})
+		return
+	}
 	s.log.ErrorContext(ctx, "agent error", "incident", inc.ID, "error", err)
 	s.escalate(ctx, inc, gen, lifecycle.ReasonAgentError, ownerCard(inc, card.Warn, fmt.Sprintf(
 		"❌ Agent error for incident **%s** (#%s): %v", inc.Title, inc.ShortID(), err,

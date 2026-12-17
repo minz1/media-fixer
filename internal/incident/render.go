@@ -45,6 +45,19 @@ func (o outboxSender) SeerrResolve(ctx context.Context, issueID string) error {
 
 func (s *Service) Outbox() *outbox.Dispatcher { return s.outbox }
 
+func (s *Service) LLMHealth() *agent.LLMHealth { return s.llmHealth }
+
+func (s *Service) NotifyLLMAlert(ctx context.Context, key string, c card.Card) error {
+	now := time.Now()
+	row := ownerRow(key, c)
+	row.CreatedAt, row.NextAt = now, now
+	if err := s.db.EnqueueOutbox(ctx, row); err != nil {
+		return err
+	}
+	s.outbox.Flush(context.WithoutCancel(ctx), now)
+	return nil
+}
+
 func cardJSON(c card.Card) string {
 	b, _ := json.Marshal(c)
 	return string(b)

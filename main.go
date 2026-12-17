@@ -150,6 +150,7 @@ func startMaintenance(
 	ctx context.Context, cfg *config.Config, bundle *agentBundle, database *db.DB,
 	bot *discord.Bot, srv *server.Server, log *slog.Logger,
 	handlers map[string]card.Handler, renderers map[string]card.Renderer, sr *stuckread.Watcher, ob *outbox.Dispatcher,
+	srvLLMHealth *agent.LLMHealth,
 ) []step {
 	clients := bundle.clients
 	sweepSch := startSweep(ctx, clients.Sonarr, database, bot, srv, log, renderers)
@@ -171,7 +172,32 @@ func startMaintenance(
 	if stuckSch != nil {
 		waits = append(waits, step{name: "stuckqueue", run: within(stuckSch.Wait)})
 	}
+	if probe := startLLMProbe(ctx, cfg, srvLLMHealth, log); probe != nil {
+		waits = append(waits, step{name: "llmprobe", run: within(probe.Wait)})
+	}
 	return waits
+}
+
+func startLLMProbe(
+	ctx context.Context, cfg *config.Config, health *agent.LLMHealth, log *slog.Logger,
+) *agent.ModelProbe {
+	targets := []agent.ModelTarget{{
+		Role:    agent.LLMRoleAgent,
+		BaseURL: cfg.LLM.BaseURL,
+		APIKey:  cfg.LLM.APIKey,
+		Model:   cfg.LLM.Model,
+	}}
+	if cfg.ControlLLM != nil && cfg.ControlLLM.Model != "" {
+		targets = append(targets, agent.ModelTarget{
+			Role:    agent.LLMRoleControl,
+			BaseURL: cfg.ControlLLM.BaseURL,
+			APIKey:  cfg.ControlLLM.APIKey,
+			Model:   cfg.ControlLLM.Model,
+		})
+	}
+	p := &agent.ModelProbe{Targets: targets, Health: health, Log: log}
+	p.Start(ctx)
+	return p
 }
 
 func startCards(
@@ -257,6 +283,12 @@ func build(ctx context.Context, cfg *config.Config, database *db.DB, log *slog.L
 
 	a.svc = incident.NewService(ctx, database, a.jrnl, bundle.ag, bundle.ctrl, bundle.summary, a.bot, log)
 	a.outbox = a.svc.Outbox()
+	llmHealth := a.svc.LLMHealth()
+	bundle.ag.SetLLMHealth(llmHealth)
+	bundle.summary.SetLLMHealth(llmHealth)
+	if bundle.ctrl != nil {
+		bundle.ctrl.SetLLMHealth(llmHealth)
+	}
 	if bundle.clients.Seerr.Configured() {
 		a.svc.SetSeerr(bundle.clients.Seerr)
 	} else {
@@ -296,7 +328,8 @@ func (a *app) serve(ctx context.Context, stop context.CancelFunc) error {
 		interrupt: func() error { return interruptOperations(ctx, a.database, a.log) },
 		maintenance: func() {
 			maintenance = startMaintenance(
-				ctx, a.cfg, a.bundle, a.database, a.bot, a.srv, a.log, handlers, renderers, a.sr, a.outbox)
+				ctx, a.cfg, a.bundle, a.database, a.bot, a.srv, a.log, handlers, renderers, a.sr, a.outbox,
+				a.svc.LLMHealth())
 			maintenance = append(maintenance, startJellyfinEvents(ctx, a.jws)...)
 		},
 		cards: func() { unsub = startCards(ctx, a.bot, a.database, a.jrnl, handlers, renderers) },

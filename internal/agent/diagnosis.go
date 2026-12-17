@@ -244,6 +244,8 @@ func parseDiagnosis(argsJSON string, calls []CallRecord) (DiagnosticResult, erro
 	return result, nil
 }
 
+const confidenceLow = "low"
+
 func capDiagnosis(gate Gate, rejected *diagnosisRejectedError) (DiagnosticResult, bool) {
 	gate.Record(CallRecord{Tool: toolCompleteDiagnosis, Status: outcomeInvalid, Err: rejected.Error()})
 	n := 0
@@ -260,7 +262,7 @@ func capDiagnosis(gate Gate, rejected *diagnosisRejectedError) (DiagnosticResult
 		reason += ": " + rejected.Error()
 	}
 	capped := DiagnosticResult{
-		Confidence:       "low",
+		Confidence:       confidenceLow,
 		PrimaryAction:    EscalateManualInvestigation,
 		PrimaryReason:    reason,
 		EscalateAction:   EscalateManualInvestigation,

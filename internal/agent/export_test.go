@@ -229,6 +229,8 @@ func (a *Agent) SetReadinessForTest(timeout, interval time.Duration) {
 
 func (a *Agent) SetSideEffectBoundForTest(d time.Duration) { a.sideBound = d }
 
+func (a *Agent) SetLLMRetryDelaysForTest(delays []time.Duration) { a.retryDelays = delays }
+
 func BoundForTest(s ToolSpec) time.Duration { return s.bound() }
 
 const JournalWriteTimeoutForTest = journalWriteTimeout

@@ -359,6 +359,12 @@ type Agent struct {
 	readyTimeout  time.Duration
 	readyInterval time.Duration
 	sideBound     time.Duration
+	health        *LLMHealth
+	retryDelays   []time.Duration
+}
+
+func (a *Agent) SetLLMHealth(h *LLMHealth) {
+	a.health = h
 }
 
 // New creates an Agent.
@@ -1601,9 +1607,11 @@ func (a *Agent) logTurn(ctx context.Context, incidentID string, round int, msg o
 	)
 }
 
-// llmCall wraps CreateChatCompletion with exponential backoff for transient errors.
 func (a *Agent) llmCall(ctx context.Context, req openai.ChatCompletionRequest) (openai.ChatCompletionResponse, error) {
-	delays := []time.Duration{time.Second, llmRetryDelay2, llmRetryDelay3}
+	delays := a.retryDelays
+	if len(delays) == 0 {
+		delays = []time.Duration{time.Second, llmRetryDelay2, llmRetryDelay3}
+	}
 	var lastErr error
 	for i, delay := range delays {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1621,19 +1629,22 @@ func (a *Agent) llmCall(ctx context.Context, req openai.ChatCompletionRequest) (
 		resp, err := a.llm.CreateChatCompletion(ctx, req)
 		switch {
 		case err != nil:
+			perm, cfgErr, status, msg := classifyLLMError(err)
+			if perm {
+				if cfgErr {
+					ce := &LLMConfigError{
+						Role: LLMRoleAgent, Model: a.model, StatusCode: status, Message: msg, Err: err,
+					}
+					a.health.ReportConfigError(ctx, ce)
+					return openai.ChatCompletionResponse{}, ce
+				}
+				return openai.ChatCompletionResponse{}, fmt.Errorf("llm permanent error (status %d): %w", status, err)
+			}
 			lastErr = err
 		case len(resp.Choices) == 0:
-			// A 200 with no choices is a success as far as the HTTP client is
-			// concerned, so this used to flow straight through to
-			// resp.Choices[0] and panic — in a bare goroutine with no
-			// recover(), taking the whole process down with the dashboard,
-			// the Discord bot and every in-flight verification loop.
-			// OpenRouter returns this shape for upstream provider errors, and
-			// Gemini does on a safety block or an empty MAX_TOKENS finish.
-			// Treated as transient so it uses the existing backoff and then
-			// fails the run honestly.
 			lastErr = errNoChoices
 		default:
+			a.health.RecordSuccess(LLMRoleAgent, a.model)
 			return resp, nil
 		}
 	}

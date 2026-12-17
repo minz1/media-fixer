@@ -137,6 +137,20 @@ func (l *runLoop) exit() RunExit {
 }
 
 func manualFinding(s RunState, err error) *DiagnosticResult {
+	if ce, ok := LLMConfigErrorOf(err); ok {
+		root := fmt.Sprintf("LLM misconfigured (HTTP %d)", ce.StatusCode)
+		if msg := shortLLMMessage(ce.Message); msg != "" {
+			root = fmt.Sprintf("LLM misconfigured (HTTP %d): %s", ce.StatusCode, msg)
+		}
+		return &DiagnosticResult{
+			RootCause:        root,
+			Confidence:       confidenceLow,
+			PrimaryAction:    EscalateManualInvestigation,
+			PrimaryReason:    "Not an incident failure — fix the LLM configuration and click Rerun.",
+			EscalateAction:   EscalateManualInvestigation,
+			RequiresApproval: true,
+		}
+	}
 	root := RunMeta(s).Reason
 	if err != nil && (s == RunLLMFailed || s == RunBatchFailed || s == RunClaimFailed) {
 		root += ": " + err.Error()
@@ -150,7 +164,7 @@ func manualFinding(s RunState, err error) *DiagnosticResult {
 	}
 	return &DiagnosticResult{
 		RootCause:        root,
-		Confidence:       "low",
+		Confidence:       confidenceLow,
 		PrimaryAction:    EscalateManualInvestigation,
 		PrimaryReason:    reason,
 		EscalateAction:   EscalateManualInvestigation,
