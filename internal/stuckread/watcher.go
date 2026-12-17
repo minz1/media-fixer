@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	pollInterval = time.Minute
-	clearPolls   = 2
-	staleAfter   = 3 * pollInterval
+	pollInterval           = time.Minute
+	clearPolls             = 2
+	staleAfter             = 3 * pollInterval
+	mountCollapseThreshold = 3
 )
 
 type Source interface {
@@ -106,18 +107,41 @@ func (w *Watcher) Poll(ctx context.Context) {
 	}
 	now := w.now()
 	stuck := w.track(res.Readers, now)
-	w.recordClear(ctx, stuck, now)
+	stuckMounts := groupStuckMounts(stuck)
+	w.recordClear(ctx, stuck, stuckMounts, now)
 
 	timers, _ := incident.LoadTimers(ctx, w.db)
 	limit := time.Duration(timers.StuckReadMinutes) * time.Minute
 	warned := map[string]bool{}
+	var pending []readyTitle
 	for _, title := range slices.Sorted(maps.Keys(stuck)) {
 		rs := stuck[title]
 		if len(rs) >= timers.StuckReadTasks || w.oldest(rs, now) >= limit {
-			w.handleFinding(ctx, title, rs, now, warned)
+			if w.handleExistingOrDefer(ctx, title, warned) {
+				pending = append(pending, readyTitle{title: title, readers: rs})
+			}
 		}
 	}
+	w.openPending(ctx, pending, now, warned)
 	w.warned = warned
+}
+
+type readyTitle struct {
+	title   string
+	readers []mediaagentapi.StuckReader
+}
+
+func groupStuckMounts(stuck map[string][]mediaagentapi.StuckReader) map[string][]mediaagentapi.StuckReader {
+	mounts := map[string][]mediaagentapi.StuckReader{}
+	for _, rs := range stuck {
+		for _, r := range rs {
+			if m := Mount(r.Path); m != "" {
+				mt := MountTitle(m)
+				mounts[mt] = append(mounts[mt], r)
+			}
+		}
+	}
+	return mounts
 }
 
 func (w *Watcher) track(readers []mediaagentapi.StuckReader, now time.Time) map[string][]mediaagentapi.StuckReader {
@@ -145,7 +169,12 @@ func (w *Watcher) track(readers []mediaagentapi.StuckReader, now time.Time) map[
 	return stuck
 }
 
-func (w *Watcher) recordClear(ctx context.Context, stuck map[string][]mediaagentapi.StuckReader, now time.Time) {
+func (w *Watcher) recordClear(
+	ctx context.Context,
+	stuck map[string][]mediaagentapi.StuckReader,
+	stuckMounts map[string][]mediaagentapi.StuckReader,
+	now time.Time,
+) {
 	w.mu.Lock()
 	if w.failing {
 		w.failing = false
@@ -155,7 +184,9 @@ func (w *Watcher) recordClear(ctx context.Context, stuck map[string][]mediaagent
 	w.okPolls++
 	var cleared []string
 	for title, last := range w.lastStuck {
-		_, still := stuck[title]
+		_, stillTitle := stuck[title]
+		_, stillMount := stuckMounts[title]
+		still := stillTitle || stillMount
 		if !still && last == w.okPolls-1 {
 			w.log.InfoContext(ctx, "stuck read cleared", "title", title)
 		}
@@ -168,6 +199,9 @@ func (w *Watcher) recordClear(ctx context.Context, stuck map[string][]mediaagent
 	}
 	for title := range stuck {
 		w.lastStuck[title] = w.okPolls
+	}
+	for mt := range stuckMounts {
+		w.lastStuck[mt] = w.okPolls
 	}
 	w.mu.Unlock()
 	for _, title := range cleared {
@@ -185,28 +219,86 @@ func (w *Watcher) oldest(rs []mediaagentapi.StuckReader, now time.Time) time.Dur
 	return age
 }
 
-func (w *Watcher) handleFinding(
-	ctx context.Context, title string, rs []mediaagentapi.StuckReader, now time.Time, warned map[string]bool,
-) {
+func (w *Watcher) handleExistingOrDefer(ctx context.Context, title string, warned map[string]bool) bool {
 	inc, err := w.db.FindUnresolvedByTitle(ctx, title)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
-		w.open(ctx, title, rs, now)
+		return true
 	case err != nil:
 		w.log.WarnContext(ctx, "look up stuck-read incident", "title", title, "error", err)
+		return false
 	case inc.What != agent.WhatStuckRead:
-		if !lifecycle.Meta(inc.Status).Active {
-			w.open(ctx, title, rs, now)
-		}
+		return !lifecycle.Meta(inc.Status).Active
 	case inc.Status == db.StatusAgentFixed:
 		w.retryFixed(ctx, inc, warned)
+		return false
+	default:
+		return false
 	}
 }
 
+func (w *Watcher) openPending(ctx context.Context, pending []readyTitle, now time.Time, warned map[string]bool) {
+	byMount := map[string][]readyTitle{}
+	var unmounted []readyTitle
+	for _, item := range pending {
+		m := ""
+		if len(item.readers) > 0 {
+			m = Mount(item.readers[0].Path)
+		}
+		if m == "" {
+			unmounted = append(unmounted, item)
+			continue
+		}
+		byMount[m] = append(byMount[m], item)
+	}
+	for _, item := range unmounted {
+		w.open(ctx, item.title, item.readers, now)
+	}
+	for _, m := range slices.Sorted(maps.Keys(byMount)) {
+		w.openMountGroup(ctx, m, byMount[m], now, warned)
+	}
+}
+
+func (w *Watcher) openMountGroup(
+	ctx context.Context, mount string, items []readyTitle, now time.Time, warned map[string]bool,
+) {
+	mt := MountTitle(mount)
+	inc, err := w.db.FindUnresolvedByTitle(ctx, mt)
+	switch {
+	case err == nil && inc.What == agent.WhatStuckRead:
+		if inc.Status == db.StatusAgentFixed {
+			w.retryFixed(ctx, inc, warned)
+		}
+		return
+	case err != nil && !errors.Is(err, db.ErrNotFound):
+		w.log.WarnContext(ctx, "look up mount stuck-read incident", "title", mt, "error", err)
+		return
+	}
+	if len(items) < mountCollapseThreshold {
+		for _, item := range items {
+			w.open(ctx, item.title, item.readers, now)
+		}
+		return
+	}
+	var titles []string
+	var allReaders []mediaagentapi.StuckReader
+	for _, item := range items {
+		titles = append(titles, item.title)
+		allReaders = append(allReaders, item.readers...)
+	}
+	details := fmt.Sprintf("Mount-wide stuck reads across %d titles (%s):\n%s",
+		len(titles), strings.Join(titles, ", "), w.details(allReaders, now))
+	w.openWithDetails(ctx, mt, details)
+}
+
 func (w *Watcher) open(ctx context.Context, title string, rs []mediaagentapi.StuckReader, now time.Time) {
+	w.openWithDetails(ctx, title, w.details(rs, now))
+}
+
+func (w *Watcher) openWithDetails(ctx context.Context, title, details string) {
 	_, err := w.svc.Handle(ctx, &incident.Report{
 		Source: "media-agent", ReportedBy: "media-agent", What: agent.WhatStuckRead,
-		Title: title, Details: w.details(rs, now),
+		Title: title, Details: details,
 	})
 	if err != nil {
 		w.log.WarnContext(ctx, "open stuck-read incident", "title", title, "error", err)

@@ -359,7 +359,12 @@ func TestWedgeStopsAtSystematicLock(t *testing.T) {
 	wedge := func() []mediaagentapi.StuckReader {
 		var all []mediaagentapi.StuckReader
 		for i := range 8 {
-			all = append(all, three(fmt.Sprintf("T%d", i), 7)...)
+			name := fmt.Sprintf("T%d.mkv", i)
+			for tid := 1; tid <= 3; tid++ {
+				r := rd(name, tid, 7)
+				r.Path = "/srv/other/" + name
+				all = append(all, r)
+			}
 		}
 		return all
 	}
@@ -386,6 +391,62 @@ func TestWedgeStopsAtSystematicLock(t *testing.T) {
 		if inc.Status == db.StatusReopened {
 			t.Fatalf("incident %s was rerun", inc.Title)
 		}
+	}
+}
+
+func TestMountWedgeCollapsesIntoOneIncident(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	wedge := func() []mediaagentapi.StuckReader {
+		var all []mediaagentapi.StuckReader
+		for i := range 8 {
+			all = append(all, three(fmt.Sprintf("T%d", i), 7)...)
+		}
+		return all
+	}
+	h.poll(wedge()...)
+	h.poll(wedge()...)
+	h.svc.Outbox().Flush(t.Context(), time.Now())
+	list := h.incidents()
+	if len(list) != 1 {
+		t.Fatalf("incidents = %d, want 1 mount-level incident", len(list))
+	}
+	inc := list[0]
+	if inc.Title != stuckread.MountTitle("/mnt/decypharr/__all__") {
+		t.Errorf("title = %q, want %q", inc.Title, stuckread.MountTitle("/mnt/decypharr/__all__"))
+	}
+	if h.notif.alertCount() != 0 {
+		t.Errorf("systemic lock alerts = %d, want 0", h.notif.alertCount())
+	}
+	for _, want := range []string{"Mount-wide stuck reads across 8 titles", "T0", "T7"} {
+		if !strings.Contains(inc.Details, want) {
+			t.Errorf("details missing %q: %s", want, inc.Details)
+		}
+	}
+	h.poll(three("T99", 7)...)
+	h.poll(three("T99", 7)...)
+	if len(h.incidents()) != 1 {
+		t.Fatalf("new title on already-wedged mount opened extra incident: %d", len(h.incidents()))
+	}
+}
+
+func TestMountWedgeClearsAfterTwoPolls(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	mt := stuckread.MountTitle("/mnt/decypharr/__all__")
+	wedge := append(append(three("T0", 7), three("T1", 7)...), three("T2", 7)...)
+	h.poll(wedge...)
+	h.poll(wedge...)
+	if got := h.w.Clear(mt); got != incident.ReadStuck {
+		t.Fatalf("Clear(%q) while stuck = %v, want ReadStuck", mt, got)
+	}
+	h.poll()
+	if got := h.w.Clear(mt); got != incident.ReadStuck {
+		t.Fatalf("Clear(%q) after 1 clear poll = %v, want ReadStuck", mt, got)
+	}
+	h.poll()
+	if got := h.w.Clear(mt); got != incident.ReadClear {
+		t.Fatalf("Clear(%q) after 2 clear polls = %v, want ReadClear", mt, got)
 	}
 }
 
