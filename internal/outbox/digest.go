@@ -91,25 +91,27 @@ func formatDigestLine(r db.OutboxRow, publicURL string) string {
 }
 
 func digestSummary(r db.OutboxRow) string {
-	if r.Kind == "card" {
-		var c card.Card
-		if err := json.Unmarshal([]byte(r.Body), &c); err == nil {
-			text := strings.TrimSpace(c.Title)
-			if text == "" {
-				text = strings.TrimSpace(c.Body)
-			}
-			if text != "" {
-				return truncateRunes(strings.Join(strings.Fields(text), " "), maxDigestSummaryLen)
-			}
-		}
+	if r.Kind != "card" {
+		return truncateSummary(r.Key)
 	}
-	return truncateRunes(r.Key, maxDigestSummaryLen)
+	var c card.Card
+	if err := json.Unmarshal([]byte(r.Body), &c); err != nil {
+		return truncateSummary(r.Key)
+	}
+	text := strings.TrimSpace(c.Title)
+	if text == "" {
+		text = strings.TrimSpace(c.Body)
+	}
+	if text == "" {
+		return truncateSummary(r.Key)
+	}
+	return truncateSummary(strings.Join(strings.Fields(text), " "))
 }
 
-func truncateRunes(s string, limit int) string {
+func truncateSummary(s string) string {
 	r := []rune(s)
-	if len(r) <= limit {
+	if len(r) <= maxDigestSummaryLen {
 		return s
 	}
-	return string(r[:limit-1]) + "…"
+	return string(r[:maxDigestSummaryLen-1]) + "…"
 }

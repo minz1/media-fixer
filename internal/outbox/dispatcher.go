@@ -35,11 +35,11 @@ func backoff(attempts int) time.Duration {
 }
 
 type Dispatcher struct {
-	db     *db.DB
-	s      Sender
-	log    *slog.Logger
-	wake   chan struct{}
-	now    func() time.Time
+	db        *db.DB
+	s         Sender
+	log       *slog.Logger
+	wake      chan struct{}
+	now       func() time.Time
 	mu        sync.Mutex
 	failed    func(ctx context.Context, r db.OutboxRow, now time.Time, err error) bool
 	gaveUp    func(ctx context.Context, r db.OutboxRow, now time.Time)
