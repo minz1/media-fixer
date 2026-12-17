@@ -350,16 +350,6 @@ func TestC11_LanguageIsIdentity(t *testing.T) {
 	}
 }
 
-func bazarrReply(id string, res any) (openai.ChatCompletionMessage, openai.ChatCompletionMessage) {
-	fn := openai.FunctionCall{Name: "bazarr_search_subtitles", Arguments: `{}`}
-	call := openai.ChatCompletionMessage{
-		Role:      openai.ChatMessageRoleAssistant,
-		ToolCalls: []openai.ToolCall{{ID: id, Type: openai.ToolTypeFunction, Function: fn}},
-	}
-	body, _ := json.Marshal(res)
-	return call, openai.ChatCompletionMessage{Role: openai.ChatMessageRoleTool, ToolCallID: id, Content: string(body)}
-}
-
 func completeCall(extra map[string]any) openai.ToolCall {
 	args := map[string]any{
 		"root_cause": "x", "confidence": "high", "primary_action": "bazarr", "primary_reason": "x",
@@ -384,13 +374,12 @@ func TestC11_ConcludeCarriesSearch(t *testing.T) {
 		},
 	}
 	var msgs []openai.ChatCompletionMessage
-	c1, r1 := bazarrReply("b1", stored)
-	c2, r2 := bazarrReply("b2", map[string]any{"error": "not run: autonomous actions paused"})
-	msgs = append(msgs, c1, r1, c2, r2)
+	obs := &agent.RunObservations{BazarrSearch: &stored}
 	forged := map[string]any{"found": true, "summary": "forged"}
 	res, err := ag.ConcludeForTest(
 		t.Context(),
 		inc,
+		obs,
 		completeCall(map[string]any{"subtitle_search": forged}),
 		&stubGate{},
 		&msgs,
@@ -451,21 +440,18 @@ func TestC11_SubtitleItemFromSearch(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			inc := &db.Incident{ID: "inc", What: agent.WhatSubtitles, JellyfinItemID: c.incItem, Title: "Show"}
-			var msgs []openai.ChatCompletionMessage
+			obs := &agent.RunObservations{
+				AlignedItems: map[string]bool{},
+				BazarrSearch: c.search,
+			}
 			for _, id := range c.aligned {
-				call, reply := alignCall(id)
-				msgs = append(msgs, call, reply)
+				obs.AlignedItems[id] = true
 			}
-			if c.search != nil {
-				call, reply := bazarrReply("b1", c.search)
-				msgs = append(msgs, call, reply)
-			} else {
-				call, reply := bazarrReply("b0", map[string]any{"error": "not run: repeat"})
-				msgs = append(msgs, call, reply)
-			}
+			var msgs []openai.ChatCompletionMessage
 			res, err := ag.ConcludeForTest(
 				t.Context(),
 				inc,
+				obs,
 				completeCall(map[string]any{"verify_item_id": c.verify}),
 				&stubGate{},
 				&msgs,

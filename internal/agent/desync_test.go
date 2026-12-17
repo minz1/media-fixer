@@ -1,7 +1,6 @@
 package agent_test
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -35,14 +34,6 @@ func TestF40_DesyncReportDetection(t *testing.T) {
 	}
 }
 
-func alignReply(id string, al agent.Alignment) (openai.ChatCompletionMessage, openai.ChatCompletionMessage) {
-	fn := openai.FunctionCall{Name: "stream_alignment", Arguments: `{"item_id":"ep1","language":"en"}`}
-	tc := openai.ToolCall{ID: id, Type: openai.ToolTypeFunction, Function: fn}
-	body, _ := json.Marshal(al)
-	return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, ToolCalls: []openai.ToolCall{tc}},
-		openai.ChatCompletionMessage{Role: openai.ChatMessageRoleTool, ToolCallID: id, Content: string(body)}
-}
-
 func desyncAlignment() agent.Alignment {
 	return agent.Alignment{
 		Path: "/data/library/Show/S01E02.mkv", WantedLanguagePresent: true, UnknownCodecTracks: []int{},
@@ -73,15 +64,14 @@ func TestF40_DesyncReportEscalatesWithStreams(t *testing.T) {
 				Details: c.details,
 			}
 			lifecycletest.Incident(t, database, inc)
-			stale := desyncAlignment()
-			stale.Path = "/stale.mkv"
-			c1, r1 := alignReply("a1", stale)
-			c2, r2 := alignReply("a2", desyncAlignment())
-			c3, r3 := alignReply("a3", agent.Alignment{})
-			r3.Content = `{"error":"jellyfin down"}`
-			msgs := []openai.ChatCompletionMessage{c1, r1, c2, r2, c3, r3}
+			al := desyncAlignment()
+			obs := &agent.RunObservations{
+				AlignedItems: map[string]bool{"ep1": true},
+				Alignment:    &al,
+			}
+			var msgs []openai.ChatCompletionMessage
 			forged := map[string]any{"subtitle_desync": !c.desync, "subtitle_streams": map[string]any{"path": "/x"}}
-			res, err := ag.ConcludeForTest(t.Context(), inc, completeCall(forged), &stubGate{}, &msgs)
+			res, err := ag.ConcludeForTest(t.Context(), inc, obs, completeCall(forged), &stubGate{}, &msgs)
 			if err != nil || res == nil {
 				t.Fatalf("conclude: %v %v", res, err)
 			}

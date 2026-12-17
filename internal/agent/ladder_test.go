@@ -45,16 +45,6 @@ func newLadderAgent(t *testing.T, attempts agent.AttemptHistory) *agent.Agent {
 	return ag
 }
 
-func resyncReply(id string, res any) (openai.ChatCompletionMessage, openai.ChatCompletionMessage) {
-	fn := openai.FunctionCall{Name: "bazarr_resync_subtitle", Arguments: `{}`}
-	call := openai.ChatCompletionMessage{
-		Role:      openai.ChatMessageRoleAssistant,
-		ToolCalls: []openai.ToolCall{{ID: id, Type: openai.ToolTypeFunction, Function: fn}},
-	}
-	body, _ := json.Marshal(res)
-	return call, openai.ChatCompletionMessage{Role: openai.ChatMessageRoleTool, ToolCallID: id, Content: string(body)}
-}
-
 func foundSearch() *agent.BazarrSearchResult {
 	return &agent.BazarrSearchResult{
 		Found: true, Summary: "Downloaded en subtitles: Show.S01E02.en.srt", Path: "/tv/Show.S01E02.en.srt",
@@ -74,18 +64,31 @@ func syncedResync() *agent.BazarrResyncResult {
 	}
 }
 
-func ladderMessages(search, resync any) []openai.ChatCompletionMessage {
-	c0, r0 := alignReply("a1", desyncAlignment())
-	msgs := []openai.ChatCompletionMessage{c0, r0}
+func submittedResync() *agent.BazarrResyncResult {
+	return &agent.BazarrResyncResult{
+		Submitted: true, Status: "started",
+		Summary:  "Started en subtitle resync for Show.S01E02.en.srt; verification will check completion",
+		Language: "en", Path: "/tv/Show.S01E02.en.srt", Target: "ep:42", Baseline: 0,
+		SeriesID: 1, EpisodeID: 42, Title: "Show", Season: 1, Episode: 2,
+	}
+}
+
+func ladderObs(search *agent.BazarrSearchResult, resync *agent.BazarrResyncResult) (*agent.RunObservations, []string) {
+	al := desyncAlignment()
+	obs := &agent.RunObservations{
+		AlignedItems: map[string]bool{"ep1": true},
+		Alignment:    &al,
+		BazarrSearch: search,
+		BazarrResync: resync,
+	}
+	var applied []string
 	if search != nil {
-		c, r := bazarrReply("b1", search)
-		msgs = append(msgs, c, r)
+		applied = append(applied, "bazarr_search_subtitles")
 	}
 	if resync != nil {
-		c, r := resyncReply("r1", resync)
-		msgs = append(msgs, c, r)
+		applied = append(applied, "bazarr_resync_subtitle")
 	}
-	return msgs
+	return obs, applied
 }
 
 type callsGate struct {
@@ -97,21 +100,14 @@ type callsGate struct {
 func (g *callsGate) Calls() []agent.CallRecord { return g.calls }
 
 func concludeLadder(
-	t *testing.T, ag *agent.Agent, inc *db.Incident, msgs []openai.ChatCompletionMessage, extra map[string]any,
+	t *testing.T, ag *agent.Agent, inc *db.Incident, obs *agent.RunObservations, applied []string, extra map[string]any,
 ) *agent.DiagnosticResult {
 	t.Helper()
 	args := map[string]any{"verify_item_id": "ep1"}
 	maps.Copy(args, extra)
-	var applied []string
-	for _, m := range msgs {
-		for _, tc := range m.ToolCalls {
-			if agent.IsAutonomousActionForTest(tc.Function.Name) {
-				applied = append(applied, tc.Function.Name)
-			}
-		}
-	}
 	gate := &callsGate{calls: agent.FixCalls(applied...)}
-	res, err := ag.ConcludeForTest(t.Context(), inc, completeCall(args), gate, &msgs)
+	var msgs []openai.ChatCompletionMessage
+	res, err := ag.ConcludeForTest(t.Context(), inc, obs, completeCall(args), gate, &msgs)
 	if err != nil || res == nil {
 		t.Fatalf("conclude: %v %v", res, err)
 	}
@@ -125,7 +121,8 @@ func desyncIncident() *db.Incident {
 func TestRS5_DesyncSearchFoundStands(t *testing.T) {
 	t.Parallel()
 	ag := newLadderAgent(t, &fakeAttempts{})
-	res := concludeLadder(t, ag, desyncIncident(), ladderMessages(foundSearch(), nil), nil)
+	obs, applied := ladderObs(foundSearch(), nil)
+	res := concludeLadder(t, ag, desyncIncident(), obs, applied, nil)
 	if res.SubtitleDesync || res.Outcome.Kind != agent.DiagnosisDeferredVerify || res.RequiresApproval {
 		t.Fatalf("found search did not stand: desync %v outcome %+v", res.SubtitleDesync, res.Outcome)
 	}
@@ -137,13 +134,43 @@ func TestRS5_DesyncSearchFoundStands(t *testing.T) {
 func TestRS5_DesyncResyncedStands(t *testing.T) {
 	t.Parallel()
 	ag := newLadderAgent(t, &fakeAttempts{})
-	res := concludeLadder(t, ag, desyncIncident(), ladderMessages(missedSearch(), syncedResync()),
-		map[string]any{"verify_after_seconds": 0})
+	obs, applied := ladderObs(missedSearch(), syncedResync())
+	res := concludeLadder(t, ag, desyncIncident(), obs, applied, map[string]any{"verify_after_seconds": 0})
 	if res.SubtitleDesync || strings.HasPrefix(res.PrimaryReason, "Subtitles reported out of sync") {
 		t.Fatalf("synced resync did not stand: %+v", res)
 	}
 	if res.SubtitleResync == nil || !res.SubtitleResync.Synced {
 		t.Errorf("SubtitleResync = %+v", res.SubtitleResync)
+	}
+}
+
+func TestRS5_DesyncSubmittedResyncDefersVerify(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		afterSecs int
+		wantAfter int
+	}{
+		{"model omits verify_after_seconds", 0, 120},
+		{"model sets verify_after_seconds", 180, 180},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ag := newLadderAgent(t, &fakeAttempts{})
+			obs, applied := ladderObs(missedSearch(), submittedResync())
+			res := concludeLadder(t, ag, desyncIncident(), obs, applied,
+				map[string]any{"verify_after_seconds": tc.afterSecs})
+			if res.SubtitleDesync || res.RequiresApproval {
+				t.Fatalf("submitted resync did not stand: %+v", res)
+			}
+			if res.Outcome.Kind != agent.DiagnosisDeferredVerify || res.VerifyAfterSeconds != tc.wantAfter {
+				t.Fatalf("outcome=%+v verify_after=%d, want deferred %d",
+					res.Outcome, res.VerifyAfterSeconds, tc.wantAfter)
+			}
+			if res.SubtitleResync == nil || !res.SubtitleResync.Submitted || res.SubtitleResync.Target != "ep:42" {
+				t.Errorf("SubtitleResync = %+v", res.SubtitleResync)
+			}
+		})
 	}
 }
 
@@ -156,9 +183,10 @@ func TestRS5_FixNowWithoutRungEscalates(t *testing.T) {
 	failed := syncedResync()
 	failed.Synced = false
 	for _, c := range []struct {
-		name           string
-		search, resync any
-		extra          map[string]any
+		name   string
+		search *agent.BazarrSearchResult
+		resync *agent.BazarrResyncResult
+		extra  map[string]any
 	}{
 		{name: "no rung reply"},
 		{name: "search not found only", search: missedSearch()},
@@ -173,7 +201,8 @@ func TestRS5_FixNowWithoutRungEscalates(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			ag := newLadderAgent(t, &fakeAttempts{})
-			res := concludeLadder(t, ag, desyncIncident(), ladderMessages(c.search, c.resync), c.extra)
+			obs, applied := ladderObs(c.search, c.resync)
+			res := concludeLadder(t, ag, desyncIncident(), obs, applied, c.extra)
 			checkDesync(t, res, true)
 			if c.extra != nil && res.SubtitleResync != nil {
 				t.Errorf("forged SubtitleResync kept: %+v", res.SubtitleResync)
@@ -213,7 +242,8 @@ func TestRS5_ReReportSkipsSearch(t *testing.T) {
 				IncidentID: c.incident, Tool: "bazarr_search_subtitles", At: time.Now().Add(-c.ago), Params: params,
 			}}}
 			ag := newLadderAgent(t, hist)
-			res := concludeLadder(t, ag, desyncIncident(), ladderMessages(foundSearch(), nil), nil)
+			obs, applied := ladderObs(foundSearch(), nil)
+			res := concludeLadder(t, ag, desyncIncident(), obs, applied, nil)
 			if res.SubtitleDesync != c.escalated {
 				t.Fatalf("SubtitleDesync = %v, want %v", res.SubtitleDesync, c.escalated)
 			}
@@ -226,7 +256,8 @@ func TestRS5_ModelEscalationStands(t *testing.T) {
 	ag := newLadderAgent(t, &fakeAttempts{})
 	failed := syncedResync()
 	failed.Synced = false
-	res := concludeLadder(t, ag, desyncIncident(), ladderMessages(missedSearch(), failed), map[string]any{
+	obs, applied := ladderObs(missedSearch(), failed)
+	res := concludeLadder(t, ag, desyncIncident(), obs, applied, map[string]any{
 		"requires_approval": true, "escalate_action": "manual_investigation", "verify_after_seconds": 0,
 	})
 	checkDesync(t, res, true)
@@ -240,8 +271,8 @@ func TestRS5_ResyncVouchesItem(t *testing.T) {
 	ag := newLadderAgent(t, &fakeAttempts{})
 	inc := &db.Incident{ID: "inc", What: agent.WhatSubtitles, Title: "Show", JellyfinItemID: "s1",
 		Details: "no english subs"}
-	c, r := resyncReply("r1", syncedResync())
-	res := concludeLadder(t, ag, inc, []openai.ChatCompletionMessage{c, r}, nil)
+	obs := &agent.RunObservations{BazarrResync: submittedResync()}
+	res := concludeLadder(t, ag, inc, obs, []string{"bazarr_resync_subtitle"}, nil)
 	if res.SubtitleItemID != "ep1" {
 		t.Errorf("SubtitleItemID = %q, want ep1", res.SubtitleItemID)
 	}
@@ -273,6 +304,7 @@ func TestRS5_PromptLadder(t *testing.T) {
 func TestRS5_UnknownHistoryEscalates(t *testing.T) {
 	t.Parallel()
 	ag := newLadderAgent(t, nil)
-	res := concludeLadder(t, ag, desyncIncident(), ladderMessages(foundSearch(), nil), nil)
+	obs, applied := ladderObs(foundSearch(), nil)
+	res := concludeLadder(t, ag, desyncIncident(), obs, applied, nil)
 	checkDesync(t, res, true)
 }

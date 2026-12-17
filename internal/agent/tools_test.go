@@ -578,6 +578,61 @@ func TestCheckPendingOutcome_QueueMatch_ReportsStageAndProgress(t *testing.T) {
 	}
 }
 
+func TestCheckPendingOutcome_TVMatchesByEpisodeID(t *testing.T) {
+	t.Parallel()
+	srv, rec := newArrStatusFixtureServer(t)
+	defer srv.Close()
+	a := agent.New(
+		nil,
+		"",
+		&agent.Dispatcher{Sonarr: client.NewArr(srv.URL, "key")},
+		nil,
+		nil,
+		slog.New(slog.DiscardHandler),
+	)
+
+	rec.SetQueue([]client.QueueRecord{
+		{SeriesID: 42, EpisodeID: 901, Status: "downloading", Size: 1000, SizeLeft: 900},
+	})
+	obs, err := a.CheckPendingOutcome(t.Context(), &db.PendingOutcome{
+		MediaType: "tv", Title: "Rick and Morty", Season: 9, Episode: 9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.HasFile || obs.QueueStage != "" {
+		t.Fatalf("different episode of same series matched: %+v", obs)
+	}
+
+	rec.SetQueue([]client.QueueRecord{
+		{SeriesID: 42, EpisodeID: 901, Status: "downloading", Size: 1000, SizeLeft: 900},
+		{SeriesID: 42, EpisodeID: 903, Status: "downloading", Size: 1000, SizeLeft: 400},
+	})
+	obs, err = a.CheckPendingOutcome(t.Context(), &db.PendingOutcome{
+		MediaType: "tv", Title: "Rick and Morty", Season: 9, Episode: 9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantPct = 60.0
+	if obs.QueueStage != "downloading" || obs.ProgressPct != wantPct {
+		t.Fatalf("target episode obs = %+v, want downloading at 60%%", obs)
+	}
+
+	rec.SetQueue([]client.QueueRecord{
+		{SeriesID: 42, EpisodeID: 901, Status: "queued", Size: 1000, SizeLeft: 1000},
+	})
+	obs, err = a.CheckPendingOutcome(t.Context(), &db.PendingOutcome{
+		MediaType: "tv", Title: "Rick and Morty", Season: 9, Episode: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.QueueStage != "queued" {
+		t.Fatalf("season-level tracking obs = %+v, want queued", obs)
+	}
+}
+
 // TestCheckPendingOutcome_NoMatchingQueueItem confirms an empty (or
 // non-matching) queue reports neither HasFile nor a QueueStage — the "still
 // waiting, nothing to report yet" case the sweeper's grace-period logic

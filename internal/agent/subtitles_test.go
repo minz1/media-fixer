@@ -243,15 +243,6 @@ func newItemJellyfin(t *testing.T, items map[string]client.ItemInfo) *agent.Agen
 	return ag
 }
 
-func alignCall(itemID string) (openai.ChatCompletionMessage, openai.ChatCompletionMessage) {
-	id := "a-" + itemID
-	fn := openai.FunctionCall{Name: "stream_alignment", Arguments: `{"item_id":"` + itemID + `","language":"en"}`}
-	tc := openai.ToolCall{ID: id, Type: openai.ToolTypeFunction, Function: fn}
-	call := openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, ToolCalls: []openai.ToolCall{tc}}
-	reply := openai.ChatCompletionMessage{Role: openai.ChatMessageRoleTool, ToolCallID: id, Content: `{"streams":[]}`}
-	return call, reply
-}
-
 func TestB6_SubtitleItemResolution(t *testing.T) {
 	t.Parallel()
 	items := map[string]client.ItemInfo{
@@ -266,31 +257,25 @@ func TestB6_SubtitleItemResolution(t *testing.T) {
 		incItem string
 		verify  string
 		aligned []string
-		errored []string
 		want    string
 	}
 	for _, c := range []tc{
-		{"episode incident wins over the model", "ep1", "ep2", nil, nil, "ep1"},
-		{"series incident, aligned episode", "s1", "ep1", []string{"ep1"}, nil, "ep1"},
-		{"series incident, sibling not aligned", "s1", "ep2", []string{"ep1"}, nil, ""},
-		{"series incident, other series episode", "s1", "other", []string{"other"}, nil, ""},
-		{"series incident, errored alignment", "s1", "ep1", nil, []string{"ep1"}, ""},
-		{"empty incident, aligned episode", "", "ep1", []string{"ep1"}, nil, "ep1"},
-		{"empty incident, other episode", "", "ep2", []string{"ep1"}, nil, ""},
+		{"episode incident wins over the model", "ep1", "ep2", nil, "ep1"},
+		{"series incident, aligned episode", "s1", "ep1", []string{"ep1"}, "ep1"},
+		{"series incident, sibling not aligned", "s1", "ep2", []string{"ep1"}, ""},
+		{"series incident, other series episode", "s1", "other", []string{"other"}, ""},
+		{"series incident, no successful alignment", "s1", "ep1", nil, ""},
+		{"empty incident, aligned episode", "", "ep1", []string{"ep1"}, "ep1"},
+		{"empty incident, other episode", "", "ep2", []string{"ep1"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			inc := &db.Incident{ID: "inc", What: agent.WhatSubtitles, JellyfinItemID: c.incItem, Title: "Show"}
-			var msgs []openai.ChatCompletionMessage
+			obs := &agent.RunObservations{AlignedItems: map[string]bool{}}
 			for _, id := range c.aligned {
-				call, reply := alignCall(id)
-				msgs = append(msgs, call, reply)
+				obs.AlignedItems[id] = true
 			}
-			for _, id := range c.errored {
-				call, reply := alignCall(id)
-				reply.Content = `{"error":"boom"}`
-				msgs = append(msgs, call, reply)
-			}
+			var msgs []openai.ChatCompletionMessage
 			args, _ := json.Marshal(map[string]any{
 				"root_cause": "x", "confidence": "high", "primary_action": "bazarr", "primary_reason": "x",
 				"verify_after_seconds": 60, "verify_item_id": c.verify, "subtitle_item_id": "forged",
@@ -298,7 +283,7 @@ func TestB6_SubtitleItemResolution(t *testing.T) {
 			})
 			fn := openai.FunctionCall{Name: "complete_diagnosis", Arguments: string(args)}
 			call := openai.ToolCall{ID: "cd", Function: fn}
-			res, err := ag.ConcludeForTest(t.Context(), inc, call, &stubGate{}, &msgs)
+			res, err := ag.ConcludeForTest(t.Context(), inc, obs, call, &stubGate{}, &msgs)
 			if err != nil || res == nil {
 				t.Fatalf("conclude: %v %v", res, err)
 			}
@@ -323,7 +308,7 @@ func TestB6_NoUsableLanguageResolvesNoItem(t *testing.T) {
 			Function: openai.FunctionCall{Name: "complete_diagnosis", Arguments: string(args)},
 		}
 		var msgs []openai.ChatCompletionMessage
-		res, err := ag.ConcludeForTest(t.Context(), inc, call, &stubGate{}, &msgs)
+		res, err := ag.ConcludeForTest(t.Context(), inc, nil, call, &stubGate{}, &msgs)
 		if err != nil || res == nil {
 			t.Fatalf("conclude %q: %v %v", lang, res, err)
 		}

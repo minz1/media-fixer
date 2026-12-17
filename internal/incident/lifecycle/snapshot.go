@@ -46,14 +46,25 @@ func (f Finding) Escalatable() bool {
 type VerifyKind string
 
 const (
-	VerifyGeneric   VerifyKind = "generic"
-	VerifyStuckRead VerifyKind = "stuck_read"
-	VerifySubtitles VerifyKind = "subtitles"
+	VerifyGeneric        VerifyKind = "generic"
+	VerifyStuckRead      VerifyKind = "stuck_read"
+	VerifySubtitles      VerifyKind = "subtitles"
+	VerifySubtitleResync VerifyKind = "subtitle_resync"
 )
 
 type Verify struct {
 	ChecksLeft int
 	Spec       VerifySpec
+}
+
+type ResyncVerify struct {
+	TargetKey string `json:"target_key"`
+	Path      string `json:"path"`
+	Baseline  int    `json:"baseline"`
+	Movie     bool   `json:"movie,omitempty"`
+	SeriesID  int    `json:"series_id,omitempty"`
+	EpisodeID int    `json:"episode_id,omitempty"`
+	MovieID   int    `json:"movie_id,omitempty"`
 }
 
 type VerifySpec struct {
@@ -62,6 +73,7 @@ type VerifySpec struct {
 	PreFix         json.RawMessage `json:"pre,omitempty"`
 	Language       string          `json:"language,omitempty"`
 	SubtitleItemID string          `json:"subtitle_item_id,omitempty"`
+	Resync         *ResyncVerify   `json:"resync,omitempty"`
 	Action         string          `json:"action,omitempty"`
 	ETAMinutes     int             `json:"eta_minutes,omitempty"`
 	Extensions     int             `json:"extensions"`
@@ -145,6 +157,10 @@ func (s Snapshot) Clone() Snapshot {
 	n := s
 	if s.Verify != nil {
 		v := *s.Verify
+		if v.Spec.Resync != nil {
+			r := *v.Spec.Resync
+			v.Spec.Resync = &r
+		}
 		n.Verify = &v
 	}
 	if s.Download != nil {

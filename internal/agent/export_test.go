@@ -279,10 +279,13 @@ func DetectLanguageForTest(text string) string { return detectLanguage(text) }
 
 func CueLinesForTest(srt string, n int) []string { return cueLines(srt, n) }
 
+type RunObservations = runObservations
+
 func (a *Agent) ConcludeForTest(
-	ctx context.Context, inc *db.Incident, call openai.ToolCall, gate Gate, messages *[]openai.ChatCompletionMessage,
+	ctx context.Context, inc *db.Incident, obs *RunObservations, call openai.ToolCall, gate Gate,
+	messages *[]openai.ChatCompletionMessage,
 ) (*DiagnosticResult, error) {
-	ev, result := a.conclude(ctx, inc, nil, call, gate, messages)
+	ev, result := a.conclude(ctx, inc, nil, obs, call, gate, messages)
 	return result, ev.err
 }
 
@@ -302,10 +305,6 @@ func (d *Dispatcher) CallScopedPolledForTest(
 	ctx context.Context, what string, g Gate, every, total time.Duration, name string, args map[string]any,
 ) (any, error) {
 	return d.call(ctx, &toolCall{scope: Scope{What: what}, gate: g, pollEvery: every, pollFor: total}, name, args)
-}
-
-func LastBazarrResyncForTest(m []openai.ChatCompletionMessage) *BazarrResyncResult {
-	return lastBazarrResync(m)
 }
 
 func (d *Dispatcher) CallDesyncSearchForTest(

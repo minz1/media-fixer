@@ -312,6 +312,8 @@ func firstVerifyDelay(spec VerifySpec, after time.Duration, l Limits) time.Durat
 	return d
 }
 
+const resyncVerifyChecks = 10
+
 func startVerify(next Snapshot, o Outcome, now time.Time) (Decision, error) {
 	enter(&next, Verifying)
 	next.NextCheck = now.Add(firstVerifyDelay(o.Spec, o.After, next.In.Limits))
@@ -319,7 +321,11 @@ func startVerify(next Snapshot, o Outcome, now time.Time) (Decision, error) {
 	if spec.Kind == VerifyStuckRead {
 		spec.VerifyEnteredAt = now
 	}
-	next.Verify = &Verify{ChecksLeft: max(next.In.Limits.VerifyChecks, 1), Spec: spec}
+	checks := max(next.In.Limits.VerifyChecks, 1)
+	if spec.Kind == VerifySubtitleResync {
+		checks = max(checks, resyncVerifyChecks)
+	}
+	next.Verify = &Verify{ChecksLeft: checks, Spec: spec}
 	gen := bump(&next)
 	return moved(next, check(gen, &next.Verify.Spec.CheckSeq, next.NextCheck, CheckVerify))
 }

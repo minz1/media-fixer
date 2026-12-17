@@ -40,6 +40,11 @@ func (s *Server) handleBazarrWebhook(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxBazarrBodyBytes))
 	if key := bazarrKey(r); key != "" {
 		s.bazarrWaits.Notify(key)
+		if s.svc != nil {
+			if err := s.svc.WakeBazarrResync(r.Context(), key); err != nil {
+				s.log.WarnContext(r.Context(), "wake bazarr resync", "key", key, "error", err)
+			}
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -80,6 +80,11 @@ func checkSchedule(s Snapshot) error {
 	if ext < 0 || (limit > 0 && ext > limit) {
 		return fmt.Errorf("I8: %d extensions", ext)
 	}
+	if s.Verify.Spec.Kind == VerifySubtitleResync {
+		if r := s.Verify.Spec.Resync; r == nil || r.TargetKey == "" || r.Path == "" {
+			return errors.New("I8: subtitle_resync without target or path")
+		}
+	}
 	return nil
 }
 

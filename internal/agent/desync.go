@@ -2,12 +2,9 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"regexp"
 	"strings"
 	"time"
-
-	openai "github.com/sashabaranov/go-openai"
 
 	"github.com/minz1/mediafixer/internal/client"
 )
@@ -19,28 +16,6 @@ var desyncPattern = regexp.MustCompile(
 )
 
 func IsDesyncReport(text string) bool { return desyncPattern.MatchString(text) }
-
-func lastAlignment(messages []openai.ChatCompletionMessage) *Alignment {
-	calls := map[string]bool{}
-	var last *Alignment
-	for _, m := range messages {
-		for _, tc := range m.ToolCalls {
-			calls[tc.ID] = calls[tc.ID] || tc.Function.Name == toolStreamAlignment
-		}
-		if m.Role != openai.ChatMessageRoleTool || !calls[m.ToolCallID] {
-			continue
-		}
-		var probe map[string]json.RawMessage
-		if json.Unmarshal([]byte(m.Content), &probe) != nil || probe[keyError] != nil {
-			continue
-		}
-		var al Alignment
-		if json.Unmarshal([]byte(m.Content), &al) == nil {
-			last = &al
-		}
-	}
-	return last
-}
 
 func escalateDesync(result *DiagnosticResult, streams *Alignment) {
 	result.SubtitleDesync = true
@@ -66,7 +41,7 @@ func (a *Agent) ladderSucceeded(
 		return false
 	}
 	movie := info.Type == itemMovie
-	if resync != nil && resync.Synced && sameLanguage(resync.Language, want) &&
+	if resync != nil && (resync.Synced || resync.Submitted) && sameLanguage(resync.Language, want) &&
 		(movie && resync.coversMovie(info) || !movie && resync.coversEpisode(info)) {
 		return true
 	}

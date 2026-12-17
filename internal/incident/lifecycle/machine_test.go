@@ -1,6 +1,7 @@
 package lifecycle_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -292,5 +293,75 @@ func TestDownload_StageNeverFromQueueStatus(t *testing.T) {
 				t.Errorf("queue status %q not kept: %q", status, d.Next.Download.QueueStatus)
 			}
 		}
+	}
+}
+
+func TestVerifySubtitleResync_ChecksAndCloneAndValidate(t *testing.T) {
+	t.Parallel()
+	spec := lifecycle.VerifySpec{
+		Kind:           lifecycle.VerifySubtitleResync,
+		ItemID:         "ep1",
+		Language:       "eng",
+		SubtitleItemID: "ep1",
+		Resync: &lifecycle.ResyncVerify{
+			TargetKey: "ep:42",
+			Path:      "/tv/Show.S01E02.en.srt",
+			Baseline:  1,
+			SeriesID:  1,
+			EpisodeID: 42,
+		},
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip lifecycle.VerifySpec
+	if err = json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrip.Resync == nil || roundTrip.Resync.TargetKey != "ep:42" || roundTrip.Resync.Baseline != 1 {
+		t.Fatalf("roundTrip = %+v", roundTrip)
+	}
+
+	const wantMinChecks = 10
+	cur := snap(lifecycle.Investigating)
+	d, err := apply(cur, tev{ev: lifecycle.Event{
+		Kind: lifecycle.RunFinished,
+		Outcome: lifecycle.Outcome{
+			Kind:  lifecycle.OutcomeVerify,
+			Spec:  spec,
+			After: time.Minute,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Next.Verify == nil || d.Next.Verify.ChecksLeft < wantMinChecks {
+		t.Fatalf("Verify = %+v, want >= %d checks", d.Next.Verify, wantMinChecks)
+	}
+	if err = lifecycle.Check(d.Next); err != nil {
+		t.Fatalf("Check(valid resync): %v", err)
+	}
+
+	cloned := d.Next.Clone()
+	cloned.Verify.Spec.Resync.TargetKey = "ep:99"
+	if d.Next.Verify.Spec.Resync.TargetKey != "ep:42" {
+		t.Fatalf("Clone aliased Resync: %+v", d.Next.Verify.Spec.Resync)
+	}
+
+	bad := d.Next.Clone()
+	bad.Verify.Spec.Resync = nil
+	if err = lifecycle.Check(bad); err == nil {
+		t.Error("Check accepted VerifySubtitleResync with nil Resync")
+	}
+	bad = d.Next.Clone()
+	bad.Verify.Spec.Resync.TargetKey = ""
+	if err = lifecycle.Check(bad); err == nil {
+		t.Error("Check accepted VerifySubtitleResync with empty TargetKey")
+	}
+	bad = d.Next.Clone()
+	bad.Verify.Spec.Resync.Path = ""
+	if err = lifecycle.Check(bad); err == nil {
+		t.Error("Check accepted VerifySubtitleResync with empty Path")
 	}
 }

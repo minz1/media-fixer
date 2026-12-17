@@ -2,7 +2,9 @@ package agent_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,14 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
-
-	openai "github.com/sashabaranov/go-openai"
 
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mediafixer/internal/mediaagentapi"
 )
 
 const (
@@ -182,24 +184,29 @@ func runResync(
 	return res, nil
 }
 
-func TestRS4_SyncsOneSidecar(t *testing.T) {
+func TestRS4_SubmitsAsyncWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	f := newResyncFake()
+	f.hist = func(int) (int, string) { return http.StatusOK, historyBody(syncedRow) }
 	g := &holdGate{f: f}
 	disp := newResyncDisp(t, f, &fakeAttempts{})
-	res, err := runResync(t.Context(), t, disp, g, agent.WhatSubtitles, resyncArgs(), 2*time.Second)
+	res, err := runResync(t.Context(), t, disp, g, agent.WhatSubtitles, resyncArgs(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Synced || res.Offset != "+2.3 s" || res.Language != "en" || res.Path != "/tv/Show.S01E02.en.srt" ||
-		res.Summary != "Resynced en subtitles to the audio (offset +2.3 s)" {
+	if !res.Submitted || res.Status != "started" || res.Synced || res.Language != "en" ||
+		res.Path != "/tv/Show.S01E02.en.srt" || res.Target != "ep:42" || res.Baseline != 1 ||
+		res.SeriesID != 1 || res.EpisodeID != 42 {
 		t.Fatalf("res %+v", res)
 	}
 	if res.Title != "Show" || res.Season != 1 || res.Episode != 2 || res.Movie {
 		t.Errorf("target %+v", res)
 	}
-	if ev := f.eventList(); !slices.Equal(ev, []string{"hold", "act", "patch"}) {
-		t.Errorf("events %v, want hold, act, then one patch", ev)
+	if f.history != 1 {
+		t.Errorf("history reads = %d, want 1 (baseline only)", f.history)
+	}
+	if ev := f.eventList(); !slices.Equal(ev, []string{"act", "patch"}) {
+		t.Errorf("events %v, want act then patch (no hold)", ev)
 	}
 	q := f.patches[0]
 	if q.Get("action") != "sync" || q.Get("path") != "/tv/Show.S01E02.en.srt" || q.Get("type") != "episode" ||
@@ -214,7 +221,7 @@ func TestRS4_PicksNonHI(t *testing.T) {
 	f.subs = enHISrt + "," + enSrt
 	disp := newResyncDisp(t, f, &fakeAttempts{})
 	res, err := runResync(t.Context(), t, disp, &holdGate{f: f}, agent.WhatSubtitles, resyncArgs(), 2*time.Second)
-	if err != nil || res.Path != "/tv/Show.S01E02.en.srt" || f.patches[0].Get("hi") != "false" {
+	if err != nil || !res.Submitted || res.Path != "/tv/Show.S01E02.en.srt" || f.patches[0].Get("hi") != "false" {
 		t.Fatalf("res %+v err %v", res, err)
 	}
 }
@@ -338,51 +345,6 @@ func TestRS4_GuardCountsEveryAttempt(t *testing.T) {
 	}
 }
 
-func TestRS4_OldRowDoesNotCount(t *testing.T) {
-	t.Parallel()
-	f := newResyncFake()
-	f.hist = func(int) (int, string) { return http.StatusOK, historyBody(syncedRow) }
-	disp := newResyncDisp(t, f, &fakeAttempts{})
-	res, err := runResync(t.Context(), t, disp, &holdGate{f: f}, agent.WhatSubtitles, resyncArgs(), 60*time.Millisecond)
-	if err != nil || res.Synced {
-		t.Fatalf("res %+v err %v", res, err)
-	}
-}
-
-func TestRS4_NoRowTimesOut(t *testing.T) {
-	t.Parallel()
-	f := newResyncFake()
-	f.hist = historyGrowsAt(1 << 30)
-	disp := newResyncDisp(t, f, &fakeAttempts{})
-	res, err := runResync(t.Context(), t, disp, &holdGate{f: f}, agent.WhatSubtitles, resyncArgs(), 60*time.Millisecond)
-	if err != nil || res.Synced || f.patchCount() != 1 {
-		t.Fatalf("res %+v err %v patches %d", res, err, f.patchCount())
-	}
-	if !strings.HasPrefix(res.Summary, "Bazarr did not report a finished sync of Show.S01E02.en.srt in") ||
-		!strings.Contains(res.Summary, "Bazarr may still finish later and rewrite the file") {
-		t.Errorf("summary %q", res.Summary)
-	}
-}
-
-func TestRS4_HistoryReadErrorKeepsPolling(t *testing.T) {
-	t.Parallel()
-	f := newResyncFake()
-	f.hist = func(read int) (int, string) {
-		switch read {
-		case 1:
-			return http.StatusOK, historyBody()
-		case 2:
-			return http.StatusInternalServerError, ""
-		}
-		return http.StatusOK, historyBody(syncedRow)
-	}
-	disp := newResyncDisp(t, f, &fakeAttempts{})
-	res, err := runResync(t.Context(), t, disp, &holdGate{f: f}, agent.WhatSubtitles, resyncArgs(), 2*time.Second)
-	if err != nil || !res.Synced {
-		t.Fatalf("res %+v err %v", res, err)
-	}
-}
-
 func TestRS4_PatchError(t *testing.T) {
 	t.Parallel()
 	f := newResyncFake()
@@ -394,31 +356,6 @@ func TestRS4_PatchError(t *testing.T) {
 	}
 }
 
-func TestRS4_SupersedeEndsWait(t *testing.T) {
-	t.Parallel()
-	f := newResyncFake()
-	f.hist = historyGrowsAt(1 << 30)
-	disp := newResyncDisp(t, f, &fakeAttempts{})
-	ctx, cancel := context.WithCancel(t.Context())
-	errc := make(chan error, 1)
-	go func() {
-		_, err := runResync(ctx, t, disp, &holdGate{f: f}, agent.WhatSubtitles, resyncArgs(), time.Hour)
-		errc <- err
-	}()
-	for f.patchCount() == 0 {
-		time.Sleep(time.Millisecond)
-	}
-	cancel()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, context.Canceled) || f.patchCount() != 1 {
-			t.Fatalf("err %v patches %d", err, f.patchCount())
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the wait did not end on cancel")
-	}
-}
-
 func TestRS4_Movie(t *testing.T) {
 	t.Parallel()
 	f := newResyncFake()
@@ -427,7 +364,8 @@ func TestRS4_Movie(t *testing.T) {
 	disp := newResyncDisp(t, f, &fakeAttempts{})
 	args := map[string]any{"media_type": "movie", "title": "Film", "language": "en"}
 	res, err := runResync(t.Context(), t, disp, &holdGate{f: f}, agent.WhatSubtitles, args, 2*time.Second)
-	if err != nil || !res.Synced || !res.Movie || res.Title != "Film" {
+	if err != nil || !res.Submitted || !res.Movie || res.Title != "Film" ||
+		res.Target != "movie:9" || res.MovieID != 9 {
 		t.Fatalf("res %+v err %v", res, err)
 	}
 	if q := f.patches[0]; q.Get("type") != "movie" || q.Get("id") != "9" {
@@ -435,27 +373,213 @@ func TestRS4_Movie(t *testing.T) {
 	}
 }
 
-func TestRS4_LastResync(t *testing.T) {
+func newVerifyResyncAgent(
+	t *testing.T, histStatus int, histRows []string, srt string,
+) (*agent.Agent, *atomic.Value, *atomic.Int32) {
+	t.Helper()
+	var histPath atomic.Value
+	bz := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		histPath.Store(r.URL.Path)
+		w.WriteHeader(histStatus)
+		_, _ = w.Write([]byte(historyBody(histRows...)))
+	}))
+	t.Cleanup(bz.Close)
+	var jfHits atomic.Int32
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"Id": "admin-1"}})
+		case strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
+			jfHits.Add(1)
+			_ = json.NewEncoder(w).Encode(client.PlaybackInfoResult{MediaSources: []client.MediaSource{{
+				ID: "src1", Size: 1 << 30, MediaStreams: []client.MediaStream{
+					{Index: 5, Type: "Subtitle", Language: "eng", IsExternal: true},
+				},
+			}}})
+		default:
+			_, _ = w.Write([]byte(srt))
+		}
+	}))
+	t.Cleanup(jf.Close)
+	disp := &agent.Dispatcher{
+		Bazarr:   client.NewBazarr(bz.URL, "k"),
+		Jellyfin: client.NewJellyfin(jf.URL, "k"),
+	}
+	return agent.New(nil, "", disp, nil, nil, slog.New(slog.DiscardHandler)), &histPath, &jfHits
+}
+
+func TestRS4_VerifyResync(t *testing.T) {
 	t.Parallel()
-	call := func(id, name string) openai.ChatCompletionMessage {
-		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, ToolCalls: []openai.ToolCall{{
-			ID: id, Function: openai.FunctionCall{Name: name},
-		}}}
+	for _, tc := range []struct {
+		name       string
+		histStatus int
+		histRows   []string
+		baseline   int
+		srt        string
+		movie      bool
+		want       agent.ResyncProbe
+		wantJF     bool
+	}{
+		{
+			name:       "history advanced and subtitle extracts",
+			histStatus: http.StatusOK,
+			histRows:   []string{syncedRow},
+			baseline:   0,
+			srt:        srtBody(4),
+			want:       agent.ResyncFixed,
+			wantJF:     true,
+		},
+		{
+			name:       "old row does not count",
+			histStatus: http.StatusOK,
+			histRows:   []string{syncedRow},
+			baseline:   1,
+			srt:        srtBody(4),
+			want:       agent.ResyncNotYet,
+			wantJF:     false,
+		},
+		{
+			name:       "history advanced but subtitle extraction fails",
+			histStatus: http.StatusOK,
+			histRows:   []string{syncedRow},
+			baseline:   0,
+			srt:        srtBody(1),
+			want:       agent.ResyncNotYet,
+			wantJF:     true,
+		},
+		{
+			name:       "history read error returns unknown",
+			histStatus: http.StatusInternalServerError,
+			baseline:   0,
+			srt:        srtBody(4),
+			want:       agent.ResyncUnknown,
+			wantJF:     false,
+		},
+		{
+			name:       "movie history advanced and subtitle extracts",
+			histStatus: http.StatusOK,
+			histRows:   []string{syncedRow},
+			baseline:   0,
+			srt:        srtBody(4),
+			movie:      true,
+			want:       agent.ResyncFixed,
+			wantJF:     true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ag, histPath, jfHits := newVerifyResyncAgent(t, tc.histStatus, tc.histRows, tc.srt)
+			target := client.BazarrTarget{SeriesID: 1, EpisodeID: 42}
+			wantPath := "/api/episodes/history"
+			if tc.movie {
+				target = client.BazarrTarget{Movie: true, MovieID: 9}
+				wantPath = "/api/movies/history"
+			}
+			got := ag.VerifyResync(t.Context(), agent.ResyncCheck{
+				Target:   target,
+				Path:     "/tv/Show.S01E02.en.srt",
+				Baseline: tc.baseline,
+				ItemID:   "ep1",
+				Language: "en",
+			})
+			if got != tc.want {
+				t.Fatalf("VerifyResync = %q, want %q", got, tc.want)
+			}
+			if p, _ := histPath.Load().(string); p != wantPath {
+				t.Errorf("history path = %q, want %q", p, wantPath)
+			}
+			if (jfHits.Load() > 0) != tc.wantJF {
+				t.Errorf("jf hits = %d, wantJF = %v", jfHits.Load(), tc.wantJF)
+			}
+		})
 	}
-	reply := func(id, body string) openai.ChatCompletionMessage {
-		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleTool, ToolCallID: id, Content: body}
+}
+
+func TestRS4_RunTracksTypedSubtitleObservations(t *testing.T) {
+	t.Parallel()
+	const failProbeCall = 2
+	f := newResyncFake()
+	f.hist = func(int) (int, string) { return http.StatusOK, historyBody() }
+	bz := httptest.NewServer(http.HandlerFunc(f.bazarr))
+	t.Cleanup(bz.Close)
+	arr := httptest.NewServer(http.HandlerFunc(f.arr))
+	t.Cleanup(arr.Close)
+
+	var probeCalls atomic.Int32
+	ma := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/probe-streams" {
+			if probeCalls.Add(1) == failProbeCall {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(mediaagentapi.ProbeResult{
+				Streams: []mediaagentapi.ProbeStream{
+					{Index: 0, CodecType: "video", CodecName: "h264"},
+					{Index: 1, CodecType: "subtitle", CodecName: "subrip", Language: "eng"},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(ma.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"Id": "admin-1"}})
+		case r.URL.Path == "/Items":
+			it := client.ItemInfo{ID: "ep1", Type: "Episode", SeriesID: "s1", SeriesName: "Show", Season: 1, Episode: 2}
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []client.ItemInfo{it}})
+		case strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
+			_ = json.NewEncoder(w).Encode(client.PlaybackInfoResult{MediaSources: []client.MediaSource{{
+				ID: "src1", Path: "/data/library/Show/S01E02.mkv", Size: 1 << 30,
+				MediaStreams: []client.MediaStream{
+					{Index: 0, Type: "Video"},
+					{Index: 1, Type: "Subtitle", Language: "eng"},
+				},
+			}}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	const resyncCallArgs = `{"media_type":"tv","title":"Show","season":1,"episode":2,"language":"en"}`
+	ag, database := newRunTestAgent(t, &scriptedLLM{responses: []string{
+		toolCallResponse("stream_alignment", `{"item_id":"ep1","language":"en"}`),
+		toolCallResponse("stream_alignment", `{"item_id":"ep2","language":"en"}`),
+		toolCallResponse("bazarr_resync_subtitle", resyncCallArgs),
+		toolCallResponse("complete_diagnosis", `{"root_cause":"subs out of sync","confidence":"high",`+
+			`"primary_action":"bazarr_resync_subtitle","primary_reason":"submitted resync",`+
+			`"requires_approval":false,"verify_subtitle_language":"en","verify_item_id":"ep1"}`),
+	}}, func(d *agent.Dispatcher) {
+		d.Jellyfin = client.NewJellyfin(jf.URL, "k")
+		d.MediaAgent = client.NewMediaAgent(ma.URL, "k")
+		d.Sonarr = client.NewArr(arr.URL, "k")
+		d.Radarr = client.NewArr(arr.URL, "k")
+		d.Bazarr = client.NewBazarr(bz.URL, "k")
+		d.BazarrWaits = &agent.BazarrWaits{}
+		d.Attempts = &fakeAttempts{}
+		d.ResyncMaxBytes = 20 << 30
+	})
+	inc := seedRunIncident(t, database)
+	inc.What = agent.WhatSubtitles
+	inc.Title = "Show"
+	inc.Details = "the subs are out of sync by 2s"
+	inc.JellyfinItemID = ""
+	res, _, err := runOnce(t.Context(), t, ag, inc)
+	if err != nil || res == nil {
+		t.Fatalf("runOnce: %v %v", res, err)
 	}
-	msgs := []openai.ChatCompletionMessage{
-		call("a", "bazarr_resync_subtitle"), reply("a", `{"synced":true,"summary":"first","language":"en"}`),
-		call("b", "bazarr_resync_subtitle"), reply("b", `{"error":"boom"}`),
-		call("c", "bazarr_search_subtitles"), reply("c", `{"synced":false,"summary":"search"}`),
+	if res.SubtitleDesync || res.SubtitleItemID != "ep1" {
+		t.Fatalf("desync=%v item=%q res=%+v", res.SubtitleDesync, res.SubtitleItemID, res)
 	}
-	got := agent.LastBazarrResyncForTest(msgs)
-	if got == nil || !got.Synced || got.Summary != "first" {
-		t.Fatalf("last = %+v", got)
+	if res.Outcome.Kind != agent.DiagnosisDeferredVerify || res.VerifyAfterSeconds <= 0 {
+		t.Fatalf("outcome = %+v verify_after = %d, want deferred verify", res.Outcome, res.VerifyAfterSeconds)
 	}
-	if agent.LastBazarrResyncForTest(nil) != nil {
-		t.Error("no reply must give nil")
+	if res.SubtitleResync == nil || !res.SubtitleResync.Submitted || res.SubtitleResync.Target != "ep:42" {
+		t.Fatalf("SubtitleResync = %+v", res.SubtitleResync)
 	}
 }
 

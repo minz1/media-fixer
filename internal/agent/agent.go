@@ -19,7 +19,6 @@ import (
 	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/journal"
-	"github.com/minz1/mediafixer/internal/mediaagentapi"
 	"github.com/minz1/mediafixer/internal/operation"
 )
 
@@ -234,8 +233,9 @@ Subtitles are missing, broken, or out of sync on a title that otherwise plays.
      stream_alignment shows the viewer uses, else en); found=true → fix-now with
      verify_subtitle_language and verify_after_seconds 60. Not found, or refused (already
      applied or already searched on another report) → run bazarr_resync_subtitle with that
-     language; synced=true → fix-now with verify_subtitle_language and verify_item_id, no
-     verify_after_seconds. Only when both fail,
+     language; submitted=true → complete with verify_subtitle_language, verify_item_id, and
+     verify_after_seconds 120 (Bazarr runs the alignment in the background; deferred
+     verification checks completion). Only when both fail,
      complete with escalate_action=manual_investigation quoting both summaries. The system
      escalates a desync report unless one of the two tools reported success in this run for
      this episode and language.
@@ -903,12 +903,11 @@ func (a *Agent) initMessages(
 	}
 }
 
-// processToolCalls handles one batch of tool calls from the LLM.
-// It appends tool result messages to *messages in place.
 func (a *Agent) processToolCalls(
 	ctx context.Context,
 	inc *db.Incident,
 	preFix *FixSignature,
+	obs *runObservations,
 	calls []openai.ToolCall,
 	gate Gate,
 	messages *[]openai.ChatCompletionMessage,
@@ -920,11 +919,7 @@ func (a *Agent) processToolCalls(
 		fn := call.Function.Name
 
 		if fn == toolCompleteDiagnosis {
-			concludeCtx := ctx
-			if inc.What == WhatBuffering {
-				concludeCtx = withBufferingUnreadable(ctx, observedUnreadable(*messages))
-			}
-			if ev, result := a.conclude(concludeCtx, inc, preFix, call, gate, messages); ev.kind != "" {
+			if ev, result := a.conclude(ctx, inc, preFix, obs, call, gate, messages); ev.kind != "" {
 				return ev, result
 			}
 			continue
@@ -934,13 +929,13 @@ func (a *Agent) processToolCalls(
 		}
 
 		if isAutonomousAction(fn) {
-			if ev := a.invoke(ctx, inc, call, gate, messages); ev.kind != "" {
+			if ev := a.invoke(ctx, inc, obs, call, gate, messages); ev.kind != "" {
 				return ev, nil
 			}
 			continue
 		}
 
-		resultJSON := a.executeRead(ctx, inc, fn, call.Function.Arguments)
+		resultJSON := a.executeRead(ctx, inc, obs, fn, call.Function.Arguments)
 		*messages = append(*messages, openai.ChatCompletionMessage{
 			Role:       openai.ChatMessageRoleTool,
 			Content:    resultJSON,
@@ -950,19 +945,17 @@ func (a *Agent) processToolCalls(
 	return runEvent{kind: evBatchDone}, nil
 }
 
-// handleCompleteDiagnosis parses the complete_diagnosis tool call arguments and
-// runs post-fix verification when appropriate.
 func (a *Agent) handleCompleteDiagnosis(
 	ctx context.Context,
 	inc *db.Incident,
 	preFix *FixSignature,
 	argsJSON string,
 	gate Gate,
-	aligned []string,
-	search *BazarrSearchResult,
-	resync *BazarrResyncResult,
-	streams *Alignment,
+	obs *runObservations,
 ) (*DiagnosticResult, error) {
+	if obs == nil {
+		obs = &runObservations{}
+	}
 	result, err := parseDiagnosis(argsJSON, gate.Calls())
 	if rejected, ok := errors.AsType[*diagnosisRejectedError](err); ok {
 		capped, ended := capDiagnosis(gate, rejected)
@@ -972,60 +965,28 @@ func (a *Agent) handleCompleteDiagnosis(
 		a.log.WarnContext(ctx, "diagnosis error cap reached, ending for manual investigation", "incident", inc.ID)
 		result = capped
 	}
-	// The model has no route to set this — complete_diagnosis's tool schema has
-	// no pre_fix parameter — but assign it unconditionally regardless, so a
-	// same-named key it happened to send is never trusted over the real capture.
 	result.PreFix = preFix
-	result.SubtitleSearch, result.SubtitleResync = search, resync
+	result.SubtitleSearch, result.SubtitleResync = obs.BazarrSearch, obs.BazarrResync
 	result.SubtitleDesync, result.SubtitleStreams = false, nil
 	result.SubtitleItemID = ""
 	if _, _, known := langCodes(result.VerifySubtitleLanguage); inc.What == WhatSubtitles && known {
-		result.SubtitleItemID = a.resolveSubtitleItem(ctx, inc, result.VerifyItemID, aligned, search, resync)
+		result.SubtitleItemID = a.resolveSubtitleItem(
+			ctx, inc, result.VerifyItemID, obs.AlignedItems, obs.BazarrSearch, obs.BazarrResync,
+		)
 	}
 	if inc.What == WhatSubtitles && IsDesyncReport(inc.Details) &&
-		(result.RequiresApproval || !a.ladderSucceeded(ctx, inc.ID, &result, search, resync)) {
-		escalateDesync(&result, streams)
+		(result.RequiresApproval || !a.ladderSucceeded(ctx, inc.ID, &result, obs.BazarrSearch, obs.BazarrResync)) {
+		escalateDesync(&result, obs.Alignment)
 	}
+	promoteSubmittedResync(inc.What, &result, obs.BazarrResync)
 
-	// Deliberately ignores result.VerifyItemID when it names a different item
-	// than the one preFix was captured against: improved() compares the two
-	// signatures, so allowing the model to point verification at another item
-	// (typically the parent series) made a healthy sibling count as this
-	// item's fix. That is the exact failure the FixSignature work exists to
-	// prevent, re-entered through a parameter.
 	itemID := inc.JellyfinItemID
 	if itemID == "" {
 		itemID = result.VerifyItemID
 	}
 
-	// When the agent requested deferred verification (verify_after_seconds > 0),
-	// the fix needs time to take effect — skip the instant check and let the
-	// service's verification loop re-check after the requested delay.
-	// No itemID guard: VerifyResolved now falls back to *arr file presence
-	// when there is no Jellyfin item (see its doc comment), which is the only
-	// case Discord-reported incidents ever hit. Guarding on itemID here meant
-	// a missing-media report with no deferred verification was returned as a
-	// clean success with nothing checked at all.
-	a.applySpeedOnlyBufferingFallback(ctx, inc, preFix, &result)
-
-	if result.Outcome.Kind == DiagnosisFixNow && inc.What != WhatStuckRead {
-		what := "playback"
-		var verified bool
-		if inc.What == WhatSubtitles {
-			what = "subtitle"
-			verified = result.SubtitleItemID != "" &&
-				a.VerifySubtitle(ctx, result.SubtitleItemID, SubtitleLanguage(result.VerifySubtitleLanguage))
-		} else {
-			verified = a.VerifyResolved(ctx, itemID, inc.Title, preFix)
-		}
-		if !verified {
-			a.log.WarnContext(ctx, "post-fix verification failed, escalating", "incident", inc.ID)
-			result.RequiresApproval = true
-			result.EscalateAction = EscalateManualInvestigation
-			result.PrimaryReason = "autonomous fix applied but " + what + " verification failed; " + result.PrimaryReason
-			result.Outcome = DiagnosisOutcome{Kind: DiagnosisManual, Reason: result.PrimaryReason}
-		}
-	}
+	a.applySpeedOnlyBufferingFallback(ctx, inc, preFix, obs.Unreadable, &result)
+	a.verifyFixNow(ctx, inc, itemID, preFix, &result)
 
 	if err = CheckDiagnosis(&result); err != nil {
 		a.log.ErrorContext(ctx, "diagnosis failed its invariants", "incident", inc.ID, "error", err)
@@ -1033,6 +994,44 @@ func (a *Agent) handleCompleteDiagnosis(
 	}
 	a.journalDiagnosis(ctx, inc.ID, &result)
 	return &result, nil
+}
+
+func (a *Agent) verifyFixNow(
+	ctx context.Context, inc *db.Incident, itemID string, preFix *FixSignature, result *DiagnosticResult,
+) {
+	if result.Outcome.Kind != DiagnosisFixNow || inc.What == WhatStuckRead {
+		return
+	}
+	what := "playback"
+	var verified bool
+	if inc.What == WhatSubtitles {
+		what = "subtitle"
+		verified = result.SubtitleItemID != "" &&
+			a.VerifySubtitle(ctx, result.SubtitleItemID, SubtitleLanguage(result.VerifySubtitleLanguage))
+	} else {
+		verified = a.VerifyResolved(ctx, itemID, inc.Title, preFix)
+	}
+	if !verified {
+		a.log.WarnContext(ctx, "post-fix verification failed, escalating", "incident", inc.ID)
+		result.RequiresApproval = true
+		result.EscalateAction = EscalateManualInvestigation
+		result.PrimaryReason = "autonomous fix applied but " + what + " verification failed; " + result.PrimaryReason
+		result.Outcome = DiagnosisOutcome{Kind: DiagnosisManual, Reason: result.PrimaryReason}
+	}
+}
+
+func promoteSubmittedResync(what string, result *DiagnosticResult, resync *BazarrResyncResult) {
+	if what != WhatSubtitles || result.Outcome.Kind != DiagnosisFixNow || result.SubtitleItemID == "" {
+		return
+	}
+	if resync == nil || !resync.Submitted || resync.Synced {
+		return
+	}
+	result.VerifyAfterSeconds = defaultResyncVerifyAfterSeconds
+	result.Outcome = DiagnosisOutcome{
+		Kind:         DiagnosisDeferredVerify,
+		AfterSeconds: defaultResyncVerifyAfterSeconds,
+	}
 }
 
 func (a *Agent) journalDiagnosis(ctx context.Context, incidentID string, result *DiagnosticResult) {
@@ -1046,13 +1045,16 @@ func (a *Agent) journalDiagnosis(ctx context.Context, incidentID string, result 
 	}
 }
 
-func (a *Agent) executeRead(ctx context.Context, inc *db.Incident, fn, argsJSON string) string {
+func (a *Agent) executeRead(ctx context.Context, inc *db.Incident, obs *runObservations, fn, argsJSON string) string {
 	c := &toolCall{scope: Scope{
 		IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt, Desync: IsDesyncReport(inc.Details),
 	}}
 	var args map[string]any
 	_ = json.Unmarshal([]byte(argsJSON), &args)
 	result, err := a.disp.call(ctx, c, fn, args)
+	if err == nil {
+		obs.recordRead(fn, args, result)
+	}
 	resultJSON := jsonResult(result)
 	if err != nil {
 		resultJSON = errorReply(err.Error())
@@ -1064,6 +1066,7 @@ func (a *Agent) executeRead(ctx context.Context, inc *db.Incident, fn, argsJSON 
 func (a *Agent) invoke(
 	ctx context.Context,
 	inc *db.Incident,
+	obs *runObservations,
 	call openai.ToolCall,
 	gate Gate,
 	messages *[]openai.ChatCompletionMessage,
@@ -1073,6 +1076,7 @@ func (a *Agent) invoke(
 	v := &invocation{
 		a:    a,
 		ctx:  ctx,
+		obs:  obs,
 		fn:   fn,
 		snap: callSnap{State: callProposed, Impact: spec.Impact},
 		c: &toolCall{
@@ -1105,6 +1109,7 @@ func (a *Agent) invoke(
 type invocation struct {
 	a     *Agent
 	ctx   context.Context
+	obs   *runObservations
 	fn    string
 	snap  callSnap
 	c     *toolCall
@@ -1297,6 +1302,7 @@ func (v *invocation) beforeAct(args map[string]any, err error) {
 func (v *invocation) afterAct(result any, err error) {
 	switch {
 	case err == nil:
+		v.obs.recordWrite(v.fn, result)
 		v.step(evSucceeded, stepInfo{reply: jsonResult(result), params: v.c.params})
 	case errors.Is(err, errAppliedNotReady):
 		v.step(evNotReady, stepInfo{reply: errorReply(err.Error()), errText: err.Error(), params: v.c.params})
@@ -1410,46 +1416,13 @@ func (a *Agent) captureBaseline(ctx context.Context, itemID, title string) (*Fix
 	return sig, obs
 }
 
-type bufferingObsKey struct{}
-
-func withBufferingUnreadable(ctx context.Context, unreadable bool) context.Context {
-	return context.WithValue(ctx, bufferingObsKey{}, unreadable)
-}
-
-func bufferingUnreadableFromCtx(ctx context.Context) bool {
-	v, _ := ctx.Value(bufferingObsKey{}).(bool)
-	return v
-}
-
-func observedUnreadable(messages []openai.ChatCompletionMessage) bool {
-	ddCalls := map[string]bool{}
-	for _, m := range messages {
-		for _, tc := range m.ToolCalls {
-			if tc.Function.Name == toolDDReadability {
-				ddCalls[tc.ID] = true
-			}
-		}
-		if m.Role != openai.ChatMessageRoleTool || !ddCalls[m.ToolCallID] {
-			continue
-		}
-		var dd mediaagentapi.DDTestResult
-		if json.Unmarshal([]byte(m.Content), &dd) != nil {
-			continue
-		}
-		if dd.Error != "" || dd.NotFound || dd.BytesRead == 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *Agent) applySpeedOnlyBufferingFallback(
-	ctx context.Context, inc *db.Incident, preFix *FixSignature, result *DiagnosticResult,
+	ctx context.Context, inc *db.Incident, preFix *FixSignature, unreadable bool, result *DiagnosticResult,
 ) {
 	if result.Outcome.Kind != DiagnosisFixNow && result.Outcome.Kind != DiagnosisDeferredVerify {
 		return
 	}
-	if !isSpeedOnlyBufferingBaseline(inc.What, inc.JellyfinItemID, preFix, bufferingUnreadableFromCtx(ctx)) {
+	if !isSpeedOnlyBufferingBaseline(inc.What, inc.JellyfinItemID, preFix, unreadable) {
 		return
 	}
 	a.log.InfoContext(ctx, "speed-only buffering fix needs playback confirmation; skipping readability verify",
@@ -1657,7 +1630,7 @@ func (a *Agent) CheckPendingOutcome(ctx context.Context, po *db.PendingOutcome) 
 		return nil, queueErr
 	}
 	for _, q := range queue {
-		if !queueRecordMatches(q, po.MediaType, status) {
+		if !queueRecordMatches(q, po, status) {
 			continue
 		}
 		obs.QueueStage = q.Status
@@ -1669,8 +1642,6 @@ func (a *Agent) CheckPendingOutcome(ctx context.Context, po *db.PendingOutcome) 
 	return obs, nil
 }
 
-// progressPercentScale converts a fraction (Size-SizeLeft)/Size into a 0-100
-// percentage for PendingOutcomeObservation.ProgressPct.
 const progressPercentScale = 100.0
 
 func (a *Agent) fetchQueue(ctx context.Context, mediaType string) ([]client.QueueRecord, error) {
@@ -1688,11 +1659,17 @@ func (a *Agent) fetchQueue(ctx context.Context, mediaType string) ([]client.Queu
 	}
 }
 
-func queueRecordMatches(q client.QueueRecord, mediaType string, status *MediaStatusResult) bool {
-	if mediaType == client.ReplaceMediaMovie {
+func queueRecordMatches(q client.QueueRecord, po *db.PendingOutcome, status *MediaStatusResult) bool {
+	if po.MediaType == client.ReplaceMediaMovie {
 		return q.MovieID == status.MovieID
 	}
-	return q.SeriesID == status.SeriesID
+	if q.SeriesID != status.SeriesID {
+		return false
+	}
+	if po.Season >= 0 && po.Episode >= 0 && status.foundEpisode && status.episodeID > 0 && q.EpisodeID > 0 {
+		return q.EpisodeID == status.episodeID
+	}
+	return true
 }
 
 // ScanRunning reports whether a Jellyfin library scan is currently in progress.

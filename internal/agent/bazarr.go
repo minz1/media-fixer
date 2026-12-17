@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -236,28 +235,6 @@ func cmpFloat(a, b float64) int {
 		return 1
 	}
 	return 0
-}
-
-func lastBazarrSearch(messages []openai.ChatCompletionMessage) *BazarrSearchResult {
-	calls := map[string]bool{}
-	var last *BazarrSearchResult
-	for _, m := range messages {
-		for _, tc := range m.ToolCalls {
-			calls[tc.ID] = calls[tc.ID] || tc.Function.Name == toolBazarrSearch
-		}
-		if m.Role != openai.ChatMessageRoleTool || !calls[m.ToolCallID] {
-			continue
-		}
-		var probe map[string]json.RawMessage
-		if json.Unmarshal([]byte(m.Content), &probe) != nil || probe[keyError] != nil {
-			continue
-		}
-		var res BazarrSearchResult
-		if json.Unmarshal([]byte(m.Content), &res) == nil {
-			last = &res
-		}
-	}
-	return last
 }
 
 func (c *toolCall) poll() (time.Duration, time.Duration) {

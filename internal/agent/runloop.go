@@ -11,6 +11,7 @@ import (
 
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mediafixer/internal/mediaagentapi"
 )
 
 const (
@@ -19,11 +20,61 @@ const (
 	emptyReplyNudge     = "Continue: call a tool, or call complete_diagnosis with what you have."
 )
 
+type runObservations struct {
+	AlignedItems map[string]bool
+	Alignment    *Alignment
+	BazarrSearch *BazarrSearchResult
+	BazarrResync *BazarrResyncResult
+	Unreadable   bool
+}
+
+func (o *runObservations) recordRead(tool string, args map[string]any, result any) {
+	if o == nil {
+		return
+	}
+	switch tool {
+	case toolStreamAlignment:
+		al, ok := result.(Alignment)
+		if !ok {
+			return
+		}
+		o.Alignment = &al
+		if id, _ := args[paramItemID].(string); id != "" {
+			if o.AlignedItems == nil {
+				o.AlignedItems = map[string]bool{}
+			}
+			o.AlignedItems[id] = true
+		}
+	case toolDDReadability:
+		if dd, ok := result.(*mediaagentapi.DDTestResult); ok && dd != nil &&
+			(dd.Error != "" || dd.NotFound || dd.BytesRead == 0) {
+			o.Unreadable = true
+		}
+	}
+}
+
+func (o *runObservations) recordWrite(tool string, result any) {
+	if o == nil {
+		return
+	}
+	switch tool {
+	case toolBazarrSearch:
+		if res, ok := result.(*BazarrSearchResult); ok && res != nil {
+			o.BazarrSearch = res
+		}
+	case toolBazarrResync:
+		if res, ok := result.(*BazarrResyncResult); ok && res != nil {
+			o.BazarrResync = res
+		}
+	}
+}
+
 type runLoop struct {
 	a         *Agent
 	inc       *db.Incident
 	snap      runSnapshot
 	preFix    *FixSignature
+	obs       runObservations
 	tools     []openai.Tool
 	messages  []openai.ChatCompletionMessage
 	assistant openai.ChatCompletionMessage
@@ -114,7 +165,7 @@ func (l *runLoop) reply(ctx context.Context) {
 
 func (l *runLoop) batch(ctx context.Context) {
 	ev, result := l.a.processToolCalls(
-		ctx, l.inc, l.preFix, l.assistant.ToolCalls, l.gate, &l.messages,
+		ctx, l.inc, l.preFix, &l.obs, l.assistant.ToolCalls, l.gate, &l.messages,
 	)
 	l.result = result
 	l.fire(ctx, ev)

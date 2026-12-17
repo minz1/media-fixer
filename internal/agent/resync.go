@@ -2,11 +2,8 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,28 +13,33 @@ import (
 )
 
 const (
-	toolBazarrResync       = "bazarr_resync_subtitle"
-	phraseResync           = "resyncing subtitles"
-	defaultResyncPollEvery = 15 * time.Second
-	defaultResyncPollFor   = 20 * time.Minute
-	resyncGuardWindow      = 24 * time.Hour
-	paramPath              = "path"
-	bytesPerGB             = 1 << 30
+	toolBazarrResync                = "bazarr_resync_subtitle"
+	phraseResync                    = "resyncing subtitles"
+	resyncGuardWindow               = 24 * time.Hour
+	resyncStatusStarted             = "started"
+	defaultResyncVerifyAfterSeconds = 120
+	paramPath                       = "path"
+	bytesPerGB                      = 1 << 30
 )
 
-var resyncOffsetRE = regexp.MustCompile(`offset of (-?[0-9.]+) seconds`)
-
 type BazarrResyncResult struct {
-	Synced   bool   `json:"synced"`
-	Summary  string `json:"summary"`
-	Language string `json:"language"`
-	Path     string `json:"path,omitempty"`
-	Offset   string `json:"offset,omitempty"`
-	Waited   string `json:"waited"`
-	Movie    bool   `json:"movie,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Season   int    `json:"season,omitempty"`
-	Episode  int    `json:"episode,omitempty"`
+	Submitted bool   `json:"submitted,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Synced    bool   `json:"synced"`
+	Summary   string `json:"summary"`
+	Language  string `json:"language"`
+	Path      string `json:"path,omitempty"`
+	Offset    string `json:"offset,omitempty"`
+	Waited    string `json:"waited,omitempty"`
+	Target    string `json:"target,omitempty"`
+	Baseline  int    `json:"baseline,omitempty"`
+	SeriesID  int    `json:"series_id,omitempty"`
+	EpisodeID int    `json:"episode_id,omitempty"`
+	MovieID   int    `json:"movie_id,omitempty"`
+	Movie     bool   `json:"movie,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Season    int    `json:"season,omitempty"`
+	Episode   int    `json:"episode,omitempty"`
 }
 
 func (r *BazarrResyncResult) coversEpisode(info *client.ItemInfo) bool {
@@ -49,15 +51,49 @@ func (r *BazarrResyncResult) coversMovie(info *client.ItemInfo) bool {
 	return r != nil && r.Movie && strings.EqualFold(r.Title, info.Name)
 }
 
+type ResyncCheck struct {
+	Target   client.BazarrTarget
+	Path     string
+	Baseline int
+	ItemID   string
+	Language string
+}
+
+type ResyncProbe string
+
+const (
+	ResyncFixed   ResyncProbe = "fixed"
+	ResyncNotYet  ResyncProbe = "not_yet"
+	ResyncUnknown ResyncProbe = "unknown"
+)
+
+func (a *Agent) VerifyResync(ctx context.Context, check ResyncCheck) ResyncProbe {
+	if a.disp == nil || a.disp.Bazarr == nil || check.Path == "" {
+		return ResyncUnknown
+	}
+	count, _, err := a.disp.Bazarr.SyncHistory(ctx, check.Target, check.Path)
+	if err != nil {
+		return ResyncUnknown
+	}
+	if count <= check.Baseline {
+		return ResyncNotYet
+	}
+	if check.ItemID == "" || !a.VerifySubtitle(ctx, check.ItemID, SubtitleLanguage(check.Language)) {
+		return ResyncNotYet
+	}
+	return ResyncFixed
+}
+
 func resyncToolSpec() toolSpec {
 	return toolSpec{
 		Name: toolBazarrResync,
 		Def: &openai.FunctionDefinition{
 			Name: toolBazarrResync,
 			Description: "Only for a subtitles-out-of-sync report, after bazarr_search_subtitles did not fix it: ask " +
-				"Bazarr to align the one external subtitle file of this language to the audio, then wait up to 20 " +
-				"minutes for Bazarr to report the result. Rewrites that subtitle file in place. synced=true means " +
-				"Bazarr finished the sync. Give season and episode for tv.",
+				"Bazarr to align the one external subtitle file of this language to the audio. Rewrites that " +
+				"subtitle file in place asynchronously and returns immediately with submitted=true; complete " +
+				"diagnosis with verify_subtitle_language, verify_item_id, and verify_after_seconds (e.g. 120) so " +
+				"deferred verification observes completion. Give season and episode for tv.",
 			Parameters: jsonSchema(map[string]any{
 				paramMediaType: param("string", "tv|movie"),
 				paramTitle:     param("string", "Series or movie title"),
@@ -71,29 +107,6 @@ func resyncToolSpec() toolSpec {
 		Handler:    (*Dispatcher).dispatchBazarrResync,
 		UserPhrase: phraseResync,
 	}
-}
-
-func resyncOffset(description string) string {
-	m := resyncOffsetRE.FindStringSubmatch(description)
-	if m == nil {
-		return ""
-	}
-	v, err := strconv.ParseFloat(m[1], 64)
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%+.1f s", v)
-}
-
-func (c *toolCall) resyncPoll() (time.Duration, time.Duration) {
-	every, total := c.pollEvery, c.pollFor
-	if every == 0 {
-		every = defaultResyncPollEvery
-	}
-	if total == 0 {
-		total = defaultResyncPollFor
-	}
-	return every, total
 }
 
 func (d *Dispatcher) videoSize(ctx context.Context, target client.BazarrTarget, season int) (int64, error) {
@@ -190,9 +203,6 @@ func (d *Dispatcher) dispatchBazarrResync(ctx context.Context, c *toolCall, args
 	if err != nil {
 		return nil, err
 	}
-	res := &BazarrResyncResult{
-		Language: iso1, Movie: scratch.Movie, Title: scratch.Title, Season: scratch.Season, Episode: scratch.Episode,
-	}
 	size, err := d.videoSize(ctx, target, scratch.Season)
 	if err != nil {
 		return nil, err
@@ -219,10 +229,6 @@ func (d *Dispatcher) dispatchBazarrResync(ctx context.Context, c *toolCall, args
 	if err != nil {
 		return nil, err
 	}
-	every, total := c.resyncPoll()
-	if c.gate != nil {
-		c.gate.HoldStale(int((total + time.Minute - 1) / time.Minute))
-	}
 	title, _ := args[paramTitle].(string)
 	sctx, err := c.act(ctx, map[string]any{
 		paramMediaType: args[paramMediaType], paramTitle: title, paramSeason: args[paramSeason],
@@ -234,86 +240,24 @@ func (d *Dispatcher) dispatchBazarrResync(ctx context.Context, c *toolCall, args
 	if err = d.Bazarr.Sync(sctx, target, sub.Path, iso1, sub.HI); err != nil {
 		return nil, err
 	}
-	res.Path = sub.Path
-	start := time.Now()
-	if err = d.awaitSync(ctx, key, target, baseline, every, total, res); err != nil {
-		return nil, err
-	}
-	res.Waited = time.Since(start).Round(time.Millisecond).String()
-	return res, nil
-}
-
-func (d *Dispatcher) awaitSync(
-	ctx context.Context, key string, target client.BazarrTarget, baseline int, every, total time.Duration,
-	res *BazarrResyncResult,
-) error {
-	ch, release := d.BazarrWaits.Wait(key)
-	defer func() { release() }()
-	deadline := time.NewTimer(total)
-	defer deadline.Stop()
-	tick := time.NewTicker(every)
-	defer tick.Stop()
-	for {
-		count, latest, readErr := d.Bazarr.SyncHistory(ctx, target, res.Path)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if readErr == nil && count > baseline {
-			res.Synced, res.Offset = true, resyncOffset(latest)
-			res.Summary = resyncSummary(res, total, nil)
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			res.Summary = resyncSummary(res, total, readErr)
-			return nil
-		case <-tick.C:
-		case <-ch:
-			release()
-			ch, release = d.BazarrWaits.Wait(key)
-		}
-	}
-}
-
-func resyncSummary(res *BazarrResyncResult, total time.Duration, readErr error) string {
-	if res.Synced {
-		if res.Offset == "" {
-			return fmt.Sprintf("Resynced %s subtitles to the audio", res.Language)
-		}
-		return fmt.Sprintf("Resynced %s subtitles to the audio (offset %s)", res.Language, res.Offset)
-	}
-	wait := total.String()
-	if total >= time.Minute {
-		wait = fmt.Sprintf("%d minutes", int(total/time.Minute))
-	}
-	s := fmt.Sprintf("Bazarr did not report a finished sync of %s in %s (a forced subtitle or a low-quality "+
-		"alignment is skipped); Bazarr may still finish later and rewrite the file", path.Base(res.Path), wait)
-	if readErr != nil {
-		s += "; the last read of Bazarr's state failed"
-	}
-	return s
-}
-
-func lastBazarrResync(messages []openai.ChatCompletionMessage) *BazarrResyncResult {
-	calls := map[string]bool{}
-	var last *BazarrResyncResult
-	for _, m := range messages {
-		for _, tc := range m.ToolCalls {
-			calls[tc.ID] = calls[tc.ID] || tc.Function.Name == toolBazarrResync
-		}
-		if m.Role != openai.ChatMessageRoleTool || !calls[m.ToolCallID] {
-			continue
-		}
-		var probe map[string]json.RawMessage
-		if json.Unmarshal([]byte(m.Content), &probe) != nil || probe[keyError] != nil {
-			continue
-		}
-		var res BazarrResyncResult
-		if json.Unmarshal([]byte(m.Content), &res) == nil {
-			last = &res
-		}
-	}
-	return last
+	return &BazarrResyncResult{
+		Submitted: true,
+		Status:    resyncStatusStarted,
+		Summary: fmt.Sprintf(
+			"Started %s subtitle resync for %s; verification will check completion",
+			iso1,
+			path.Base(sub.Path),
+		),
+		Language:  iso1,
+		Path:      sub.Path,
+		Target:    key,
+		Baseline:  baseline,
+		SeriesID:  target.SeriesID,
+		EpisodeID: target.EpisodeID,
+		MovieID:   target.MovieID,
+		Movie:     scratch.Movie,
+		Title:     scratch.Title,
+		Season:    scratch.Season,
+		Episode:   scratch.Episode,
+	}, nil
 }

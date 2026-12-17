@@ -498,3 +498,106 @@ func TestB6_RunVerificationUsesSubtitleKind(t *testing.T) {
 		t.Fatalf("cant_play kind = %q", got.Verify.Spec.Kind)
 	}
 }
+
+type resyncVerifyAgent struct {
+	*subtitleAgent
+
+	probe     atomic.Value
+	calls     atomic.Int32
+	lastCheck atomic.Value
+}
+
+func (a *resyncVerifyAgent) VerifyResync(_ context.Context, check agent.ResyncCheck) agent.ResyncProbe {
+	a.calls.Add(1)
+	a.lastCheck.Store(check)
+	if p, ok := a.probe.Load().(agent.ResyncProbe); ok {
+		return p
+	}
+	return agent.ResyncNotYet
+}
+
+func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
+	t.Parallel()
+	const (
+		wantBaseline  = 2
+		wantEpisodeID = 42
+	)
+	res := subtitleResult("ep1")
+	res.VerifyAfterSeconds = 3600
+	res.SubtitleResync = &agent.BazarrResyncResult{
+		Submitted: true,
+		Status:    "started",
+		Language:  "en",
+		Path:      "/tv/Show.S01E02.en.srt",
+		Target:    "ep:42",
+		Baseline:  wantBaseline,
+		SeriesID:  1,
+		EpisodeID: wantEpisodeID,
+	}
+	ag := &resyncVerifyAgent{subtitleAgent: &subtitleAgent{observingAgent: newObservingAgent(), result: res}}
+	ag.probe.Store(agent.ResyncNotYet)
+	env := newLifecycleEnv(t, ag)
+
+	inc, err := env.svc.Handle(t.Context(), &incident.Report{
+		Source: "discord", ReportedBy: "alice", What: agent.WhatSubtitles, Title: "Show", Details: "subs out of sync",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := env.waitStatusWithin(t, inc.ID, lifecycle.Verifying, loadedWaitTimeout)
+	sp := got.Verify.Spec
+	if sp.Kind != lifecycle.VerifySubtitleResync || sp.Resync == nil ||
+		sp.Resync.TargetKey != "ep:42" || sp.Resync.Path != "/tv/Show.S01E02.en.srt" ||
+		sp.Resync.Baseline != wantBaseline || sp.Resync.EpisodeID != wantEpisodeID ||
+		sp.SubtitleItemID != "ep1" || sp.Language != "eng" {
+		t.Fatalf("spec = %+v", sp)
+	}
+
+	other := env.verifying(t, "Other", agent.WhatSubtitles)
+	lifecycletest.Force(t, env.db, other.ID, func(n *lifecycle.Snapshot) {
+		n.NextCheck = time.Now().Add(time.Hour)
+		n.Verify.Spec = lifecycle.VerifySpec{
+			Kind:           lifecycle.VerifySubtitleResync,
+			SubtitleItemID: "ep2",
+			Language:       "eng",
+			Resync:         &lifecycle.ResyncVerify{TargetKey: "ep:43", Path: "/tv/Other.srt"},
+		}
+	})
+	plainSub := env.verifying(t, "Plain", agent.WhatSubtitles)
+	lifecycletest.Force(t, env.db, plainSub.ID, func(n *lifecycle.Snapshot) {
+		n.NextCheck = time.Now().Add(time.Hour)
+		n.Verify.Spec = lifecycle.VerifySpec{Kind: lifecycle.VerifySubtitles, SubtitleItemID: "ep3", Language: "eng"}
+	})
+
+	env.svc.CheckNowForTest(t.Context(), inc.ID)
+	afterNotYet := env.snap(t, inc.ID)
+	if afterNotYet.Status != lifecycle.Verifying || afterNotYet.Verify.ChecksLeft != got.Verify.ChecksLeft-1 {
+		t.Fatalf("after not_yet = %+v", afterNotYet)
+	}
+	chk, _ := ag.lastCheck.Load().(agent.ResyncCheck)
+	if chk.Path != "/tv/Show.S01E02.en.srt" || chk.Baseline != wantBaseline ||
+		chk.Target.EpisodeID != wantEpisodeID || chk.ItemID != "ep1" || chk.Language != "eng" {
+		t.Fatalf("check = %+v", chk)
+	}
+
+	ag.probe.Store(agent.ResyncUnknown)
+	env.svc.CheckNowForTest(t.Context(), inc.ID)
+	afterUnknown := env.snap(t, inc.ID)
+	if afterUnknown.Status != lifecycle.Verifying || afterUnknown.Verify.ChecksLeft != afterNotYet.Verify.ChecksLeft ||
+		afterUnknown.Verify.Spec.Extensions != 1 {
+		t.Fatalf("after unknown = %+v", afterUnknown)
+	}
+
+	ag.probe.Store(agent.ResyncFixed)
+	env.svc.ScheduleCheckForTest(&db.Incident{ID: inc.ID}, afterUnknown.Generation, time.Now().Add(time.Hour))
+	if err = env.svc.WakeBazarrResync(t.Context(), "ep:42"); err != nil {
+		t.Fatal(err)
+	}
+	env.waitFixed(t, inc.ID)
+	if _, armed := env.svc.ArmedAtForTest(other.ID); armed {
+		t.Error("other resync key ep:43 was armed by ep:42 wake")
+	}
+	if _, armed := env.svc.ArmedAtForTest(plainSub.ID); armed {
+		t.Error("plain subtitle verify was armed by ep:42 wake")
+	}
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/card"
+	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
 )
@@ -18,6 +19,10 @@ type Observer interface {
 	VerifySubtitle(ctx context.Context, itemID, lang string) bool
 	ScanRunning(ctx context.Context) bool
 	CheckPendingOutcome(ctx context.Context, po *db.PendingOutcome) (*agent.PendingOutcomeObservation, error)
+}
+
+type resyncVerifier interface {
+	VerifyResync(ctx context.Context, check agent.ResyncCheck) agent.ResyncProbe
 }
 
 func (s *Service) observer() Observer {
@@ -46,6 +51,18 @@ func (s *Service) runVerification(ctx context.Context, inc *db.Incident, gen int
 		spec.Kind = lifecycle.VerifySubtitles
 		spec.Language = agent.SubtitleLanguage(result.VerifySubtitleLanguage)
 		spec.SubtitleItemID = result.SubtitleItemID
+		if r := result.SubtitleResync; r != nil && r.Submitted && !r.Synced && r.Target != "" && r.Path != "" {
+			spec.Kind = lifecycle.VerifySubtitleResync
+			spec.Resync = &lifecycle.ResyncVerify{
+				TargetKey: r.Target,
+				Path:      r.Path,
+				Baseline:  r.Baseline,
+				Movie:     r.Movie,
+				SeriesID:  r.SeriesID,
+				EpisodeID: r.EpisodeID,
+				MovieID:   r.MovieID,
+			}
+		}
 	}
 	if result.PreFix != nil {
 		spec.PreFix, _ = json.Marshal(result.PreFix)
@@ -179,6 +196,9 @@ func (s *Service) observeVerify(ctx context.Context, inc *db.Incident, snap life
 	if obs == nil {
 		return lifecycle.VerifyUnknown, false
 	}
+	if spec.Kind == lifecycle.VerifySubtitleResync {
+		return s.observeResyncVerify(ctx, spec, obs)
+	}
 	if spec.Kind == lifecycle.VerifySubtitles {
 		if obs.VerifySubtitle(ctx, spec.SubtitleItemID, agent.SubtitleLanguage(spec.Language)) {
 			return lifecycle.VerifyFixed, false
@@ -199,6 +219,69 @@ func (s *Service) observeVerify(ctx context.Context, inc *db.Incident, snap life
 		return lifecycle.VerifyNotYet, false
 	}
 	return lifecycle.VerifyNotYet, obs.ScanRunning(ctx)
+}
+
+func (s *Service) observeResyncVerify(
+	ctx context.Context, spec lifecycle.VerifySpec, obs Observer,
+) (lifecycle.VerifyResult, bool) {
+	if spec.Resync == nil {
+		return lifecycle.VerifyUnknown, false
+	}
+	rv, ok := obs.(resyncVerifier)
+	if !ok {
+		return lifecycle.VerifyUnknown, false
+	}
+	probe := rv.VerifyResync(ctx, agent.ResyncCheck{
+		Target: client.BazarrTarget{
+			Movie:     spec.Resync.Movie,
+			SeriesID:  spec.Resync.SeriesID,
+			EpisodeID: spec.Resync.EpisodeID,
+			MovieID:   spec.Resync.MovieID,
+		},
+		Path:     spec.Resync.Path,
+		Baseline: spec.Resync.Baseline,
+		ItemID:   spec.SubtitleItemID,
+		Language: spec.Language,
+	})
+	switch probe {
+	case agent.ResyncFixed:
+		return lifecycle.VerifyFixed, false
+	case agent.ResyncNotYet:
+		return lifecycle.VerifyNotYet, false
+	case agent.ResyncUnknown:
+		return lifecycle.VerifyUnknown, false
+	}
+	return lifecycle.VerifyUnknown, false
+}
+
+func (s *Service) WakeBazarrResync(ctx context.Context, key string) error {
+	if key == "" {
+		return nil
+	}
+	incs, err := s.db.FindByStatus(ctx, lifecycle.Verifying)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, inc := range incs {
+		snap, loadErr := s.db.GetIncidentSnapshot(ctx, inc.ID)
+		if loadErr != nil {
+			s.log.ErrorContext(ctx, "wake bazarr resync: load incident", "incident", inc.ID, "error", loadErr)
+			continue
+		}
+		if snap.Verify == nil || snap.Verify.Spec.Kind != lifecycle.VerifySubtitleResync ||
+			snap.Verify.Spec.Resync == nil || snap.Verify.Spec.Resync.TargetKey != key {
+			continue
+		}
+		s.scheduleCheckEarlier(inc.ID, lifecycle.Effect{
+			Kind:  lifecycle.ScheduleCheck,
+			Gen:   snap.Generation,
+			Seq:   snap.CheckSeq(),
+			At:    now,
+			Check: lifecycle.CheckVerify,
+		})
+	}
+	return nil
 }
 
 func (s *Service) ArmStuckReadClear(ctx context.Context, title string) error {

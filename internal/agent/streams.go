@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -331,33 +330,8 @@ func boolInt(b bool) int {
 	return 0
 }
 
-func alignedItems(messages []openai.ChatCompletionMessage) []string {
-	items := map[string]string{}
-	var out []string
-	for _, m := range messages {
-		for _, tc := range m.ToolCalls {
-			if tc.Function.Name != toolStreamAlignment {
-				continue
-			}
-			var args map[string]any
-			_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
-			if id, _ := args[paramItemID].(string); id != "" {
-				items[tc.ID] = id
-			}
-		}
-		if m.Role != openai.ChatMessageRoleTool || items[m.ToolCallID] == "" {
-			continue
-		}
-		var reply map[string]any
-		if json.Unmarshal([]byte(m.Content), &reply) == nil && reply[keyError] == nil {
-			out = append(out, items[m.ToolCallID])
-		}
-	}
-	return out
-}
-
 func (a *Agent) resolveSubtitleItem(
-	ctx context.Context, inc *db.Incident, verifyItem string, aligned []string, search *BazarrSearchResult,
+	ctx context.Context, inc *db.Incident, verifyItem string, aligned map[string]bool, search *BazarrSearchResult,
 	resync *BazarrResyncResult,
 ) string {
 	if a.disp == nil || a.disp.Jellyfin == nil {
@@ -382,7 +356,7 @@ func (a *Agent) resolveSubtitleItem(
 	if err != nil {
 		return ""
 	}
-	vouched := slices.Contains(aligned, verifyItem)
+	vouched := aligned[verifyItem]
 	switch {
 	case info.Type == itemEpisode && (inc.JellyfinItemID == "" || info.SeriesID == inc.JellyfinItemID):
 		vouched = vouched || search.coversEpisode(info) || resync.coversEpisode(info)
