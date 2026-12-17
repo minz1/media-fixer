@@ -79,6 +79,7 @@ type controlDiagnosisSummary struct {
 	EscalateAction   string         `json:"escalate_action,omitempty"`
 	EscalateParams   map[string]any `json:"escalate_params,omitempty"`
 	RequiresApproval bool           `json:"requires_approval,omitempty"`
+	PreFix           *FixSignature  `json:"pre_fix,omitempty"`
 }
 
 type controlBundle struct {
@@ -211,6 +212,7 @@ func buildControlReviewMessage(input ControlReviewInput) string {
 			EscalateAction:   input.Diagnosis.EscalateAction,
 			EscalateParams:   input.Diagnosis.EscalateParams,
 			RequiresApproval: input.Diagnosis.RequiresApproval,
+			PreFix:           input.Diagnosis.PreFix,
 		}
 	}
 	payload, err := json.Marshal(bundle)

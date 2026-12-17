@@ -354,3 +354,79 @@ func TestExtractToolFindings_BoundsCountAndPreservesUTF8(t *testing.T) {
 		}
 	}
 }
+
+func TestControlReviewer_IncludesPreFixBaselineWithoutToolCalls(t *testing.T) {
+	t.Parallel()
+	const (
+		preFixEpisodeCount = 10
+		preFixBytesRead    = int64(4096)
+	)
+	var capturedReq openai.ChatCompletionRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &capturedReq)
+		writeChatReply(w, `{"verdict":"approve","reason":"pre_fix baseline supports proposal"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	wantPreFix := &agent.FixSignature{
+		Path:         "/mnt/zurg/tv/Andor/Andor.S02E05.mkv",
+		SourceCount:  1,
+		EpisodeCount: preFixEpisodeCount,
+		DDBytesRead:  preFixBytesRead,
+		DDError:      "input/output error after 4096 bytes",
+		ArrChecked:   true,
+		ArrHasFile:   true,
+	}
+	ctrl := agent.NewControlReviewer(newTestLLMClient(srv), "control-model", slog.New(slog.DiscardHandler))
+	verdict, err := ctrl.Review(t.Context(), agent.ControlReviewInput{
+		IncidentID: "inc-prefix-1",
+		What:       "cant_play",
+		Title:      "Andor",
+		Proposal:   "The agent proposes to autonomously apply \"decypharr_repair_sweep\"",
+		RiskReason: "the agent's own confidence in this diagnosis is low",
+		Diagnosis: &agent.DiagnosticResult{
+			RootCause:     "corrupted debrid mount stream from baseline probe",
+			Confidence:    "low",
+			PrimaryAction: "decypharr_repair_sweep",
+			PrimaryReason: "baseline dd probe failed with I/O error",
+			PreFix:        wantPreFix,
+		},
+		Conversation: []openai.ChatCompletionMessage{
+			{Role: openai.ChatMessageRoleSystem, Content: controlSystemPromptCanary},
+			{Role: openai.ChatMessageRoleUser, Content: "Baseline pre-fix probe already injected"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Review error: %v", err)
+	}
+	if verdict.Verdict != agent.VerdictApprove {
+		t.Fatalf("verdict = %q, want %q", verdict.Verdict, agent.VerdictApprove)
+	}
+	if len(capturedReq.Messages) != expectedControlMessages {
+		t.Fatalf("messages = %d, want %d", len(capturedReq.Messages), expectedControlMessages)
+	}
+
+	jsonPart, _, found := strings.Cut(capturedReq.Messages[1].Content, "\n\n")
+	if !found {
+		t.Fatalf("unexpected user message layout: %q", capturedReq.Messages[1].Content)
+	}
+	var bundle struct {
+		Diagnosis struct {
+			PreFix *agent.FixSignature `json:"pre_fix"`
+		} `json:"diagnosis"`
+		ToolFindings []agent.ControlToolFinding `json:"tool_findings"`
+	}
+	if unmarshalErr := json.Unmarshal([]byte(jsonPart), &bundle); unmarshalErr != nil {
+		t.Fatalf("unmarshal bundle: %v\nraw=%s", unmarshalErr, jsonPart)
+	}
+	if len(bundle.ToolFindings) != 0 {
+		t.Fatalf("tool_findings = %+v, want empty when baseline reused without tool calls", bundle.ToolFindings)
+	}
+	if bundle.Diagnosis.PreFix == nil {
+		t.Fatalf("diagnosis.pre_fix missing from control bundle:\n%s", jsonPart)
+	}
+	if *bundle.Diagnosis.PreFix != *wantPreFix {
+		t.Errorf("diagnosis.pre_fix = %+v, want %+v", *bundle.Diagnosis.PreFix, *wantPreFix)
+	}
+}

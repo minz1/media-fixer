@@ -634,7 +634,30 @@ func (s *Service) buildRerunSummary(ctx context.Context, id string, inc *db.Inci
 			sections = append(sections, obs)
 		}
 	}
+	if len(sections) == 0 {
+		return ""
+	}
+	if report := formatOriginalReportContext(inc); report != "" {
+		sections = append([]string{report}, sections...)
+	}
 	return strings.Join(sections, "\n\n")
+}
+
+func formatOriginalReportContext(inc *db.Incident) string {
+	if inc == nil {
+		return ""
+	}
+	var lines []string
+	if details := strings.TrimSpace(inc.Details); details != "" {
+		lines = append(lines, "  Details: "+details)
+	}
+	if itemID := strings.TrimSpace(inc.JellyfinItemID); itemID != "" {
+		lines = append(lines, "  Jellyfin item ID: "+itemID)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Original report:\n" + strings.Join(lines, "\n")
 }
 
 func formatFindingSummary(finding *agent.DiagnosticResult) string {
