@@ -1672,14 +1672,16 @@ func lokiFilterTerms(args map[string]any) []string {
 }
 
 func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
-	units, _ := args["units"].(string)
-	units = FixLokiUnitSelector(units)
+	baseUnits := FixLokiUnitSelector(stringArg(args, "units"))
+	units := baseUnits
+	filtered := false
 	if terms := lokiFilterTerms(args); len(terms) > 0 {
 		re := lokiFilterRegex(terms)
 		if re == "" {
 			return nil, errors.New("no usable filter terms: use the release/file name or item id")
 		}
 		units += ` |~ "` + escapeLogQLString(re) + `"`
+		filtered = true
 	}
 
 	minutes, _ := args["minutes_back"].(float64)
@@ -1702,6 +1704,9 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 	if err != nil {
 		return nil, err
 	}
+	if filtered {
+		lines = d.enrichTranscodeContext(ctx, baseUnits, lines, now)
+	}
 	out := &LokiQueryOutput{
 		Anchor:     anchorName,
 		WindowFrom: from.UTC(),
@@ -1712,9 +1717,14 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 	}
 	if !explicitAround && anchorName == "now" && len(lines) == 0 &&
 		!c.scope.ReportedAt.IsZero() && c.scope.ReportedAt.Before(from) {
-		d.appendLokiReportHistory(ctx, out, units, c.scope.ReportedAt, minutes, now, ctxAfter)
+		d.appendLokiReportHistory(ctx, out, baseUnits, units, filtered, c.scope.ReportedAt, minutes, now, ctxAfter)
 	}
 	return out, nil
+}
+
+func stringArg(args map[string]any, key string) string {
+	s, _ := args[key].(string)
+	return s
 }
 
 func lokiPrimaryWindow(
@@ -1728,13 +1738,16 @@ func lokiPrimaryWindow(
 }
 
 func (d *Dispatcher) appendLokiReportHistory(
-	ctx context.Context, out *LokiQueryOutput, units string, reportedAt time.Time,
-	minutes float64, now time.Time, ctxAfter int,
+	ctx context.Context, out *LokiQueryOutput, baseUnits, units string, filtered bool,
+	reportedAt time.Time, minutes float64, now time.Time, ctxAfter int,
 ) {
 	hFrom, hTo := reportTimeWindow(reportedAt, minutes, now)
 	hLines, err := d.queryLokiWindow(ctx, units, hFrom, hTo, ctxAfter)
 	if err != nil || len(hLines) == 0 {
 		return
+	}
+	if filtered {
+		hLines = d.enrichTranscodeContext(ctx, baseUnits, hLines, now)
 	}
 	out.HistoryWindowFrom = hFrom.UTC()
 	out.HistoryWindowTo = hTo.UTC()
@@ -1743,6 +1756,84 @@ func (d *Dispatcher) appendLokiReportHistory(
 	if len(out.ItemIDs) == 0 {
 		out.ItemIDs = subtitleItemIDs(hLines)
 	}
+}
+
+const (
+	transcodeCtxBefore = 30 * time.Second
+	transcodeCtxAfter  = 60 * time.Second
+	transcodeCtxLimit  = 80
+)
+
+func (d *Dispatcher) enrichTranscodeContext(
+	ctx context.Context, baseUnits string, lines []client.LokiLine, now time.Time,
+) []client.LokiLine {
+	if len(lines) == 0 || baseUnits == "" {
+		return lines
+	}
+	ts := extractTranscodeSummary(lines)
+	needsCtx := ts != nil && (ts.IsInLocalNetwork == nil || ts.RemoteLimitBps == 0 || ts.SpeedMaxX == 0)
+	anchor, hasAnchor := findTranscodeAnchorTime(lines)
+	if !needsCtx && !hasAnchor {
+		return lines
+	}
+	if !hasAnchor {
+		anchor = lines[0].Timestamp
+	}
+	ctxFrom := anchor.Add(-transcodeCtxBefore)
+	ctxTo := anchor.Add(transcodeCtxAfter)
+	if ctxTo.After(now) {
+		ctxTo = now
+	}
+	res, err := d.Loki.QueryRange(ctx, baseUnits, ctxFrom, ctxTo, transcodeCtxLimit)
+	if err != nil || len(res.Lines) == 0 {
+		return lines
+	}
+	return mergeTranscodeLines(lines, res.Lines)
+}
+
+func findTranscodeAnchorTime(lines []client.LokiLine) (time.Time, bool) {
+	for _, l := range lines {
+		low := strings.ToLower(l.Message)
+		if strings.Contains(low, "ffmpeg") || strings.Contains(low, "-b:v") ||
+			strings.Contains(low, "transcod") || strings.Contains(low, "mediainfohelper") {
+			return l.Timestamp, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func isTranscodeContextLine(msg string) bool {
+	if reRemoteIP.MatchString(msg) || reLocalNetwork.MatchString(msg) ||
+		reRemoteLimit.MatchString(msg) || reTargetBitrate.MatchString(msg) || reFFmpegSpeed.MatchString(msg) {
+		return true
+	}
+	return isTranscodeEncodeErrorLine(msg)
+}
+
+func mergeTranscodeLines(base, extra []client.LokiLine) []client.LokiLine {
+	seen := make(map[string]bool, len(base))
+	out := make([]client.LokiLine, 0, len(base)+len(extra))
+	for _, l := range base {
+		seen[lokiLineKey(l)] = true
+		out = append(out, l)
+	}
+	for _, l := range extra {
+		if !isTranscodeContextLine(l.Message) {
+			continue
+		}
+		k := lokiLineKey(l)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, l)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Timestamp.Before(out[j].Timestamp) })
+	return out
+}
+
+func lokiLineKey(l client.LokiLine) string {
+	return strconv.FormatInt(l.Timestamp.UnixNano(), 10) + "\x00" + l.Message
 }
 
 func reportTimeWindow(anchor time.Time, minutes float64, now time.Time) (time.Time, time.Time) {

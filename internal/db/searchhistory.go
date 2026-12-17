@@ -30,9 +30,9 @@ func (d *DB) SearchHistory(ctx context.Context, incidentID string) (SearchHistor
 	}
 	inc, getErr := d.GetIncident(ctx, incidentID)
 	currentlyNoRelease := getErr == nil && inc.Reason == string(lifecycle.ReasonNoRelease)
+	currentlyDownloadProblem := getErr == nil && inc.Reason == string(lifecycle.ReasonDownloadProblem)
 	allowLegacy := currentlyNoRelease ||
-		(getErr == nil && out.Searches > 0 && inc.Reason == string(lifecycle.ReasonNeedsOwner) &&
-			!hasDownloadProblemEvent(events))
+		(out.Searches > 0 && !currentlyDownloadProblem && !hasDownloadProblemEvent(events))
 	out.NoReleaseDates = collectNoReleaseDates(events, allowLegacy)
 	if len(out.NoReleaseDates) == 0 && currentlyNoRelease {
 		out.NoReleaseDates = append(out.NoReleaseDates, inc.UpdatedAt.UTC())

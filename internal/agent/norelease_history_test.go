@@ -37,13 +37,10 @@ func TestNoReleaseHistory_SurfacesCountAndBlocksRepeatSearchOnOwnerRerun(t *test
 	}
 
 	histText := ag.AttemptHistoryForTest(ctx, inc.ID)
-	for _, want := range []string{"searched 1 time(s)", "1 no_release outcome(s)", "2026-11-20"} {
+	for _, want := range []string{"searched 1 time(s)", "2 no_release outcome(s)", "2026-11-16", "2026-11-20"} {
 		if !strings.Contains(histText, want) {
 			t.Errorf("attemptHistory missing %q:\n%s", want, histText)
 		}
-	}
-	if strings.Contains(histText, "2026-11-16") {
-		t.Errorf("legacy transition without current reason=no_release should not be counted:\n%s", histText)
 	}
 
 	ev, err := journal.OwnerRerunEvent(inc.ID, inc.Generation)

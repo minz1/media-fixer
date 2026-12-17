@@ -22,6 +22,7 @@ const (
 	msgNotIncidentReporter  = "Only reporters of this incident can use these buttons."
 	msgIncidentGone         = "This incident no longer exists."
 	msgFeedbackWorksDone    = "✅ Glad it's working! Marked resolved."
+	msgFeedbackWorksNoted   = "✅ Thanks for confirming! We've noted it's working for you."
 	msgFeedbackAlreadyFixed = "✅ Already marked resolved — glad it's working!"
 	msgFeedbackPlanRunning  = "✅ Thanks for confirming! We'll finish the running update shortly."
 	msgFeedbackRateLimited  = "⏳ Already re-checking this — please wait a bit before retrying."
@@ -89,15 +90,17 @@ func (s *Service) handleReporterWorks(ctx context.Context, id, userID string) (c
 		return card.Result{Line: msgFeedbackAlreadyFixed}, nil
 	case lifecycle.ExecutingPlan:
 		return card.Result{Line: msgFeedbackPlanRunning}, nil
+	case lifecycle.AgentFixed, lifecycle.Verifying:
+		if err = s.Resolve(ctx, id, Version{N: snap.Version, Set: true}); err != nil &&
+			!errors.Is(err, ErrAlreadyResolved) {
+			return card.Result{}, err
+		}
+		return card.Result{Line: msgFeedbackWorksDone}, nil
 	case lifecycle.None, lifecycle.Open, lifecycle.Reopened, lifecycle.Investigating,
-		lifecycle.Verifying, lifecycle.AwaitingDownload, lifecycle.ManualTestNeeded,
-		lifecycle.AgentFixed, lifecycle.Blocked:
+		lifecycle.AwaitingDownload, lifecycle.ManualTestNeeded, lifecycle.Blocked:
+		return card.Result{Line: msgFeedbackWorksNoted}, nil
 	}
-	if err = s.Resolve(ctx, id, Version{N: snap.Version, Set: true}); err != nil &&
-		!errors.Is(err, ErrAlreadyResolved) {
-		return card.Result{}, err
-	}
-	return card.Result{Line: msgFeedbackWorksDone}, nil
+	return card.Result{Line: msgFeedbackWorksNoted}, nil
 }
 
 func (s *Service) handleReporterBroken(ctx context.Context, inc *db.Incident, userID string) (card.Result, error) {

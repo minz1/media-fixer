@@ -1102,15 +1102,40 @@ func claimsServerTranscodeLoad(rootCause string) bool {
 			return false
 		}
 	}
+	if hasExactWord(low, "load") {
+		return true
+	}
 	for _, blame := range []string{
-		"load", "bottleneck", "overhead", "hardware limit", "cpu", "gpu",
-		"overwhelm", "struggl", "cannot keep up", "can't keep up", "capacity", "strain",
+		"bottleneck", "overhead", "hardware limit", "hardware transcod", "tone-mapping", "tone mapping",
+		"cpu", "gpu", "overwhelm", "struggl", "cannot keep up", "can't keep up", "capacity", "strain",
 	} {
 		if strings.Contains(low, blame) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasExactWord(s, word string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(s[idx:], word)
+		if pos < 0 {
+			return false
+		}
+		pos += idx
+		end := pos + len(word)
+		leftOK := pos == 0 || !isASCIIAlphaNum(s[pos-1])
+		rightOK := end == len(s) || !isASCIIAlphaNum(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		idx = pos + len(word)
+	}
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
 func matchRemoveDDProbe(obs *runObservations, params map[string]any) (bool, bool) {

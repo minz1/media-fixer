@@ -29,6 +29,9 @@ const (
 	cardRetryCapDefault   = 30 * time.Minute
 	channelPaceWindow     = 2 * time.Minute
 	channelPaceGap        = 1500 * time.Millisecond
+	channelPaceMaxGap     = 15 * time.Second
+	channelPaceSlack      = 250 * time.Millisecond
+	channelPaceSlackRatio = 4
 	prefixSuffix          = ":"
 
 	detailsTooLong = "Details too long for Discord; review them on the dashboard"
@@ -37,6 +40,7 @@ const (
 type channelRateState struct {
 	until     time.Time
 	paceUntil time.Time
+	paceGap   time.Duration
 }
 
 type cardTrigger uint8
@@ -351,16 +355,8 @@ func (b *Bot) recordCardResult(
 		wait := max(cardBackoff(failures, b.cardRetryFirst, b.cardRetryCap), retryAfter)
 		next := cardRetryState{failures: failures, nextRetry: now.Add(wait)}
 		if retryAfter > 0 {
-			until := now.Add(retryAfter)
-			next.rateUntil = until
-			if res.channelID != "" {
-				st := chRate[res.channelID]
-				if until.After(st.until) {
-					st.until = until
-				}
-				st.paceUntil = now.Add(channelPaceWindow)
-				chRate[res.channelID] = st
-			}
+			next.rateUntil = now.Add(retryAfter)
+			b.recordChannelRateLimit(chRate, res.channelID, now, retryAfter)
 		}
 		msgs[id] = next
 		if failures == 1 {
@@ -369,6 +365,26 @@ func (b *Bot) recordCardResult(
 			b.log.InfoContext(ctx, "discord card edit failed", "message", id, "failures", failures, "error", res.err)
 		}
 	}
+}
+
+func (b *Bot) recordChannelRateLimit(
+	chRate map[string]channelRateState, channelID string, now time.Time, retryAfter time.Duration,
+) {
+	if channelID == "" {
+		return
+	}
+	until := now.Add(retryAfter)
+	st := chRate[channelID]
+	if until.After(st.until) {
+		st.until = until
+	}
+	st.paceUntil = now.Add(channelPaceWindow)
+	slack := min(channelPaceSlack, retryAfter/channelPaceSlackRatio)
+	gap := min(max(b.cardPaceGap, retryAfter+slack), channelPaceMaxGap)
+	if gap > st.paceGap {
+		st.paceGap = gap
+	}
+	chRate[channelID] = st
 }
 
 func rateLimitRetryAfter(err error) time.Duration {
@@ -653,7 +669,10 @@ func (b *Bot) editCardMessage(
 		return attemptResult{outcome: refreshFailed, err: err, channelID: first.ChannelID}, true
 	}
 	if st, paced := chRate[first.ChannelID]; paced && b.now().Before(st.paceUntil) {
-		gap := b.cardPaceGap
+		gap := st.paceGap
+		if gap <= 0 {
+			gap = b.cardPaceGap
+		}
 		if gap <= 0 {
 			gap = channelPaceGap
 		}

@@ -481,3 +481,73 @@ func TestGetTorrentState_NormalizesSpacesAndPunctuation(t *testing.T) {
 		t.Fatalf("entries = %+v (seen=%v), want dot-normalized match", res, seenQueries)
 	}
 }
+
+func TestLokiQuery_AutoEnrichesTranscodeContextWithoutContextAfter(t *testing.T) {
+	t.Parallel()
+	reportAt := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
+
+	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query().Get("query")
+		startNS, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		startT := time.Unix(0, startNS).UTC()
+		if startT.After(reportAt.Add(time.Hour)) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data":   map[string]any{"resultType": "streams", "result": []any{}},
+			})
+			return
+		}
+		var values [][]string
+		if strings.Contains(query, "|~") {
+			values = [][]string{
+				{strconv.FormatInt(reportAt.UnixNano(), 10),
+					`/usr/lib/jellyfin-ffmpeg/ffmpeg -i /data/movies/Batman.Knightfall.mkv -b:v 89144535 out.m3u8`},
+			}
+		} else {
+			values = [][]string{
+				{strconv.FormatInt(reportAt.Add(-5*time.Second).UnixNano(), 10),
+					`User policy for "alex". EnablePlaybackRemuxing: True RemoteClientBitrateLimit: 20000000`},
+				{strconv.FormatInt(reportAt.Add(-2*time.Second).UnixNano(), 10),
+					`PlaybackInfo RemoteIP: 127.0.0.1 IsInLocalNetwork: True`},
+				{strconv.FormatInt(reportAt.Add(10*time.Second).UnixNano(), 10),
+					`frame=200 fps=90 speed=3.6x`},
+				{strconv.FormatInt(reportAt.Add(11*time.Second).UnixNano(), 10),
+					`Unrelated show log line that should be filtered out`},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data": map[string]any{
+				"resultType": "streams",
+				"result": []map[string]any{{
+					"stream": map[string]string{"unit": "jellyfin.service"},
+					"values": values,
+				}},
+			},
+		})
+	}))
+	t.Cleanup(lokiSrv.Close)
+
+	lokiClient, err := client.NewLoki(lokiSrv.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := &agent.Dispatcher{Loki: lokiClient}
+	res, err := disp.CallScoped(t.Context(), agent.Scope{ReportedAt: reportAt, Generation: 2}, "loki_query",
+		map[string]any{"units": `{unit="jellyfin.service"}`, "filter": "Knightfall"})
+	if err != nil {
+		t.Fatalf("loki_query: %v", err)
+	}
+	out, ok := res.(*agent.LokiQueryOutput)
+	if !ok || out.HistoryTranscode == nil {
+		t.Fatalf("output = %+v, want HistoryTranscode populated via auto-context", res)
+	}
+	if !out.HistoryTranscode.RemoteLimitBypassed || out.HistoryTranscode.SpeedMaxX != 3.6 {
+		t.Errorf("HistoryTranscode = %+v, want RemoteLimitBypassed=true SpeedMaxX=3.6", out.HistoryTranscode)
+	}
+	for _, l := range out.HistoryLines {
+		if strings.Contains(l.Message, "Unrelated show") {
+			t.Errorf("unrelated line leaked into history_lines: %q", l.Message)
+		}
+	}
+}

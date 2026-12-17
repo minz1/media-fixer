@@ -56,6 +56,30 @@ func TestReporterFeedback_WorksNowResolves(t *testing.T) {
 	}
 }
 
+func TestReporterFeedback_WorksNowDoesNotCloseManualReview(t *testing.T) {
+	t.Parallel()
+	ag := newGateAgent(blockOnCtx)
+	env := newRoutingEnv(t, ag, nil, nil)
+	rep := lcReport("Feedback Owner Pending")
+	rep.ReporterDiscordID = "reporter-1"
+	s := lifecycletest.SeedReport(t, env.db, rep, lifecycletest.Spec{
+		State: lifecycle.ManualTestNeeded, Reason: lifecycle.ReasonNeedsOwner,
+	})
+
+	res, err := env.svc.ReporterFeedbackHandler()(t.Context(), card.Action{
+		Kind: card.KindReporter, Verb: "works", Args: []string{s.ID}, UserID: "reporter-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Line, "noted") {
+		t.Errorf("line = %q, want noted confirmation", res.Line)
+	}
+	if got := env.snap(t, s.ID).Status; got != lifecycle.ManualTestNeeded {
+		t.Errorf("status = %s, want manual_test_needed preserved for owner decision", got)
+	}
+}
+
 func TestReporterFeedback_StillBrokenReopensAndRateLimits(t *testing.T) {
 	t.Parallel()
 	ag := newGateAgent(blockOnCtx)
