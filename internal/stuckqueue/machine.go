@@ -69,12 +69,6 @@ const (
 	ResultPartial           ActResult = "partial"
 )
 
-func ActResults() []ActResult {
-	return []ActResult{
-		ResultOK, ResultUnfinished, ResultImportFailed, ResultImportTimeout, ResultImportUnconfirmed, ResultPartial,
-	}
-}
-
 type Acted struct {
 	Action Action
 	At     time.Time
@@ -111,10 +105,6 @@ const (
 	CmdUnreadable CmdStatus = "unreadable"
 )
 
-func CmdStatuses() []CmdStatus {
-	return []CmdStatus{CmdRunning, CmdCompleted, CmdFailed, CmdGone, CmdUnreadable}
-}
-
 type EventKind string
 
 const (
@@ -131,13 +121,6 @@ const (
 	EvAdopted         EventKind = "adopted"
 	EvResumed         EventKind = "resumed"
 )
-
-func EventKinds() []EventKind {
-	return []EventKind{
-		EvSeen, EvMissed, EvClaimed, EvNotifyFailed, EvClearDone, EvClearFailed,
-		EvActed, EvImportPosted, EvCommandObserved, EvExpire, EvAdopted, EvResumed,
-	}
-}
 
 type Observation struct {
 	FP      string
@@ -193,14 +176,6 @@ const (
 	CodeNotResumable  Code = "not_resumable"
 )
 
-func Codes() []Code {
-	return []Code{
-		CodeUntracked, CodeNotDue, CodeStaleClaim, CodeNotNotified, CodeNotClearing, CodeNoOp, CodeInsideWait,
-		CodeNoCommand, CodeNoImport, CodeNotActed, CodeImportRunning, CodeNotExpired, CodeAlreadyDone,
-		CodeAdopted, CodeOpChanged, CodeNotResumable,
-	}
-}
-
 type RejectError struct {
 	Code Code
 	Note string
@@ -224,10 +199,6 @@ const (
 	OwnerMappedImport OwnerAction = "mapped_import"
 	OwnerResume       OwnerAction = "resume"
 )
-
-func OwnerActions() []OwnerAction {
-	return []OwnerAction{OwnerRemove, OwnerRegrab, OwnerImport, OwnerMappedImport, OwnerResume}
-}
 
 type Tone string
 

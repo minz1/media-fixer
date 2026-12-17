@@ -4,180 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/card"
-	"github.com/minz1/mediafixer/internal/machinetest"
 	"github.com/minz1/mediafixer/internal/stuckqueue"
 )
-
-func slotEventsFor(k stuckqueue.SlotKind) []stuckqueue.SlotEvent {
-	var out []stuckqueue.SlotEvent
-	for _, h := range stuckqueue.SlotHolders() {
-		if k == stuckqueue.SlotClaim && h == stuckqueue.HolderNone {
-			continue
-		}
-		out = append(out, stuckqueue.SlotEventOf(k, h))
-	}
-	return out
-}
-
-func slotNext(h stuckqueue.Holder, ev stuckqueue.SlotEvent) (stuckqueue.Holder, error) {
-	return stuckqueue.SlotNext(h, ev)
-}
-
-func slotMatches(h stuckqueue.Holder, ev stuckqueue.SlotEvent) int {
-	next, err := stuckqueue.SlotNext(h, ev)
-	if err == nil && next != h && next != stuckqueue.HolderNone && next != ev.Holder {
-		return 0
-	}
-	if err != nil && next != h {
-		return 0
-	}
-	return 1
-}
-
-func slotCheck(h stuckqueue.Holder) error {
-	if !slices.Contains(stuckqueue.SlotHolders(), h) {
-		return fmt.Errorf("holder %q is not one of the four", h)
-	}
-	return nil
-}
-
-func slotObligations(before stuckqueue.Holder, ev stuckqueue.SlotEvent) error {
-	next, err := stuckqueue.SlotNext(before, ev)
-	return slotOwes(before, ev, next, err)
-}
-
-func errText(err error) string {
-	if err == nil {
-		return "no error"
-	}
-	return err.Error()
-}
-
-func slotOwes(before stuckqueue.Holder, ev stuckqueue.SlotEvent, next stuckqueue.Holder, err error) error {
-	switch ev.Kind {
-	case stuckqueue.SlotClaim:
-		switch {
-		case before == stuckqueue.HolderNone && (err != nil || next != ev.Holder):
-			return fmt.Errorf("claim of a free slot gave %q, %s", next, errText(err))
-		case before != stuckqueue.HolderNone && err == nil:
-			return fmt.Errorf("claim of a slot held by %q was accepted", before)
-		case before != stuckqueue.HolderNone && err.Error() != stuckqueue.Refusal(before, ev.Holder).Error():
-			return fmt.Errorf("refusal text %q is not the table's", errText(err))
-		}
-	case stuckqueue.SlotRelease:
-		switch {
-		case before == stuckqueue.HolderNone && !errors.Is(err, stuckqueue.ErrNotHeld):
-			return fmt.Errorf("release of a free slot gave %s, want not_held", errText(err))
-		case before != stuckqueue.HolderNone && before != ev.Holder && !errors.Is(err, stuckqueue.ErrWrongHolder):
-			return fmt.Errorf("release by %q of %q gave %s, want wrong_holder", ev.Holder, before, errText(err))
-		case before != stuckqueue.HolderNone && before == ev.Holder && (err != nil || next != stuckqueue.HolderNone):
-			return fmt.Errorf("release by the holder gave %q, %s", next, errText(err))
-		}
-	}
-	return nil
-}
-
-func slotMachine() machinetest.Machine[stuckqueue.Holder, stuckqueue.SlotKind, stuckqueue.Holder, stuckqueue.SlotEvent] {
-	return machinetest.Machine[stuckqueue.Holder, stuckqueue.SlotKind, stuckqueue.Holder, stuckqueue.SlotEvent]{
-		States:   stuckqueue.SlotHolders(),
-		Kinds:    stuckqueue.SlotKinds(),
-		Initial:  stuckqueue.HolderNone,
-		State:    func(h stuckqueue.Holder) stuckqueue.Holder { return h },
-		Key:      func(h stuckqueue.Holder) string { return string(h) },
-		Samples:  func(h stuckqueue.Holder) []stuckqueue.Holder { return []stuckqueue.Holder{h} },
-		Events:   slotEventsFor,
-		Matches:  slotMatches,
-		Next:     slotNext,
-		Check:    slotCheck,
-		Terminal: func(stuckqueue.Holder) bool { return false },
-		Extra:    slotObligations,
-	}
-}
-
-func TestStuckSlot_Totality(t *testing.T) {
-	t.Parallel()
-	machinetest.Totality(t, slotMachine())
-	for _, h := range stuckqueue.SlotHolders() {
-		for _, k := range stuckqueue.SlotKinds() {
-			for _, ev := range slotEventsFor(k) {
-				next, nerr := stuckqueue.SlotNext(h, ev)
-				if err := slotOwes(h, ev, next, nerr); err != nil {
-					t.Errorf("holder %s, event %+v: %v", h, ev, err)
-				}
-			}
-		}
-	}
-}
-
-func TestStuckSlot_Reachability(t *testing.T) {
-	t.Parallel()
-	machinetest.Reachability(t, slotMachine())
-}
-
-func TestStuckSlot_Invariants(t *testing.T) {
-	t.Parallel()
-	machinetest.Invariants(t, slotMachine())
-}
-
-func FuzzStuckSlot(f *testing.F) {
-	m := slotMachine()
-	for i := range 8 {
-		f.Add([]byte{byte(i)})
-	}
-	f.Add([]byte{0, 1, 2, 3, 4, 5, 6})
-	f.Add([]byte{1, 0, 3, 2, 5, 4})
-	f.Fuzz(func(t *testing.T, data []byte) {
-		machinetest.Sequence(t, m, data)
-	})
-}
-
-func TestStuckSlot_RefusalTextTable(t *testing.T) {
-	t.Parallel()
-	const (
-		runText   = "a stuck-queue run is already running"
-		ownerRun  = "a stuck-queue run is active, try again in a moment"
-		ownerText = "an owner action is running, try again in a moment"
-		houseText = "a background check is running, try again in a moment"
-	)
-	holders := stuckqueue.SlotHolders()
-	want := map[[2]stuckqueue.Holder]string{}
-	for _, c := range holders {
-		want[[2]stuckqueue.Holder{stuckqueue.HolderRun, c}] = ownerRun
-		want[[2]stuckqueue.Holder{stuckqueue.HolderOwner, c}] = ownerText
-		want[[2]stuckqueue.Holder{stuckqueue.HolderHousekeeping, c}] = houseText
-	}
-	want[[2]stuckqueue.Holder{stuckqueue.HolderRun, stuckqueue.HolderRun}] = runText
-	for _, h := range holders {
-		for _, c := range holders {
-			err := stuckqueue.Refusal(h, c)
-			if h == stuckqueue.HolderNone {
-				if err != nil {
-					t.Errorf("holder none, claimant %s: refusal %v, want none", c, err)
-				}
-				continue
-			}
-			if err == nil || err.Error() != want[[2]stuckqueue.Holder{h, c}] {
-				t.Errorf("holder %s, claimant %s: %v, want %q", h, c, err, want[[2]stuckqueue.Holder{h, c}])
-			}
-		}
-	}
-	if !errors.Is(stuckqueue.Refusal(stuckqueue.HolderRun, stuckqueue.HolderRun), stuckqueue.ErrRunActive) {
-		t.Error("run x RunNow is not ErrRunActive")
-	}
-	if !errors.Is(stuckqueue.Refusal(stuckqueue.HolderOwner, stuckqueue.HolderRun), stuckqueue.ErrOwnerActing) {
-		t.Error("owner x RunNow is not ErrOwnerActing")
-	}
-	if !errors.Is(stuckqueue.Refusal(stuckqueue.HolderOwner, stuckqueue.HolderOwner), stuckqueue.ErrRefused) {
-		t.Error("an owner-action refusal is not an ErrRefused")
-	}
-}
 
 const (
 	textOwnerActing = "an owner action is running, try again in a moment"
@@ -556,9 +390,4 @@ func TestGuard_RestartingRefusedBeforeLock(t *testing.T) {
 			t.Errorf("%s while closing and held = %v, want ErrRestarting", name, err)
 		}
 	}
-}
-
-func TestSlotMachine_Idempotence(t *testing.T) {
-	t.Parallel()
-	machinetest.Idempotence(t, slotMachine(), []stuckqueue.SlotKind{stuckqueue.SlotRelease})
 }

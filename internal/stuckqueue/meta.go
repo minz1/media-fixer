@@ -27,7 +27,7 @@ func stored(label string, tone Tone, drivers ...Driver) StateMeta {
 }
 
 func actedMeta(s Snapshot) StateMeta {
-	if unfinished(s, Event{}) {
+	if unfinished(s) {
 		return stored("Unfinished", ToneWarn, DriverRun, DriverHousekeeping, DriverOwner)
 	}
 	label := "Acted"

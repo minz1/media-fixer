@@ -2,73 +2,11 @@ package stuckqueue
 
 import (
 	"fmt"
-	"slices"
 	"time"
 )
 
-type guard func(Snapshot, Event) bool
-
-type step func(Snapshot, Event) (Snapshot, []Effect, error)
-
-type row struct {
-	id    string
-	from  []State
-	kinds []EventKind
-	guard guard
-	step  step
-}
-
-func (r row) matches(s Snapshot, e Event) bool {
-	return slices.Contains(r.from, s.State) && slices.Contains(r.kinds, e.Kind) && (r.guard == nil || r.guard(s, e))
-}
-
-func tracked() []State {
-	return []State{StateWaiting, StateDue, StateHeld, StateNotified, StateCleared}
-}
-
-func anyState() []State {
-	return slices.Concat([]State{StateUntracked, StateImportInflight, StateActed}, tracked())
-}
-
-func only(st ...State) []State { return st }
-
-func kinds(k ...EventKind) []EventKind { return k }
-
-func all(gs ...guard) guard {
-	return func(s Snapshot, e Event) bool {
-		for _, g := range gs {
-			if !g(s, e) {
-				return false
-			}
-		}
-		return true
-	}
-}
-
-func not(g guard) guard { return func(s Snapshot, e Event) bool { return !g(s, e) } }
-
 func inWait(s Snapshot, e Event) bool {
 	return s.State == StateWaiting && e.At.Before(s.FirstSeen.Add(e.MinAge))
-}
-
-func hasOp(_ Snapshot, e Event) bool { return e.OpID > 0 }
-
-func noOp(_ Snapshot, e Event) bool { return e.OpID <= 0 }
-
-func hasCommand(_ Snapshot, e Event) bool { return e.CommandID > 0 }
-
-func noCommand(_ Snapshot, e Event) bool { return e.CommandID <= 0 }
-
-func doneEv(_ Snapshot, e Event) bool { return e.Done }
-
-func notDoneEv(_ Snapshot, e Event) bool { return !e.Done }
-
-func eventAction(a Action) guard {
-	return func(_ Snapshot, e Event) bool { return e.Action == a }
-}
-
-func notRemoveAction(_ Snapshot, e Event) bool {
-	return e.Kind != EvActed || e.Action == ActionRegrab || e.Action == ActionImport
 }
 
 func actedOp(s Snapshot) int64 {
@@ -80,234 +18,328 @@ func actedOp(s Snapshot) int64 {
 
 func actedAction(s Snapshot, a Action) bool { return s.Acted != nil && s.Acted.Action == a }
 
-func unfinished(s Snapshot, _ Event) bool {
-	return s.Acted != nil && s.Acted.Result == ResultUnfinished
-}
+func unfinished(s Snapshot) bool { return s.Acted != nil && s.Acted.Result == ResultUnfinished }
 
-func sameOp(s Snapshot, e Event) bool { return e.OpID == actedOp(s) }
-
-func otherOp(s Snapshot, e Event) bool { return e.OpID != actedOp(s) }
-
-func graceOver(s Snapshot, e Event) bool {
-	return s.Acted != nil && e.At.Sub(s.Acted.At) >= Grace
-}
-
-func graceLeft(s Snapshot, e Event) bool { return !graceOver(s, e) }
-
-func plainActed(s Snapshot, _ Event) bool {
-	return actedAction(s, ActionRemove) || (actedAction(s, ActionRegrab) && s.Acted.Result == ResultOK)
-}
-
-func importedAll(s Snapshot, _ Event) bool {
-	return actedAction(s, ActionImport) && s.Acted.Files.N >= s.Acted.Files.M
-}
-
-func importedSome(s Snapshot, _ Event) bool {
-	return actedAction(s, ActionImport) && s.Acted.Files.N < s.Acted.Files.M
-}
-
-func mappedRest(s Snapshot, e Event) bool {
-	return actedAction(s, ActionImport) && e.Mapped && e.CommandID > 0
-}
-
-func restWithoutCommand(s Snapshot, e Event) bool {
-	return e.Kind == EvActed && e.Mapped && e.Action == ActionImport && actedAction(s, ActionImport)
-}
+func graceOver(s Snapshot, e Event) bool { return s.Acted != nil && e.At.Sub(s.Acted.At) >= Grace }
 
 func timedOut(s Snapshot, e Event) bool {
 	return s.Import != nil && e.At.Sub(s.Import.StartedAt) >= e.Timeout
 }
 
-func cmdIs(c ...CmdStatus) guard {
-	return func(_ Snapshot, e Event) bool { return slices.Contains(c, e.Cmd) }
-}
-
-func expired(s Snapshot, e Event) bool {
-	return s.Acted != nil && e.At.Sub(s.Acted.At) >= Keep
-}
-
-func missesLeft(s Snapshot, _ Event) bool { return s.Misses < 1 }
-
-func rejecting(c Code) step {
-	return func(s Snapshot, _ Event) (Snapshot, []Effect, error) { return s, nil, reject(c, "") }
-}
-
-func rejectingOp(c Code) step {
-	return func(s Snapshot, e Event) (Snapshot, []Effect, error) {
-		return s, nil, reject(c, fmt.Sprintf("op %d", e.OpID))
-	}
-}
-
-func unchanged(s Snapshot, _ Event) (Snapshot, []Effect, error) { return s, nil, nil }
-
-func transitions() []row {
-	return slices.Concat(rowsUntracked(), rowsRun(), rowsOwner(), rowsInflight(), rowsActed(), rowsOps())
-}
-
-func rowsUntracked() []row {
-	untracked := only(StateUntracked)
-	return []row{
-		{"1", untracked, kinds(EvSeen), nil, stepFirstSeen},
-		{"2", untracked, kinds(EvActed), eventAction(ActionRemove), stepActedRemoveNew},
-		{
-			"3", untracked, kinds(
-				EvMissed, EvClaimed, EvNotifyFailed, EvClearDone, EvClearFailed, EvActed, EvImportPosted,
-				EvCommandObserved, EvExpire,
-			),
-			notRemoveAction, rejecting(CodeUntracked),
-		},
-	}
-}
-
-func rowsRun() []row {
-	return []row{
-		{"4", tracked(), kinds(EvSeen), nil, stepSeen},
-		{"5", tracked(), kinds(EvMissed), missesLeft, stepMissed},
-		{"6", tracked(), kinds(EvMissed), not(missesLeft), stepPrune},
-		{"7", only(StateDue), kinds(EvClaimed), nil, stepClaimed},
-		{
-			"8", only(StateWaiting, StateHeld, StateNotified, StateCleared), kinds(EvClaimed), nil,
-			rejecting(CodeNotDue),
-		},
-		{"9", only(StateNotified), kinds(EvNotifyFailed), claimMatches, stepNotifyFailed},
-		{"10", only(StateNotified), kinds(EvNotifyFailed), not(claimMatches), rejecting(CodeStaleClaim)},
-		{
-			"11", only(StateWaiting, StateDue, StateHeld, StateCleared), kinds(EvNotifyFailed), nil,
-			rejecting(CodeNotNotified),
-		},
-		{"12", only(StateHeld), kinds(EvClearDone), nil, stepClearDone},
-		{"13", only(StateHeld), kinds(EvClearFailed), nil, unchanged},
-		{
-			"14", only(StateWaiting, StateDue, StateNotified, StateCleared), kinds(EvClearDone, EvClearFailed), nil,
-			rejecting(CodeNotClearing),
-		},
-	}
-}
-
-func claimMatches(s Snapshot, e Event) bool { return s.NotifiedAt.Equal(e.ClaimAt) }
-
-func rowsOwner() []row {
-	open := not(inWait)
-	return []row{
-		{"15", tracked(), kinds(EvActed), eventAction(ActionRemove), stepActedRemove},
-		{"16", tracked(), kinds(EvActed), all(open, eventAction(ActionRegrab), hasOp), stepActedRegrab},
-		{"16a", tracked(), kinds(EvActed), all(open, eventAction(ActionRegrab), noOp), rejecting(CodeNoOp)},
-		{"17", tracked(), kinds(EvActed), all(open, eventAction(ActionImport)), stepActedImport},
-		{
-			"18", only(StateWaiting), kinds(EvActed, EvImportPosted), all(inWait, notRemoveAction),
-			rejecting(CodeInsideWait),
-		},
-		{"19", tracked(), kinds(EvImportPosted), all(open, hasCommand), stepImportPosted},
-		{"20", tracked(), kinds(EvImportPosted), all(open, noCommand), rejecting(CodeNoCommand)},
-		{"21", tracked(), kinds(EvCommandObserved), nil, rejecting(CodeNoImport)},
-		{"22", tracked(), kinds(EvExpire), nil, rejecting(CodeNotActed)},
-	}
-}
-
-func rowsInflight() []row {
-	inflight := only(StateImportInflight)
-	return []row{
-		{"23", inflight, kinds(EvSeen), nil, stepInflightSeen},
-		{"24", inflight, kinds(EvMissed), nil, unchanged},
-		{"25", inflight, kinds(EvCommandObserved), cmdIs(CmdCompleted), stepImportLanded},
-		{"25a", inflight, kinds(EvCommandObserved), cmdIs(CmdGone), noted(ResultImportUnconfirmed)},
-		{"26", inflight, kinds(EvCommandObserved), cmdIs(CmdFailed), noted(ResultImportFailed)},
-		{
-			"27", inflight, kinds(EvCommandObserved), all(cmdIs(CmdRunning), timedOut),
-			noted(ResultImportTimeout),
-		},
-		{
-			"28", inflight, kinds(EvCommandObserved), all(cmdIs(CmdUnreadable), timedOut),
-			noted(ResultImportUnconfirmed),
-		},
-		{
-			"29", inflight, kinds(EvCommandObserved), all(cmdIs(CmdRunning, CmdUnreadable), not(timedOut)),
-			unchanged,
-		},
-		{
-			"30", inflight, kinds(
-				EvClaimed, EvNotifyFailed, EvClearDone, EvClearFailed, EvActed, EvImportPosted, EvExpire,
-			),
-			nil, rejecting(CodeImportRunning),
-		},
-	}
-}
-
-func rowsActed() []row {
-	acted := only(StateActed)
-	return []row{
-		{"31", acted, kinds(EvSeen), graceLeft, stepActedSeen},
-		{"32", acted, kinds(EvSeen), all(graceOver, plainActed), stepActedDropped},
-		{"33", acted, kinds(EvSeen), all(graceOver, importedAll), stepActedReturns(ResultImportFailed)},
-		{"34", acted, kinds(EvSeen), all(graceOver, importedSome), stepActedReturns(ResultPartial)},
-		{"35", acted, kinds(EvMissed), nil, unchanged},
-		{"36", acted, kinds(EvExpire), expired, stepPrune},
-		{"37", acted, kinds(EvExpire), not(expired), rejecting(CodeNotExpired)},
-		{"38", acted, kinds(EvImportPosted), mappedRest, stepImportPosted},
-		{"38a", acted, kinds(EvActed), restWithoutCommand, stepActedImport},
-		{
-			"39", acted, kinds(EvClaimed, EvNotifyFailed, EvClearDone, EvClearFailed, EvActed, EvCommandObserved),
-			not(restWithoutCommand), rejecting(CodeAlreadyDone),
-		},
-		{"39a", acted, kinds(EvImportPosted), not(mappedRest), rejecting(CodeAlreadyDone)},
-		{"40", acted, kinds(EvSeen), all(graceOver, unfinished), stepUnfinishedSeen},
-	}
-}
-
-func rowsOps() []row {
-	positive := func(g guard) guard { return all(hasOp, g) }
-	return []row{
-		{"41", only(StateUntracked), kinds(EvAdopted), hasOp, stepAdoptedNew},
-		{"42", tracked(), kinds(EvAdopted), hasOp, stepAdopted},
-		{"43", only(StateActed), kinds(EvAdopted), positive(sameOp), rejecting(CodeAdopted)},
-		{"44", only(StateActed), kinds(EvAdopted), positive(otherOp), rejectingOp(CodeAlreadyDone)},
-		{"45", only(StateImportInflight), kinds(EvAdopted), hasOp, rejectingOp(CodeImportRunning)},
-		{"46", only(StateActed), kinds(EvResumed), all(unfinished, hasOp, sameOp, doneEv), stepResumed(ResultOK)},
-		{
-			"47", only(StateActed), kinds(EvResumed), all(unfinished, hasOp, sameOp, notDoneEv),
-			stepResumed(ResultUnfinished),
-		},
-		{"48", only(StateActed), kinds(EvResumed), all(unfinished, hasOp, otherOp), rejecting(CodeOpChanged)},
-		{"49", only(StateActed), kinds(EvResumed), all(not(unfinished), hasOp), rejecting(CodeNotResumable)},
-		{
-			"50", slices.Concat(only(StateUntracked, StateImportInflight), tracked()), kinds(EvResumed), hasOp,
-			rejecting(CodeNotResumable),
-		},
-		{"51", anyState(), kinds(EvAdopted, EvResumed), noOp, rejecting(CodeNoOp)},
-	}
-}
-
-func Matches(s Snapshot, e Event) int {
-	n := 0
-	for _, r := range transitions() {
-		if r.matches(s, e) {
-			n++
-		}
-	}
-	return n
-}
-
-func RowID(s Snapshot, e Event) string {
-	for _, r := range transitions() {
-		if r.matches(s, e) {
-			return r.id
-		}
-	}
-	return ""
-}
-
 func Next(s Snapshot, e Event) (Snapshot, []Effect, error) {
-	for _, r := range transitions() {
-		if !r.matches(s, e) {
-			continue
-		}
-		next, effs, err := r.step(s, e)
-		if err != nil {
-			return s, nil, err
+	switch e.Kind {
+	case EvSeen:
+		return nextSeen(s, e)
+	case EvMissed:
+		return nextMissed(s)
+	case EvClaimed:
+		return nextClaimed(s, e)
+	case EvNotifyFailed:
+		return nextNotifyFailed(s, e)
+	case EvClearDone, EvClearFailed:
+		return nextClear(s, e)
+	case EvActed:
+		return nextActed(s, e)
+	case EvImportPosted:
+		return nextImportPosted(s, e)
+	case EvCommandObserved:
+		return nextCommandObserved(s, e)
+	case EvExpire:
+		return nextExpire(s, e)
+	case EvAdopted:
+		return nextAdopted(s, e)
+	case EvResumed:
+		return nextResumed(s, e)
+	}
+	return s, nil, fmt.Errorf("stuckqueue: unknown event %q", e.Kind)
+}
+
+func nextSeen(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		s.FirstSeen = e.At
+		next, effs := settle(s, e)
+		return next, effs, nil
+	case StateWaiting, StateDue, StateHeld, StateNotified, StateCleared:
+		next, effs := settle(s, e)
+		if cardChanged(s, next) {
+			effs = append(effs, refresh(next)...)
 		}
 		return next, effs, nil
+	case StateImportInflight:
+		s.Misses, s.TargetsFP = 0, e.Obs.FP
+		return s, nil, nil
+	case StateActed:
+		return nextActedSeen(s, e)
 	}
-	return s, nil, fmt.Errorf("stuckqueue: no row for %q x %q", s.State, e.Kind)
+	return unknownState(s)
+}
+
+func nextActedSeen(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	if !graceOver(s, e) {
+		s.Misses = 0
+		return s, nil, nil
+	}
+	if unfinished(s) {
+		s.Misses, s.TargetsFP = 0, e.Obs.FP
+		return s, nil, nil
+	}
+	if actedAction(s, ActionRemove) || (actedAction(s, ActionRegrab) && s.Acted.Result == ResultOK) {
+		s.NotifiedAt, s.Acted = coalesce(s, e.At), nil
+		next, effs := settle(s, e)
+		return next, append(effs, refresh(next)...), nil
+	}
+	if actedAction(s, ActionImport) {
+		res := ResultPartial
+		if s.Acted.Files.N >= s.Acted.Files.M {
+			res = ResultImportFailed
+		}
+		kept := *s.Acted
+		kept.Result = res
+		settled, _ := settle(s, e)
+		settled.State, settled.NotifiedAt, settled.Acted = StateNotified, coalesce(s, e.At), &kept
+		return settled, refresh(settled), nil
+	}
+	return s, nil, fmt.Errorf("stuckqueue: unexpected acted state %+v", s.Acted)
+}
+
+func nextMissed(s Snapshot) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		return s, nil, reject(CodeUntracked, "")
+	case StateWaiting, StateDue, StateHeld, StateNotified, StateCleared:
+		if s.Misses < 1 {
+			s.Misses = 1
+			return s, nil, nil
+		}
+		return gone(s), refresh(s), nil
+	case StateImportInflight, StateActed:
+		return s, nil, nil
+	}
+	return unknownState(s)
+}
+
+func nextClaimed(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		return s, nil, reject(CodeUntracked, "")
+	case StateDue:
+		s.State, s.NotifiedAt = StateNotified, stamp(s, e.At)
+		return s, nil, nil
+	case StateWaiting, StateHeld, StateNotified, StateCleared:
+		return s, nil, reject(CodeNotDue, "")
+	case StateImportInflight:
+		return s, nil, reject(CodeImportRunning, "")
+	case StateActed:
+		return s, nil, reject(CodeAlreadyDone, "")
+	}
+	return unknownState(s)
+}
+
+func nextNotifyFailed(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		return s, nil, reject(CodeUntracked, "")
+	case StateNotified:
+		if !s.NotifiedAt.Equal(e.ClaimAt) {
+			return s, nil, reject(CodeStaleClaim, "")
+		}
+		s.State, s.NotifiedAt, s.Acted = StateDue, time.Time{}, nil
+		return s, nil, nil
+	case StateWaiting, StateDue, StateHeld, StateCleared:
+		return s, nil, reject(CodeNotNotified, "")
+	case StateImportInflight:
+		return s, nil, reject(CodeImportRunning, "")
+	case StateActed:
+		return s, nil, reject(CodeAlreadyDone, "")
+	}
+	return unknownState(s)
+}
+
+func nextClear(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		return s, nil, reject(CodeUntracked, "")
+	case StateHeld:
+		if e.Kind == EvClearDone {
+			s.State = StateCleared
+		}
+		return s, nil, nil
+	case StateWaiting, StateDue, StateNotified, StateCleared:
+		return s, nil, reject(CodeNotClearing, "")
+	case StateImportInflight:
+		return s, nil, reject(CodeImportRunning, "")
+	case StateActed:
+		return s, nil, reject(CodeAlreadyDone, "")
+	}
+	return unknownState(s)
+}
+
+func nextActed(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		if e.Action == ActionRemove {
+			s.FirstSeen = e.At
+			return stepActedRemove(s, e)
+		}
+		return s, nil, reject(CodeUntracked, "")
+	case StateWaiting, StateDue, StateHeld, StateNotified, StateCleared:
+		return nextTrackedActed(s, e)
+	case StateImportInflight:
+		return s, nil, reject(CodeImportRunning, "")
+	case StateActed:
+		if e.Mapped && e.Action == ActionImport && actedAction(s, ActionImport) {
+			return stepActedImport(s, e)
+		}
+		return s, nil, reject(CodeAlreadyDone, "")
+	}
+	return unknownState(s)
+}
+
+func nextTrackedActed(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	if e.Action == ActionRemove {
+		return stepActedRemove(s, e)
+	}
+	if inWait(s, e) {
+		return s, nil, reject(CodeInsideWait, "")
+	}
+	switch e.Action {
+	case ActionRegrab:
+		if e.OpID <= 0 {
+			return s, nil, reject(CodeNoOp, "")
+		}
+		res := ResultOK
+		if e.Resumable {
+			res = ResultUnfinished
+		}
+		next := toActed(s, Acted{Action: ActionRegrab, At: stamp(s, e.At), Result: res, OpID: e.OpID})
+		return next, refresh(next), nil
+	case ActionImport:
+		return stepActedImport(s, e)
+	case ActionRemove:
+		return stepActedRemove(s, e)
+	}
+	return s, nil, fmt.Errorf("stuckqueue: unknown action %q", e.Action)
+}
+
+func nextImportPosted(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		return s, nil, reject(CodeUntracked, "")
+	case StateWaiting, StateDue, StateHeld, StateNotified, StateCleared:
+		if inWait(s, e) {
+			return s, nil, reject(CodeInsideWait, "")
+		}
+		if e.CommandID <= 0 {
+			return s, nil, reject(CodeNoCommand, "")
+		}
+		return stepImportPosted(s, e)
+	case StateImportInflight:
+		return s, nil, reject(CodeImportRunning, "")
+	case StateActed:
+		if actedAction(s, ActionImport) && e.Mapped && e.CommandID > 0 {
+			return stepImportPosted(s, e)
+		}
+		return s, nil, reject(CodeAlreadyDone, "")
+	}
+	return unknownState(s)
+}
+
+func nextCommandObserved(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		return s, nil, reject(CodeUntracked, "")
+	case StateWaiting, StateDue, StateHeld, StateNotified, StateCleared:
+		return s, nil, reject(CodeNoImport, "")
+	case StateImportInflight:
+		return nextInflightObserved(s, e)
+	case StateActed:
+		return s, nil, reject(CodeAlreadyDone, "")
+	}
+	return unknownState(s)
+}
+
+func nextInflightObserved(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch e.Cmd {
+	case CmdCompleted:
+		next := toActed(s, Acted{Action: ActionImport, At: stamp(s, e.At), Result: ResultOK, Files: s.Import.Files})
+		return next, refresh(next), nil
+	case CmdGone:
+		return stepNoted(s, e, ResultImportUnconfirmed)
+	case CmdFailed:
+		return stepNoted(s, e, ResultImportFailed)
+	case CmdRunning:
+		if timedOut(s, e) {
+			return stepNoted(s, e, ResultImportTimeout)
+		}
+		return s, nil, nil
+	case CmdUnreadable:
+		if timedOut(s, e) {
+			return stepNoted(s, e, ResultImportUnconfirmed)
+		}
+		return s, nil, nil
+	}
+	return s, nil, fmt.Errorf("stuckqueue: unknown command status %q", e.Cmd)
+}
+
+func nextExpire(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	switch s.State {
+	case StateUntracked:
+		return s, nil, reject(CodeUntracked, "")
+	case StateWaiting, StateDue, StateHeld, StateNotified, StateCleared:
+		return s, nil, reject(CodeNotActed, "")
+	case StateImportInflight:
+		return s, nil, reject(CodeImportRunning, "")
+	case StateActed:
+		if s.Acted != nil && e.At.Sub(s.Acted.At) >= Keep {
+			return gone(s), nil, nil
+		}
+		return s, nil, reject(CodeNotExpired, "")
+	}
+	return unknownState(s)
+}
+
+func nextAdopted(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	if e.OpID <= 0 {
+		return s, nil, reject(CodeNoOp, "")
+	}
+	switch s.State {
+	case StateUntracked:
+		s.FirstSeen = e.At
+		return stepAdopted(s, e)
+	case StateWaiting, StateDue, StateHeld, StateNotified, StateCleared:
+		return stepAdopted(s, e)
+	case StateActed:
+		if e.OpID == actedOp(s) {
+			return s, nil, reject(CodeAdopted, "")
+		}
+		return s, nil, reject(CodeAlreadyDone, fmt.Sprintf("op %d", e.OpID))
+	case StateImportInflight:
+		return s, nil, reject(CodeImportRunning, fmt.Sprintf("op %d", e.OpID))
+	}
+	return unknownState(s)
+}
+
+func nextResumed(s Snapshot, e Event) (Snapshot, []Effect, error) {
+	if e.OpID <= 0 {
+		return s, nil, reject(CodeNoOp, "")
+	}
+	if s.State != StateActed || !unfinished(s) {
+		return s, nil, reject(CodeNotResumable, "")
+	}
+	if e.OpID != actedOp(s) {
+		return s, nil, reject(CodeOpChanged, "")
+	}
+	res := ResultUnfinished
+	if e.Done {
+		res = ResultOK
+	}
+	next := toActed(s, Acted{Action: ActionRegrab, At: stamp(s, e.At), Result: res, OpID: e.OpID})
+	return next, refresh(next), nil
+}
+
+func unknownState(s Snapshot) (Snapshot, []Effect, error) {
+	return s, nil, fmt.Errorf("stuckqueue: unknown state %q", s.State)
 }
 
 func refresh(s Snapshot) []Effect { return []Effect{EffRefreshCard{Key: s.Key}} }
@@ -359,47 +391,6 @@ func cardChanged(a, b Snapshot) bool {
 	return *a.Acted != *b.Acted
 }
 
-func stepFirstSeen(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	cur.FirstSeen = e.At
-	next, effs := settle(cur, e)
-	return next, effs, nil
-}
-
-func stepSeen(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	next, effs := settle(cur, e)
-	if cardChanged(cur, next) {
-		effs = append(effs, refresh(next)...)
-	}
-	return next, effs, nil
-}
-
-func stepMissed(cur Snapshot, _ Event) (Snapshot, []Effect, error) {
-	cur.Misses = 1
-	return cur, nil, nil
-}
-
-func stepPrune(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	if e.Kind == EvExpire {
-		return gone(cur), nil, nil
-	}
-	return gone(cur), refresh(cur), nil
-}
-
-func stepClaimed(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	cur.State, cur.NotifiedAt = StateNotified, stamp(cur, e.At)
-	return cur, nil, nil
-}
-
-func stepNotifyFailed(cur Snapshot, _ Event) (Snapshot, []Effect, error) {
-	cur.State, cur.NotifiedAt, cur.Acted = StateDue, time.Time{}, nil
-	return cur, nil, nil
-}
-
-func stepClearDone(cur Snapshot, _ Event) (Snapshot, []Effect, error) {
-	cur.State = StateCleared
-	return cur, nil, nil
-}
-
 func toActed(cur Snapshot, a Acted) Snapshot {
 	cur.State, cur.Misses, cur.Offered, cur.Import, cur.Acted = StateActed, 0, OfferNone, nil, &a
 	return cur
@@ -407,20 +398,6 @@ func toActed(cur Snapshot, a Acted) Snapshot {
 
 func stepActedRemove(cur Snapshot, e Event) (Snapshot, []Effect, error) {
 	next := toActed(cur, Acted{Action: ActionRemove, At: stamp(cur, e.At), Result: ResultOK})
-	return next, refresh(next), nil
-}
-
-func stepActedRemoveNew(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	cur.FirstSeen = e.At
-	return stepActedRemove(cur, e)
-}
-
-func stepActedRegrab(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	res := ResultOK
-	if e.Resumable {
-		res = ResultUnfinished
-	}
-	next := toActed(cur, Acted{Action: ActionRegrab, At: stamp(cur, e.At), Result: res, OpID: e.OpID})
 	return next, refresh(next), nil
 }
 
@@ -435,67 +412,16 @@ func stepImportPosted(cur Snapshot, e Event) (Snapshot, []Effect, error) {
 	return cur, refresh(cur), nil
 }
 
-func stepInflightSeen(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	cur.Misses, cur.TargetsFP = 0, e.Obs.FP
-	return cur, nil, nil
-}
-
-func stepImportLanded(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	next := toActed(cur, Acted{Action: ActionImport, At: stamp(cur, e.At), Result: ResultOK, Files: cur.Import.Files})
+func stepNoted(cur Snapshot, e Event, res ActResult) (Snapshot, []Effect, error) {
+	at := stamp(cur, e.At)
+	next := cur
+	next.State, next.Misses, next.Offered, next.NotifiedAt = StateNotified, 0, OfferRemove, coalesce(cur, e.At)
+	next.Acted = &Acted{Action: ActionImport, At: at, Result: res, Files: cur.Import.Files}
+	next.Import = nil
 	return next, refresh(next), nil
-}
-
-func noted(res ActResult) step {
-	return func(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-		at := stamp(cur, e.At)
-		next := cur
-		next.State, next.Misses, next.Offered, next.NotifiedAt = StateNotified, 0, OfferRemove, coalesce(cur, e.At)
-		next.Acted = &Acted{Action: ActionImport, At: at, Result: res, Files: cur.Import.Files}
-		next.Import = nil
-		return next, refresh(next), nil
-	}
-}
-
-func stepActedSeen(cur Snapshot, _ Event) (Snapshot, []Effect, error) {
-	cur.Misses = 0
-	return cur, nil, nil
-}
-
-func stepActedDropped(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	cur.NotifiedAt, cur.Acted = coalesce(cur, e.At), nil
-	next, effs := settle(cur, e)
-	return next, append(effs, refresh(next)...), nil
-}
-
-func stepActedReturns(res ActResult) step {
-	return func(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-		kept := *cur.Acted
-		kept.Result = res
-		settled, _ := settle(cur, e)
-		settled.State, settled.NotifiedAt, settled.Acted = StateNotified, coalesce(cur, e.At), &kept
-		return settled, refresh(settled), nil
-	}
-}
-
-func stepUnfinishedSeen(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	cur.Misses, cur.TargetsFP = 0, e.Obs.FP
-	return cur, nil, nil
 }
 
 func stepAdopted(cur Snapshot, e Event) (Snapshot, []Effect, error) {
 	next := toActed(cur, Acted{Action: ActionRegrab, At: stamp(cur, e.At), Result: ResultUnfinished, OpID: e.OpID})
 	return next, refresh(next), nil
-}
-
-func stepAdoptedNew(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-	cur.FirstSeen = e.At
-	return stepAdopted(cur, e)
-}
-
-func stepResumed(res ActResult) step {
-	return func(cur Snapshot, e Event) (Snapshot, []Effect, error) {
-		next := toActed(cur, Acted{Action: ActionRegrab, At: stamp(cur, e.At), Result: res, OpID: e.OpID})
-		next.Misses = 0
-		return next, refresh(next), nil
-	}
 }

@@ -44,11 +44,11 @@ func TestSweepActor_TickerChannelDrivesSameHandler(t *testing.T) {
 	due := t0().Add(6 * time.Hour)
 	h.setNow(due)
 	ticks <- due
+	<-entered
 	v, err := sch.Status(t.Context())
 	if err != nil || !v.Active || v.Dry || v.Trigger != "schedule" {
 		t.Fatalf("Status = %+v, %v; want the scheduled live run", v, err)
 	}
-	<-entered
 	close(release)
 	sweep.WaitRunsForTest(sch)
 	if runs := h.runs(t); len(runs) != 1 || runs[0].Trigger != "schedule" {

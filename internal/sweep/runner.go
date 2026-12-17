@@ -188,19 +188,16 @@ func (r *Runner) runScoped(ctx context.Context, trigger string, dry bool, s Sett
 	fctx := context.WithoutCancel(ctx)
 	end := r.Now()
 	out, reason := outcome(err, context.Cause(ctx))
-	next, nerr := sweepstate.NextRun(
-		sweepstate.RunSnap{Status: sweepstate.Running},
-		sweepstate.RunEvent{Kind: sweepstate.EvFinished, Outcome: out, Reason: reason},
-	)
+	status, finishReason, nerr := sweepstate.FinishRun(out, reason)
 	if nerr != nil {
 		return id, errors.Join(err, nerr)
 	}
-	if ferr := r.finish(fctx, id, next.Status, next.Reason, x.c, end); ferr != nil {
+	if ferr := r.finish(fctx, id, status, finishReason, x.c, end); ferr != nil {
 		return id, errors.Join(err, ferr)
 	}
 	sr := db.SweepRun{
 		ID: id, Trigger: trigger, Dry: dry, StartedAt: start, FinishedAt: &end,
-		Status: next.Status, Reason: next.Reason, Counts: x.c,
+		Status: status, Reason: finishReason, Counts: x.c,
 	}
 	r.announce(fctx, sr, tracked)
 	if out == sweepstate.OutcomeCancelled || out == sweepstate.OutcomeError {
@@ -940,10 +937,7 @@ func (x *run) guard(ctx context.Context) error {
 }
 
 func (x *run) addItem(ctx context.Context, it *db.SweepItem) error {
-	ev := sweepstate.ItemEvent{
-		Kind: sweepstate.EvInserted, To: it.Result, Dry: x.dry, ReleaseTitle: it.ReleaseTitle, Episodes: it.Episodes,
-	}
-	if _, err := sweepstate.NextItem(sweepstate.ItemSnap{}, ev); err != nil {
+	if err := sweepstate.CheckInsert(it.Result, x.dry, it.ReleaseTitle, it.Episodes); err != nil {
 		return fmt.Errorf("sweep item %s: %w", it.Target, err)
 	}
 	it.At = x.Now()

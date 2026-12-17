@@ -25,31 +25,10 @@ func ToRowForTest(s Snapshot) db.StuckRow { return toRow(s) }
 
 func FromRowForTest(r db.StuckRow) Snapshot { return fromRow(r) }
 
-type (
-	SlotEvent = slotEvent
-	SlotKind  = slotKind
-)
-
 const (
-	HolderNone         = holderNone
-	HolderRun          = holderRun
-	HolderOwner        = holderOwner
-	HolderHousekeeping = holderHousekeeping
-	SlotClaim          = slotClaim
-	SlotRelease        = slotRelease
+	HolderRun   = holderRun
+	HolderOwner = holderOwner
 )
-
-func SlotNext(cur Holder, ev SlotEvent) (Holder, error) { return nextSlot(cur, ev) }
-
-func Refusal(holder, claimant Holder) error { return refusal(holder, claimant) }
-
-func SlotHolders() []Holder {
-	return []Holder{holderNone, holderRun, holderOwner, holderHousekeeping}
-}
-
-func SlotKinds() []SlotKind { return []SlotKind{slotClaim, slotRelease} }
-
-func SlotEventOf(k SlotKind, h Holder) SlotEvent { return slotEvent{Kind: k, Holder: h} }
 
 func ClaimForTest(s *Scheduler, h Holder, now time.Time) (func(), error) {
 	release, err := s.claim(h, now)
@@ -59,20 +38,7 @@ func ClaimForTest(s *Scheduler, h Holder, now time.Time) (func(), error) {
 	return func() { release(nil) }, nil
 }
 
-var (
-	ErrNotHeld     = errNotHeld
-	ErrWrongHolder = errWrongHolder
-)
-
 func RegrabSpecForTest(d Download) operation.Spec { return regrabSpec(d) }
-
-func TransitionIDsForTest() []string {
-	var ids []string
-	for _, r := range transitions() {
-		ids = append(ids, r.id)
-	}
-	return ids
-}
 
 func RunWithLastForTest(s *Scheduler, at time.Time) error {
 	release, err := s.claim(holderRun, at)

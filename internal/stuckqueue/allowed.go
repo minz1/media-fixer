@@ -39,7 +39,7 @@ func Allowed(s Snapshot, a OwnerAction, now time.Time, minAge time.Duration) err
 		}
 		return allowedAct(s, now, minAge)
 	case OwnerResume:
-		if s.State == StateActed && unfinished(s, Event{}) {
+		if s.State == StateActed && unfinished(s) {
 			return nil
 		}
 		return refuse(changedRefusal)
@@ -80,7 +80,7 @@ func Actions(s Snapshot, now time.Time, minAge time.Duration) []Action {
 		return []Action{ActionRemove}
 	case isTracked(s):
 		return s.Offered.Actions()
-	case s.State == StateActed && unfinished(s, Event{}):
+	case s.State == StateActed && unfinished(s):
 		return []Action{Action(OwnerResume)}
 	}
 	return nil

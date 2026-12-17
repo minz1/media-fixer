@@ -54,43 +54,9 @@ func AddItemForTest(ctx context.Context, r *Runner, dry bool, it *db.SweepItem) 
 	return (&run{Runner: r, dry: dry}).addItem(ctx, it)
 }
 
-type (
-	SlotState = slotState
-	SlotKind  = slotKind
-	SlotSnap  = slotSnap
-	SlotEvent = slotEvent
-	SlotEff   = slotEff
-	EffKind   = effKind
-)
-
-const (
-	SlotIdle       = slotIdle
-	SlotLive       = slotLive
-	SlotDry        = slotDry
-	SlotStopped    = slotStopped
-	SlotStart      = slotStart
-	SlotDone       = slotDone
-	SlotCancelLive = slotCancelLive
-	SlotReconcile  = slotReconcile
-	SlotStop       = slotStop
-	EffLaunch      = effLaunch
-	EffCancel      = effCancel
-	EffCrashStale  = effCrashStale
-)
-
-var (
-	ErrSlotNoRun   = errSlotNoRun
-	ErrSlotBusy    = errSlotBusy
-	ErrSlotStopped = errSlotStopped
-)
-
-func NextSlot(cur SlotSnap, ev SlotEvent) (SlotSnap, []SlotEff, error) { return nextSlot(cur, ev) }
-
-func CheckSlot(s SlotSnap) error { return checkSlot(s) }
-
 func StartForTest(s *Scheduler, ticks <-chan time.Time) {
 	s.started.Store(true)
-	s.loopWG.Go(func() { s.loop(s.base, ticks) })
+	s.loopWG.Go(func() { s.tickLoop(ticks) })
 }
 
 func WaitRunsForTest(s *Scheduler) { s.jobs.Wait() }

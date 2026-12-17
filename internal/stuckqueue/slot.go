@@ -2,7 +2,6 @@ package stuckqueue
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 
@@ -18,18 +17,6 @@ const (
 	holderHousekeeping Holder = "housekeeping"
 )
 
-type slotKind string
-
-const (
-	slotClaim   slotKind = "claim"
-	slotRelease slotKind = "release"
-)
-
-type slotEvent struct {
-	Kind   slotKind
-	Holder Holder
-}
-
 type refusedError string
 
 func (e refusedError) Error() string { return string(e) }
@@ -42,11 +29,6 @@ const (
 	errHousekeeping   refusedError = "a background check is running, try again in a moment"
 )
 
-var (
-	errNotHeld     = errors.New("not_held")
-	errWrongHolder = errors.New("wrong_holder")
-)
-
 type update func(*slot)
 
 type slot struct {
@@ -55,25 +37,6 @@ type slot struct {
 	last      Result
 	hasLast   bool
 	warned    string
-}
-
-func nextSlot(cur Holder, ev slotEvent) (Holder, error) {
-	switch ev.Kind {
-	case slotClaim:
-		if cur == holderNone {
-			return ev.Holder, nil
-		}
-		return cur, refusal(cur, ev.Holder)
-	case slotRelease:
-		switch {
-		case cur == holderNone:
-			return cur, errNotHeld
-		case cur != ev.Holder:
-			return cur, errWrongHolder
-		}
-		return holderNone, nil
-	}
-	return cur, errWrongHolder
 }
 
 func refusal(holder, claimant Holder) error {
@@ -98,11 +61,10 @@ func (s *Scheduler) claim(c Holder, now time.Time) (func(update), error) {
 	if s.base.Err() != nil {
 		return nil, card.ErrRestarting
 	}
-	next, err := nextSlot(s.slot.holder, slotEvent{Kind: slotClaim, Holder: c})
-	if err != nil {
-		return nil, err
+	if s.slot.holder != holderNone {
+		return nil, refusal(s.slot.holder, c)
 	}
-	s.slot.holder = next
+	s.slot.holder = c
 	if c == holderRun {
 		s.slot.lastStart = now
 	}
@@ -122,13 +84,13 @@ func (s *Scheduler) release(c Holder, u update) {
 			}
 		}
 	}
-	next, err := nextSlot(s.slot.holder, slotEvent{Kind: slotRelease, Holder: c})
-	if err == nil {
-		s.slot.holder = next
+	wrongHolder := s.slot.holder != c
+	if !wrongHolder {
+		s.slot.holder = holderNone
 	}
 	s.mu.Unlock()
-	if err != nil {
-		s.r.logger().ErrorContext(s.base, "stuck-queue: slot release rejected", "holder", c, "err", err)
+	if wrongHolder {
+		s.r.logger().ErrorContext(s.base, "stuck-queue: slot release rejected", "holder", c)
 	}
 	if encErr != nil {
 		s.r.logger().WarnContext(s.base, "stuck-queue: store last result", "err", encErr)

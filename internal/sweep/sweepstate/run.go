@@ -3,7 +3,6 @@ package sweepstate
 import (
 	"errors"
 	"fmt"
-	"slices"
 )
 
 type RunStatus string
@@ -29,9 +28,10 @@ type RunMeta struct {
 	Info        string
 }
 
-const toneYellow = "yellow"
-
-const crashedInfo = "media-fixer stopped during this run; its counts weren't saved"
+const (
+	toneYellow  = "yellow"
+	crashedInfo = "media-fixer stopped during this run; its counts weren't saved"
+)
 
 func RunStatuses() []RunStatus {
 	return []RunStatus{Running, Done, Paused, Refused, Failed, Interrupted, Crashed}
@@ -85,19 +85,6 @@ const (
 	OutcomeError
 )
 
-type RunEventKind int
-
-const (
-	EvFinished RunEventKind = iota
-	EvReconciled
-)
-
-type RunEvent struct {
-	Kind    RunEventKind
-	Outcome Outcome
-	Reason  string
-}
-
 type RunSnap struct {
 	Status      RunStatus
 	HasCounts   bool
@@ -105,81 +92,26 @@ type RunSnap struct {
 	Reason      string
 }
 
-type RunRow struct {
-	From    []RunStatus
-	Kind    RunEventKind
-	Outcome *Outcome
-	To      RunStatus
-	Reject  string
-}
-
-func settledStatuses() []RunStatus {
-	return StatusesWhere(func(m RunMeta) bool { return m.Settled })
-}
-
-func runTransitions() []RunRow {
-	from := []RunStatus{Running}
-	return []RunRow{
-		{From: from, Kind: EvFinished, Outcome: new(OutcomeOK), To: Done},
-		{From: from, Kind: EvFinished, Outcome: new(OutcomePaused), To: Paused},
-		{From: from, Kind: EvFinished, Outcome: new(OutcomeRedownload), To: Refused},
-		{From: from, Kind: EvFinished, Outcome: new(OutcomeCancelled), To: Interrupted},
-		{From: from, Kind: EvFinished, Outcome: new(OutcomeError), To: Failed},
-		{From: from, Kind: EvReconciled, To: Crashed},
-		{From: settledStatuses(), Kind: EvFinished, Reject: "sweep run already settled"},
-		{From: settledStatuses(), Kind: EvReconciled, Reject: "sweep run already settled"},
+func FinishRun(out Outcome, reason string) (RunStatus, string, error) {
+	var status RunStatus
+	switch out {
+	case OutcomeOK:
+		status, reason = Done, ""
+	case OutcomePaused:
+		status, reason = Paused, ""
+	case OutcomeRedownload:
+		status = Refused
+	case OutcomeCancelled:
+		status = Interrupted
+	case OutcomeError:
+		status = Failed
+	default:
+		return "", "", fmt.Errorf("unknown sweep outcome %d", out)
 	}
-}
-
-func runRowMatches(r RunRow, cur RunSnap, ev RunEvent) bool {
-	if r.Kind != ev.Kind || !slices.Contains(r.From, cur.Status) {
-		return false
+	if err := CheckRun(RunSnap{Status: status, HasCounts: true, HasFinished: true, Reason: reason}); err != nil {
+		return "", "", err
 	}
-	return r.Outcome == nil || ev.Kind != EvFinished || *r.Outcome == ev.Outcome
-}
-
-func RunRowsFor(cur RunSnap, ev RunEvent) int {
-	n := 0
-	for _, r := range runTransitions() {
-		if runRowMatches(r, cur, ev) {
-			n++
-		}
-	}
-	return n
-}
-
-func needsReason(s RunStatus) bool {
-	return s == Refused || s == Failed || s == Interrupted
-}
-
-func NextRun(cur RunSnap, ev RunEvent) (RunSnap, error) {
-	var hit *RunRow
-	rows := runTransitions()
-	for i := range rows {
-		if runRowMatches(rows[i], cur, ev) {
-			if hit != nil {
-				return cur, fmt.Errorf("sweep run %s: more than one transition matches %+v", cur.Status, ev)
-			}
-			hit = &rows[i]
-		}
-	}
-	if hit == nil {
-		return cur, fmt.Errorf("sweep run %s: no transition for %+v", cur.Status, ev)
-	}
-	if hit.Reject != "" {
-		return cur, errors.New(hit.Reject)
-	}
-	next := RunSnap{Status: hit.To}
-	if ev.Kind == EvFinished {
-		next.HasCounts, next.HasFinished = true, true
-		if needsReason(hit.To) {
-			next.Reason = ev.Reason
-		}
-	}
-	if err := CheckRun(next); err != nil {
-		return cur, err
-	}
-	return next, nil
+	return status, reason, nil
 }
 
 func CheckRun(s RunSnap) error {
