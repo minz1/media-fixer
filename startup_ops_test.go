@@ -75,3 +75,29 @@ func TestStartup_InterruptNothingLogsInfo(t *testing.T) {
 		t.Errorf("log = %s, want an INFO line for zero ops", buf.String())
 	}
 }
+
+func TestServe_InterruptFailureAbortsStartup(t *testing.T) {
+	t.Parallel()
+	database, err := db.Open(filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = database.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	a := &app{database: database, log: slog.New(slog.NewTextHandler(&buf, nil))}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+
+	if err = a.serve(ctx, stop); err == nil {
+		t.Fatal("serve succeeded with closed database, want interrupt error")
+	}
+	if ctx.Err() == nil {
+		t.Error("serve did not cancel context on interrupt failure")
+	}
+	if strings.Contains(buf.String(), "media-fixer started") {
+		t.Errorf("serve continued startup after interrupt failure:\n%s", buf.String())
+	}
+}
