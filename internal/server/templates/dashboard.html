@@ -400,6 +400,32 @@
   <p class="mt-4 text-sm text-gray-700">{{.Incident.Details}}</p>
   {{end}}
 
+  {{if .FoldedReports}}
+  <div class="mt-4">
+    <h3 class="section-title">Additional reports ({{len .FoldedReports}})</h3>
+    <ul class="mt-1 space-y-1 text-xs text-gray-600">
+      {{range .FoldedReports}}
+      <li>{{utc .At}} · {{.Reporter}} ({{.Source}}){{if .Details}} — {{.Details}}{{end}}</li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+
+  {{if .Siblings}}
+  <div class="mt-4">
+    <h3 class="section-title">Related unresolved incidents</h3>
+    <ul class="mt-1 space-y-1 text-xs text-gray-600">
+      {{range .Siblings}}
+      <li>
+        <a href="{{$.BaseURL}}/incidents/{{.ID}}" class="text-blue-600 hover:underline">#{{.ShortID}}</a>
+        · {{.Title}} · {{.What}} ·
+        {{template "badge" (dict "Tone" (statusMeta .Status).Tone "Word" (statusMeta .Status).Label)}}
+      </li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+
   <!-- Prefer the structured report (.Finding, typed via
        agent.ParseDiagnosticResult) over the raw JSON dump; fall back to the
        raw dump only if the stored finding doesn't decode into that shape. -->

@@ -1672,7 +1672,7 @@ Reported by: %s
 Details: %s
 Jellyfin item ID: %s
 Report time: %s
-%s%s%s
+%s%s%s%s%s
 Please diagnose the root cause and apply the least-destructive fix(es) autonomously.
 Call complete_diagnosis when done.`,
 		inc.Title,
@@ -1683,6 +1683,8 @@ Call complete_diagnosis when done.`,
 		inc.JellyfinItemID,
 		inc.CreatedAt.Format(time.RFC3339),
 		formatBaselineObs(inc.JellyfinItemID, obs),
+		a.foldedReportsNote(ctx, inc.ID),
+		a.siblingIncidentsNote(ctx, inc),
 		a.attemptHistory(ctx, inc.ID),
 		a.disruptionNote(ctx, inc.ID),
 	)
@@ -1842,7 +1844,50 @@ func (a *Agent) attemptHistory(ctx context.Context, incidentID string) string {
 	return sb.String()
 }
 
-// identityParamKeys are the tool argument keys used across the registry to
+const maxPromptSiblings = 5
+
+func (a *Agent) foldedReportsNote(ctx context.Context, incidentID string) string {
+	if a.db == nil {
+		return ""
+	}
+	reps, err := a.db.ListFoldedReports(ctx, incidentID)
+	if err != nil || len(reps) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("\nAdditional reports folded into this incident:\n")
+	for _, rep := range reps {
+		fmt.Fprintf(&sb, "  - %s via %s (%s)", rep.Reporter, rep.Source, rep.At.UTC().Format(time.RFC3339))
+		if d := strings.TrimSpace(rep.Details); d != "" {
+			fmt.Fprintf(&sb, ": %s", d)
+		}
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+func (a *Agent) siblingIncidentsNote(ctx context.Context, inc *db.Incident) string {
+	if a.db == nil || inc == nil {
+		return ""
+	}
+	sibs, err := a.db.FindSiblingIncidents(ctx, inc)
+	if err != nil || len(sibs) == 0 {
+		return ""
+	}
+	n := min(len(sibs), maxPromptSiblings)
+	var sb strings.Builder
+	sb.WriteString("\nRelated unresolved incidents for the same item or series (check for shared root causes " +
+		"like a broken season pack or duplicate reports; verify live state before contradicting them):\n")
+	for _, sib := range sibs[:n] {
+		fmt.Fprintf(&sb, "  - #%s [%s] %s (%s)", sib.ShortID(), sib.Status, sib.Title, sib.What)
+		if res, ok := ParseDiagnosticResult(sib.Finding); ok && res.RootCause != "" {
+			fmt.Fprintf(&sb, " — prior finding: %s", res.RootCause)
+		}
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
 // identify *what* an action targets, checked by identityParamsMatch.
 func identityParamKeys() []string {
 	return []string{
@@ -2051,7 +2096,7 @@ func (a *Agent) BuildSummarySeed(ctx context.Context, inc *db.Incident, summary 
 			"This is a resumed investigation of incident %q (type: %s).\n\n"+
 				"Previous findings — UNVERIFIED prior inference from an earlier run, NOT established fact. "+
 				"Conditions may have changed since, and even at the time it may have drawn a conclusion from "+
-				"evidence about a different file, a transient disruption, or a stale log window:\n%s\n%s%s\n\n"+
+				"evidence about a different file, a transient disruption, or a stale log window:\n%s\n%s%s%s%s\n\n"+
 				"Continue the diagnosis. Before calling complete_diagnosis you MUST re-run the FULL protocol "+
 				"for this incident type from the system prompt above — for a playback problem, all five "+
 				"steps (including dd_readability_test, and arr_media_status if content appears missing), not "+
@@ -2063,6 +2108,8 @@ func (a *Agent) BuildSummarySeed(ctx context.Context, inc *db.Incident, summary 
 			inc.Title,
 			inc.What,
 			summary,
+			a.foldedReportsNote(ctx, inc.ID),
+			a.siblingIncidentsNote(ctx, inc),
 			a.attemptHistory(ctx, inc.ID),
 			a.disruptionNote(ctx, inc.ID),
 		)},

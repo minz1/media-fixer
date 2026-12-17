@@ -114,13 +114,14 @@ type Decision struct {
 type Decide func(cur lifecycle.Snapshot) (Decision, error)
 
 type Applied struct {
-	Snap       lifecycle.Snapshot
-	PrevStatus lifecycle.State
-	Effects    []lifecycle.Effect
-	Events     []*Event
-	Merged     bool
-	OpID       int64
-	seqs       []int64
+	Snap            lifecycle.Snapshot
+	PrevStatus      lifecycle.State
+	Effects         []lifecycle.Effect
+	Events          []*Event
+	Merged          bool
+	MergedUpdatedAt time.Time
+	OpID            int64
+	seqs            []int64
 }
 
 type NewIncident struct {
@@ -318,12 +319,12 @@ func writeSnapshot(ctx context.Context, tx *sql.Tx, cur, next lifecycle.Snapshot
 func (d *DB) CreateFromReport(ctx context.Context, r *NewIncident, decide Decide) (Applied, error) {
 	var out Applied
 	err := runTx(ctx, d.write, func(ctx context.Context, tx *sql.Tx) error {
-		existing, err := d.activeByTitle(ctx, tx, r.Title)
-		switch {
-		case err == nil:
-			out, err = mergeReport(ctx, tx, existing, r)
+		existing, err := d.findMergeCandidate(ctx, tx, r)
+		if err != nil {
 			return err
-		case !errors.Is(err, sql.ErrNoRows):
+		}
+		if existing != nil {
+			out, err = mergeReport(ctx, tx, existing, r)
 			return err
 		}
 		out, err = insertReport(ctx, tx, r, decide)
@@ -335,20 +336,8 @@ func (d *DB) CreateFromReport(ctx context.Context, r *NewIncident, decide Decide
 	return out.withSeqs(), nil
 }
 
-func (d *DB) activeByTitle(ctx context.Context, tx *sql.Tx, title string) (string, error) {
-	norm := d.normalizeTitle(title)
-	active, err := json.Marshal(lifecycle.StatesWhere(func(m lifecycle.StateMeta) bool { return m.Active }))
-	if err != nil {
-		return "", err
-	}
-	inc, err := scanIncident(tx.QueryRowContext(ctx, findOpenByTitleQuery, norm, likeEscape(norm), string(active)))
-	if err != nil {
-		return "", err
-	}
-	return inc.ID, nil
-}
-
-func mergeReport(ctx context.Context, tx *sql.Tx, id string, r *NewIncident) (Applied, error) {
+func mergeReport(ctx context.Context, tx *sql.Tx, existing *Incident, r *NewIncident) (Applied, error) {
+	id := existing.ID
 	events, effects, err := addReport(ctx, tx, id, r)
 	if err != nil {
 		return Applied{}, err
@@ -364,7 +353,9 @@ func mergeReport(ctx context.Context, tx *sql.Tx, id string, r *NewIncident) (Ap
 	if err = renderInTx(ctx, tx, s, r.Render, effects); err != nil {
 		return Applied{}, err
 	}
-	return Applied{Snap: s, Effects: effects, Events: events, Merged: true, seqs: seqs}, nil
+	return Applied{
+		Snap: s, Effects: effects, Events: events, Merged: true, MergedUpdatedAt: existing.UpdatedAt, seqs: seqs,
+	}, nil
 }
 
 func addReport(ctx context.Context, tx *sql.Tx, id string, r *NewIncident) ([]*Event, []lifecycle.Effect, error) {
@@ -375,15 +366,20 @@ func addReport(ctx context.Context, tx *sql.Tx, id string, r *NewIncident) ([]*E
 	if err != nil {
 		return nil, nil, err
 	}
-	payload, err := json.Marshal(struct {
-		Reporter      string `json:"reporter"`
-		Source        string `json:"source"`
-		DiscordUserID string `json:"discord_user_id,omitempty"`
-	}{r.ReportedBy, r.Source, r.ReporterDiscordID})
+	payload, err := json.Marshal(FoldedReport{
+		Reporter:       r.ReportedBy,
+		Source:         r.Source,
+		DiscordUserID:  r.ReporterDiscordID,
+		What:           r.What,
+		Title:          r.Title,
+		Details:        r.Details,
+		JellyfinItemID: r.JellyfinItemID,
+		At:             now.UTC(),
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	events := []*Event{{IncidentID: id, Kind: "reporter_added", Payload: payload}}
+	events := []*Event{{IncidentID: id, Kind: kindReporterAdded, Payload: payload}}
 	if r.SeerrIssueID == "" {
 		return events, nil, nil
 	}

@@ -78,6 +78,8 @@ func (s *Service) cardUpdate(ctx context.Context, inc *db.Incident, snap lifecyc
 	if line := s.PartialLine(ctx, snap); line != "" {
 		up.Sections = append(up.Sections, card.Field{Name: "Result", Value: line})
 	}
+	up.Sections = append(up.Sections, s.siblingCardFields(ctx, inc)...)
+	up.Sections = append(up.Sections, s.foldedCardFields(ctx, inc.ID)...)
 	acts := lifecycle.Actions(snap, time.Now())
 	v := Version{N: snap.Version, Set: true}
 	up.Sections = append(up.Sections, nextSection(snap, acts)...)
@@ -144,6 +146,44 @@ func (s *Service) PartialLine(ctx context.Context, snap lifecycle.Snapshot) stri
 		}
 	}
 	return ""
+}
+
+const (
+	maxCardSiblings     = 3
+	maxFoldedDetailClip = 120
+)
+
+func (s *Service) siblingCardFields(ctx context.Context, inc *db.Incident) []card.Field {
+	sibs, err := s.db.FindSiblingIncidents(ctx, inc)
+	if err != nil || len(sibs) == 0 {
+		return nil
+	}
+	n := min(len(sibs), maxCardSiblings)
+	parts := make([]string, 0, n)
+	for _, sib := range sibs[:n] {
+		parts = append(parts, fmt.Sprintf("#%s (%s · %s)", sib.ShortID(), sib.Status, sib.Title))
+	}
+	val := strings.Join(parts, ", ")
+	if len(sibs) > n {
+		val += fmt.Sprintf(" (+%d more)", len(sibs)-n)
+	}
+	return []card.Field{{Name: "Related", Value: val}}
+}
+
+func (s *Service) foldedCardFields(ctx context.Context, id string) []card.Field {
+	reps, err := s.db.ListFoldedReports(ctx, id)
+	if err != nil || len(reps) == 0 {
+		return nil
+	}
+	latest := reps[len(reps)-1]
+	val := fmt.Sprintf("%d additional report(s); latest by %s", len(reps), latest.Reporter)
+	if d := strings.TrimSpace(latest.Details); d != "" {
+		if len(d) > maxFoldedDetailClip {
+			d = d[:maxFoldedDetailClip] + "…"
+		}
+		val += ": " + d
+	}
+	return []card.Field{{Name: "Reports", Value: val}}
 }
 
 func statusLine(st db.IncidentStatus) string {

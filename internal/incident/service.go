@@ -236,7 +236,53 @@ func (s *Service) HandleReport(ctx context.Context, r *Report) (*db.Incident, bo
 	}
 	s.afterCommit(ctx, a)
 	inc, err := s.db.GetIncident(ctx, a.Snap.ID)
+	if err == nil && a.Merged && a.Snap.Status == lifecycle.ManualTestNeeded {
+		s.onMergedIntoWaiting(ctx, inc, a, r)
+		if fresh, ferr := s.db.GetIncident(ctx, a.Snap.ID); ferr == nil {
+			inc = fresh
+		}
+	}
 	return inc, a.Merged, err
+}
+
+const foldedRerunCooldown = time.Hour
+
+func (s *Service) onMergedIntoWaiting(ctx context.Context, inc *db.Incident, a db.Applied, r *Report) {
+	if !s.paused.Load() && time.Since(a.MergedUpdatedAt) > foldedRerunCooldown {
+		if open, err := s.db.CountOpenIncidents(ctx); err == nil && open < SystematicIncidentThreshold {
+			if _, err = s.apply(
+				ctx,
+				a.Snap.ID,
+				lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: a.Snap.Version, HasVersion: true},
+				nil,
+			); err == nil {
+				s.log.InfoContext(ctx, "reopened waiting incident on new report",
+					"incident", a.Snap.ID, "reporter", r.ReportedBy)
+				return
+			}
+		}
+	}
+	s.notifyFoldedReport(ctx, inc, r)
+}
+
+func (s *Service) notifyFoldedReport(ctx context.Context, inc *db.Incident, r *Report) {
+	now := time.Now()
+	fields := []card.Field{{Name: "Reporter", Value: r.ReportedBy + " (" + r.Source + ")"}}
+	if d := strings.TrimSpace(r.Details); d != "" {
+		fields = append(fields, card.Field{Name: "Details", Value: d})
+	}
+	c := ownerCard(inc, card.Info, fmt.Sprintf(
+		"📩 Another report folded into **%s** (#%s).", inc.Title, inc.ShortID(),
+	), "", fields...)
+	c.Subject = card.IncidentSubject(inc.ID)
+	c.Verbs = escalationVerbs()
+	row := ownerRow(fmt.Sprintf("folded:%s:%d", inc.ID, now.UnixNano()), c)
+	row.IncidentID, row.CreatedAt, row.NextAt = inc.ID, now, now
+	if err := s.db.EnqueueOutbox(ctx, row); err != nil {
+		s.log.WarnContext(ctx, "queue folded-report owner card", "incident", inc.ID, "error", err)
+		return
+	}
+	s.outbox.Wake()
 }
 
 // runDiagnosis executes one agent.Run call under the process-wide diagnostic

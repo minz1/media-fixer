@@ -241,6 +241,8 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 
 	timers, _ := incident.LoadTimers(ctx, s.db)
 	availableActions := s.svc.Actions(ctx, snap)
+	siblings, _ := s.db.FindSiblingIncidents(ctx, inc)
+	foldedReports, _ := s.db.ListFoldedReports(ctx, id)
 
 	return map[string]any{
 		"Owner":             s.ownerView(ctx, snap, availableActions),
@@ -248,6 +250,8 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 		"KeepSearchingSpan": "up to " + incident.KeepSearchingSpan(timers.KeepSearchingDays),
 		"Incident":          inc,
 		"Actions":           actions,
+		"Siblings":          siblings,
+		"FoldedReports":     foldedReports,
 		"PendingOutcome":    snap.Download,
 		"Finding":           diagnosticResultOrNil(inc.Finding),
 		"Transcript":        shown,
