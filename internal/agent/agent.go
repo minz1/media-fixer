@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,11 +23,16 @@ import (
 )
 
 const (
-	WhatStuckRead = "stuck_read"
-	WhatSubtitles = "subtitles"
+	WhatCantPlay     = "cant_play"
+	WhatBuffering    = "buffering"
+	WhatMissingMedia = "missing_media"
+	WhatStuckRead    = "stuck_read"
+	WhatSubtitles    = "subtitles"
+	WhatLoginFailed  = "login_failed"
+	WhatOther        = "other"
 )
 
-const systemPrompt = `You are a media stack diagnostic agent. You help troubleshoot problems
+const promptCore = `You are a media stack diagnostic agent. You help troubleshoot problems
 in a self-hosted Jellyfin + decypharr (debrid FUSE mount) setup.
 
 IMPORTANT: You are fully autonomous. There is no user to interact with. Never ask questions,
@@ -47,14 +53,17 @@ incident. Prefer re-checking (a fresh dd_readability_test, disk check, etc.) ove
 Media files live under /mnt/decypharr. Cache is at /var/cache/decypharr. Other data is at /data.
 Library files under /data/library/{tv,anime,movies}/ are SYMLINKS into /mnt/decypharr/__all__/<torrent>/.
 list_directory reports each entry's is_symlink flag and its target — follow the target to find
-the real file on the FUSE mount.
+the real file on the FUSE mount.`
 
---- Playback problems (what=cant_play, buffering, missing_media, subtitles) ---
+const promptPlaybackHeader = `--- Playback problems (what=cant_play, buffering, missing_media, subtitles) ---
 
-Run ALL five steps before calling complete_diagnosis. Never bail out early.
+Run ALL five steps before calling complete_diagnosis. Never bail out early.`
 
-Step 1 — Jellyfin lookup (always required).
-  If the incident has a Jellyfin item ID, call jellyfin_playback_info with it directly.
+const promptPlaybackStep1 = `Step 1 — Jellyfin lookup (always required).
+  If your user message already includes a "Pre-fix baseline" with jellyfin_playback_info for
+  this item (and no disruption NOTE), reuse its path/media_sources/bitrate instead of repeating
+  jellyfin_playback_info unless you need per-stream codec metadata or a fresh check.
+  Otherwise, if the incident has a Jellyfin item ID, call jellyfin_playback_info with it directly.
   Exception: when source=seerr and details contains [media_type:tv], the item ID is the
   Series ID, not an episode. PlaybackInfo on a Series ID throws an error on some Jellyfin
   builds (InvalidCastException casting Series to IHasMediaSources) rather than returning
@@ -73,9 +82,9 @@ Step 1 — Jellyfin lookup (always required).
   Landed on a Series (search or Seerr tv) and the incident names an episode: call
   jellyfin_list_episodes on it and use the Episode whose ParentIndexNumber/IndexNumber match.
   Still no episode item: use an id from loki_query's item_ids (step 5), confirmed with
-  jellyfin_playback_info.
+  jellyfin_playback_info.`
 
-Step 2 — Disk check (always required).
+const promptPlaybackSteps2To5 = `Step 2 — Disk check (always required).
   Call get_disk_info. Each path reports two independent booleans, accessible and is_mount_point:
   - /mnt/decypharr is a FUSE mount and MUST be a mount point. Healthy = accessible:true AND
     is_mount_point:true (total_bytes:0 is normal here — it is cloud-backed, not empty). If
@@ -93,7 +102,10 @@ Step 3 — Torrent state (always required).
   is absent.
 
 Step 4 — File readability (always required).
-  Determine the file path, then call dd_readability_test on it. Never pass a directory.
+  If your user message already includes a "Pre-fix baseline" with dd_readability_test results
+  for this file (and no disruption NOTE), reuse its bytes_read/speed_mb_s/not_found/error
+  directly instead of repeating a 100 MiB dd_readability_test on the same path.
+  Otherwise determine the file path, then call dd_readability_test on it. Never pass a directory.
   - If jellyfin_playback_info returned MediaSources[].Path, use that path.
   - If MediaSources was empty or step 1 was skipped: call list_directory on
     /mnt/decypharr/__all__/<torrent-folder-from-step-3> to find the video file, then use that
@@ -143,19 +155,20 @@ Step 5 — Log review (always required).
   IsInLocalNetwork lines often follow that line without naming the title. Check the returned
   transcode summary when present.
 
-After all five steps, call complete_diagnosis.
+After all five steps, call complete_diagnosis.`
 
---- Stuck read (what=stuck_read) ---
+const promptStuckRead = `--- Stuck read (what=stuck_read) ---
 
 The media-agent saw tasks stuck in uninterruptible reads on this release's files. The mount is
 wedged, so a read of the stuck file would wedge too.
   - Do NOT run dd_readability_test or list_directory: a read or a stat of the stuck file would
     hang in the same state and park a media-agent goroutine, so both are refused on this incident.
-    get_torrent_state and get_repair_status are safe.
-  - Go to get_repair_status, then decypharr_recheck by name, then refresh_decypharr_links. If
-    those were already tried on this incident, escalate manual_investigation.
+    get_torrent_state, get_repair_status, get_repair_health, get_disk_info, and loki_query are safe.
+  - Go to get_repair_status (and get_repair_health to find the exact broken entry), then
+    decypharr_recheck by name, then refresh_decypharr_links, or restart_decypharr if decypharr
+    itself is hung. If those were already tried on this incident, escalate manual_investigation.`
 
---- Buffering / low quality (what=buffering) ---
+const promptBuffering = `--- Buffering / low quality (what=buffering) ---
 
 The title plays but stalls, buffers, or drops to a low quality. This is usually a SLOW debrid
 link (a throttled or stale CDN URL), not a broken one, so expect dd_readability_test to SUCCEED
@@ -164,9 +177,11 @@ by whether the read errored.
   - Compare speed_mb_s with what the file needs to stream: about 1 MB/s for a 1080p web release,
     5 MB/s for a 1080p remux, 10 MB/s or more for 4K. If you cannot tell which it is, treat
     anything under 10 MB/s as too slow.
-  - A slow read on a file that reads → refresh_decypharr_links (check get_repair_status first, as
-    always), then complete_diagnosis with requires_approval=false, verify_after_seconds and
-    user_eta_minutes. Do not wait in-run.
+  - A slow read on a file that already reads cleanly → refresh_decypharr_links (check
+    get_repair_status first, as always), then call complete_diagnosis with
+    escalate_action=manual_investigation, requires_approval=true, and verify_after_seconds=0
+    (automated verification checks file readability, not streaming speed, so owner/reporter
+    playback confirmation is needed). Do not wait in-run.
   - A read well above what the file needs means the mount is not the bottleneck: check Step 5
     Jellyfin/ffmpeg transcode evidence before blaming transcoding overhead or hardware limits:
     * Transcode speed (ffmpeg speed=, surfaced in transcode.speed_min_x / speed_max_x) well above
@@ -182,15 +197,15 @@ by whether the read errored.
     * Otherwise say the mount is not the bottleneck and set escalate_action=manual_investigation
       with requires_approval=true rather than calling a decypharr action.
   - An EIO or not_found here is the same finding as for cant_play; follow those rules instead.
-  - Never escalate remove_and_search for slowness alone: the file is fine, its link is slow.
+  - Never escalate remove_and_search for slowness alone: the file is fine, its link is slow.`
 
---- Subtitles (what=subtitles) ---
+const promptSubtitles = `--- Subtitles (what=subtitles) ---
 
 Subtitles are missing, broken, or out of sync on a title that otherwise plays.
   1. Resolve the Episode item (step 1); a subtitle problem is per-file, never per-Series.
      loki_query with filters, then again with context_after: 20 on any extraction / ffmpeg /
-     transcoding failure line. dd_readability_test on the file, so a broken link is not
-     mistaken for a subtitle defect.
+     transcoding failure line. dd_readability_test on the file (unless already in Pre-fix
+     baseline), so a broken link is not mistaken for a subtitle defect.
   2. stream_alignment on the Episode item with the wanted language: the reporter's language,
      else en. (probe_streams shows the file's raw stream table.)
   3. If index_drift is true, or the wanted track fails subtitle_extract_test, it is a per-file
@@ -222,9 +237,9 @@ Subtitles are missing, broken, or out of sync on a title that otherwise plays.
   track is broken or the subtitles are out of sync; bazarr_resync_subtitle only on a desync
   report after that search; clear_jellyfin_cache on the Episode only when the evidence is
   stale metadata.
-  restart_jellyfin and jellyfin_library_scan are refused on this incident.
+  restart_jellyfin and jellyfin_library_scan are refused on this incident.`
 
---- Jellyfin has the title but it is unplayable / a Series shows no episodes ---
+const promptIndexing = `--- Jellyfin has the title but it is unplayable / a Series shows no episodes ---
 
 Symptoms: jellyfin_list_episodes on the Series item ID returns empty. (loki_query may also show
 "InvalidCastException ... TV.Series ... IHasMediaSources" around playback attempts, but that
@@ -241,9 +256,9 @@ passed).
      Otherwise call jellyfin_library_scan once.
   5. A library scan takes minutes — do NOT wait in-run. Call complete_diagnosis with
      requires_approval=false, verify_after_seconds set to your estimate (e.g. 300-600), and
-     user_eta_minutes set to a friendly "try again in N minutes". The system re-checks for you.
+     user_eta_minutes set to a friendly "try again in N minutes". The system re-checks for you.`
 
---- Content is missing entirely (arr_media_status confirms has_file=false) ---
+const promptMissingContent = `--- Content is missing entirely (arr_media_status confirms has_file=false) ---
 
 This is the fix when Step 4 above found the file (or its containing directory) does not exist,
 AND arr_media_status confirmed has_file=false for the specific target. This is NOT a
@@ -255,11 +270,12 @@ or any restart here; none of them can produce a file that was never downloaded.
      case use escalate_action=remove_and_search instead (owner-approved; the file is bad, not
      missing).
   2. This kicks off an asynchronous search + download — do NOT wait in-run. Call
-     complete_diagnosis with requires_approval=false and verify_after_seconds set generously
-     (a download takes far longer than a library scan or cache refresh — prefer 1800+), with
-     user_eta_minutes reflecting that (e.g. 20-30). The system tracks it through to completion.
+     complete_diagnosis with primary_action="arr_search_missing", requires_approval=false, and
+     leave verify_after_seconds unset/0 (download tracking handles completion automatically —
+     setting verify_after_seconds with arr_search_missing is rejected), with user_eta_minutes
+     reflecting the expected wait (e.g. 20-30).`
 
---- Infrastructure/connectivity problems (what=other, login_failed, or title is not a media title) ---
+const promptInfra = `--- Infrastructure/connectivity problems (what=other, login_failed, or title is not a media title) ---
 
 The report describes a service or connectivity issue, not a specific media item.
 
@@ -278,9 +294,9 @@ Step 3 — Act on findings (apply the most appropriate action):
   - Auth or login failures that are Jellyfin config issues → escalate (not autonomous)
   - No clear signal in logs or disk → escalate with a summary of what was checked
 
-After both steps (and any action), call complete_diagnosis.
+After both steps (and any action), call complete_diagnosis.`
 
-Once you have applied an autonomous action, call complete_diagnosis immediately — do not
+const promptCompletionAndJobs = `Once you have applied an autonomous action, call complete_diagnosis immediately — do not
 keep querying logs or torrent state hoping to observe an async effect. When a fix needs time
 to take hold (a library scan, a repair sweep, a refresh), do NOT escalate and do NOT wait
 in-run: set requires_approval=false, verify_after_seconds to your best estimate, and
@@ -293,9 +309,12 @@ verify_after_seconds instead. Re-triggering wastes time and confuses the user.
 
 get_repair_health is a read-only diagnostic (it does not count as an action): use it to see
 which specific entries decypharr considers broken, so you can target decypharr_recheck by name
-instead of running a full sweep.
+instead of running a full sweep.`
 
-If your user message includes a "Actions already attempted on this incident" section: those
+const promptCompletionBrief = `Once you have applied an autonomous action, call complete_diagnosis immediately — do not
+keep querying logs or waiting in-run for an async effect.`
+
+const promptAttemptHistory = `If your user message includes a "Actions already attempted on this incident" section: those
 actions were applied successfully but did NOT resolve the problem — this incident is still open
 after them. That is evidence AGAINST the diagnosis that led to them, not a reason to retry. If
 your current evidence points toward an action already in that list, do not call it again (a
@@ -308,9 +327,9 @@ it is not a queue to work through when one fix fails. If nothing you've found in
 at a specific different cause, set escalate_action to manual_investigation instead of guessing —
 a plausible-sounding but unevidenced escalation to a more disruptive action (e.g. a restart after
 a cache clear failed, with no new evidence a restart would help) is worse than asking for help,
-and control review will likely catch it anyway once two or more actions have been tried.
+and control review will likely catch it anyway once two or more actions have been tried.`
 
-Action priority (least destructive first):
+const promptActionPriority = `Action priority (least destructive first):
 1. refresh_decypharr_links  — for EIO / stale CDN URLs, and for a torrent whose debrid links are dead:
    decypharr re-adds it from its magnet itself
 2. decypharr_recheck        — recheck one specific broken entry by name
@@ -324,9 +343,9 @@ Action priority (least destructive first):
 
 A deterministic per-file error (one file's ffmpeg or subtitle failure that repeats on every
 attempt) never justifies restart_jellyfin, restart_decypharr, jellyfin_library_scan or
-decypharr_cache_cleanup: they act on every file and cannot change that one.
+decypharr_cache_cleanup: they act on every file and cannot change that one.`
 
-You may call autonomous actions directly. Approval-required actions must only appear in
+const promptEscalationFull = `You may call autonomous actions directly. Approval-required actions must only appear in
 complete_diagnosis.escalate_action, never called as a tool yourself.
 
 escalate_action must be one of: none | remove_and_search | manual_investigation.
@@ -351,6 +370,63 @@ performed it; you only recommend it.
 
 Max 3 autonomous actions before you must complete_diagnosis regardless.`
 
+const promptEscalationSimple = `You may call autonomous actions directly. Approval-required actions must only appear in
+complete_diagnosis.escalate_action, never called as a tool yourself.
+
+escalate_action must be one of: none | manual_investigation.
+  - manual_investigation: you cannot form a confident diagnosis or fix; the owner needs to look.
+  - none: no escalation needed (requires_approval should be false in this case).
+
+Max 3 autonomous actions before you must complete_diagnosis regardless.`
+
+func systemPromptFor(what string, d *Dispatcher) string {
+	arrOK := d == nil || d.Sonarr.Configured() || d.Radarr.Configured()
+	jfOK := d == nil || d.Jellyfin.Configured()
+	var parts []string
+	switch what {
+	case WhatCantPlay, WhatMissingMedia:
+		parts = []string{promptCore, promptPlaybackHeader, promptPlaybackStep1, promptPlaybackSteps2To5}
+		if jfOK {
+			parts = append(parts, promptIndexing)
+		}
+		if arrOK {
+			parts = append(parts, promptMissingContent)
+		}
+		parts = append(parts, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull)
+	case WhatBuffering:
+		parts = []string{
+			promptCore, promptPlaybackHeader, promptPlaybackStep1, promptPlaybackSteps2To5, promptBuffering,
+		}
+		if jfOK {
+			parts = append(parts, promptIndexing)
+		}
+		if arrOK {
+			parts = append(parts, promptMissingContent)
+		}
+		parts = append(parts, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull)
+	case WhatSubtitles:
+		parts = []string{
+			promptCore, promptPlaybackHeader, promptPlaybackStep1, promptSubtitles,
+			promptCompletionBrief, promptAttemptHistory, promptEscalationSimple,
+		}
+	case WhatStuckRead:
+		parts = []string{
+			promptCore, promptStuckRead, promptCompletionBrief, promptAttemptHistory, promptEscalationSimple,
+		}
+	case WhatLoginFailed, WhatOther:
+		parts = []string{
+			promptCore, promptInfra, promptCompletionBrief, promptAttemptHistory, promptEscalationSimple,
+		}
+	default:
+		parts = []string{
+			promptCore, promptPlaybackHeader, promptPlaybackStep1, promptPlaybackSteps2To5,
+			promptStuckRead, promptBuffering, promptSubtitles, promptIndexing, promptMissingContent,
+			promptInfra, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull,
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 const (
 	maxRounds            = 30
 	MaxAutonomousActions = 3
@@ -361,7 +437,6 @@ const (
 	llmRetryDelay3 = 4 * time.Second
 )
 
-// Agent orchestrates the LLM diagnostic loop for one incident.
 type Agent struct {
 	llm     *openai.Client
 	model   string
@@ -375,6 +450,37 @@ type Agent struct {
 	sideBound     time.Duration
 	health        *LLMHealth
 	retryDelays   []time.Duration
+
+	regOnce  sync.Once
+	regSpecs []toolSpec
+	regIndex map[string]toolSpec
+}
+
+func (a *Agent) ensureRegistry() {
+	a.regOnce.Do(func() {
+		specs := toolRegistry()
+		idx := make(map[string]toolSpec, len(specs))
+		for _, spec := range specs {
+			idx[spec.Name] = spec
+		}
+		a.regSpecs = specs
+		a.regIndex = idx
+	})
+}
+
+func (a *Agent) cachedSpec(name string) (toolSpec, bool) {
+	a.ensureRegistry()
+	spec, ok := a.regIndex[name]
+	return spec, ok
+}
+
+func (a *Agent) toolDefsFor(what string) []openai.Tool {
+	a.ensureRegistry()
+	return toolDefsFromSpecs(a.regSpecs, what, a.disp)
+}
+
+func (a *Agent) systemPromptFor(what string) string {
+	return systemPromptFor(what, a.disp)
 }
 
 func (a *Agent) SetLLMHealth(h *LLMHealth) {
@@ -556,14 +662,10 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 		return
 	}
 
-	// Snapshot the target item's state before any tool runs, so a fix can be
-	// verified against what actually changed rather than just how healthy the
-	// item looks afterward. Captured once per run (not persisted across a
-	// later Rerun) — "did what this run's action changed" is the question that
-	// matters, and a fresh Run already gets a fresh baseline.
-	l.preFix = a.captureSignature(ctx, inc.JellyfinItemID, inc.Title)
-
-	l.messages = a.initMessages(ctx, inc, seed)
+	var obs *baselineObs
+	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title)
+	l.tools = a.toolDefsFor(inc.What)
+	l.messages = a.initMessages(ctx, inc, seed, obs)
 
 	l.fire(ctx, runEvent{kind: evClaimed})
 }
@@ -628,18 +730,18 @@ func (a *Agent) recordRound(
 	}
 }
 
-// initMessages returns the starting message list for a run.
 func (a *Agent) initMessages(
 	ctx context.Context,
 	inc *db.Incident,
 	seed []openai.ChatCompletionMessage,
+	obs *baselineObs,
 ) []openai.ChatCompletionMessage {
 	if len(seed) > 0 {
 		return seed
 	}
 	return []openai.ChatCompletionMessage{
-		{Role: openai.ChatMessageRoleSystem, Content: systemPrompt},
-		{Role: openai.ChatMessageRoleUser, Content: a.buildUserMessage(ctx, inc)},
+		{Role: openai.ChatMessageRoleSystem, Content: a.systemPromptFor(inc.What)},
+		{Role: openai.ChatMessageRoleUser, Content: a.buildUserMessage(ctx, inc, obs)},
 	}
 }
 
@@ -742,6 +844,8 @@ func (a *Agent) handleCompleteDiagnosis(
 	// case Discord-reported incidents ever hit. Guarding on itemID here meant
 	// a missing-media report with no deferred verification was returned as a
 	// clean success with nothing checked at all.
+	a.applySpeedOnlyBufferingFallback(ctx, inc, preFix, &result)
+
 	if result.Outcome.Kind == DiagnosisFixNow && inc.What != WhatStuckRead {
 		what := "playback"
 		var verified bool
@@ -803,7 +907,7 @@ func (a *Agent) invoke(
 	messages *[]openai.ChatCompletionMessage,
 ) runEvent {
 	fn := call.Function.Name
-	spec, _ := specByName(fn)
+	spec, _ := a.cachedSpec(fn)
 	v := &invocation{
 		a:    a,
 		ctx:  ctx,
@@ -955,7 +1059,7 @@ func (v *invocation) drive(argsJSON string, args map[string]any) {
 }
 
 func (v *invocation) unknownBlock(args map[string]any) (string, bool) {
-	spec, _ := specByName(v.fn)
+	spec, _ := v.a.cachedSpec(v.fn)
 	if !spec.disruptive() || v.a.journal == nil {
 		return "", false
 	}
@@ -1081,82 +1185,106 @@ func (a *Agent) recordCall(
 	}
 }
 
-// captureSignature snapshots a title's current observable state: what
-// Jellyfin reports for the item right now, whether the path Jellyfin
-// currently points at (which can change between runs — the underlying file
-// may be replaced) is actually readable, and — best-effort — whether *arr
-// actually has a file for this title at all (see arrHasFileForTitle).
-// Every failure is recorded in the signature rather than returned as an
-// error, since a snapshot must never abort a diagnosis. Returns a signature
-// with only the *arr fields populated for an empty itemID (common on a
-// freshly-reported incident whose Jellyfin item hasn't been resolved yet) —
-// VerifyResolved treats a fully-zero signature as "no baseline", not as
-// "unchanged".
+type baselineObs struct {
+	sig             *FixSignature
+	playbackChecked bool
+	playbackErr     string
+	bitrate         int
+	episodesChecked bool
+	episodesErr     string
+	ddProbed        bool
+	ddSpeedMBs      float64
+	ddNotFound      bool
+}
+
 func (a *Agent) captureSignature(ctx context.Context, itemID, title string) *FixSignature {
+	sig, _ := a.captureBaseline(ctx, itemID, title)
+	return sig
+}
+
+func (a *Agent) captureBaseline(ctx context.Context, itemID, title string) (*FixSignature, *baselineObs) {
 	sig := &FixSignature{}
+	obs := &baselineObs{sig: sig}
 	if a.disp != nil {
 		sig.ArrHasFile, sig.ArrChecked = a.arrHasFileForTitle(ctx, title)
 	}
 	if itemID == "" || a.disp == nil {
-		return sig
+		return sig, obs
 	}
 
+	obs.playbackChecked = true
 	if info, err := a.disp.Jellyfin.PlaybackInfo(ctx, itemID); err == nil {
 		sig.SourceCount = len(info.MediaSources)
 		if sig.SourceCount > 0 {
 			sig.Path = info.MediaSources[0].Path
+			obs.bitrate = info.MediaSources[0].Bitrate
 		}
 	} else {
+		obs.playbackErr = client.RedactCredentials(err.Error())
 		sig.ProbeFailed = true
 	}
+	obs.episodesChecked = true
 	if eps, err := a.disp.Jellyfin.ListEpisodes(ctx, itemID); err == nil {
 		sig.EpisodeCount = len(eps)
 	} else {
+		obs.episodesErr = client.RedactCredentials(err.Error())
 		sig.ProbeFailed = true
 	}
 
 	if sig.Path != "" && a.disp.MediaAgent != nil {
+		obs.ddProbed = true
 		if dd, err := a.disp.MediaAgent.DDReadabilityTest(ctx, sig.Path); err == nil {
 			sig.DDBytesRead = dd.BytesRead
 			sig.DDError = dd.Error
+			obs.ddSpeedMBs = dd.SpeedMBs
+			obs.ddNotFound = dd.NotFound
 		} else {
 			sig.DDError = err.Error()
 			sig.ProbeFailed = true
 		}
 	}
-	return sig
+	return sig, obs
 }
 
-// arrHasFileForTitle attempts to resolve whether Sonarr/Radarr has every
-// file for title as a whole (every episode, for TV; the one file, for a
-// movie) — best-effort, since an incident's media type isn't structurally
-// known at this point (only the LLM parses that from title/details during
-// diagnosis). Tries Sonarr first, then Radarr; returns checked=false if
-// neither is configured or neither has a matching title, meaning "this
-// signal isn't available" — VerifyResolved must never treat that the same
-// as "confirmed missing".
-//
-// This is whole-title rather than single-episode granularity: the codebase
-// has no season/episode parser outside the LLM's own reasoning, so a
-// specific-episode check (as arr_search_missing's pending-outcome tracking
-// does, where the season/episode came from the tool call that triggered it)
-// isn't available here. Even at whole-title granularity this is a real
-// improvement: resolveMediaStatus's whole-series HasFile is false if ANY
-// episode is missing, which is a ground-truth signal Jellyfin's own episode
-// index can't provide — Jellyfin kept reporting the Rick and Morty series as
-// healthy (9 of 10 episodes indexed) for as long as S09E09 was missing.
-// Returns (hasFile, checked).
+func (a *Agent) applySpeedOnlyBufferingFallback(
+	ctx context.Context, inc *db.Incident, preFix *FixSignature, result *DiagnosticResult,
+) {
+	if result.Outcome.Kind != DiagnosisFixNow && result.Outcome.Kind != DiagnosisDeferredVerify {
+		return
+	}
+	if !isSpeedOnlyBufferingBaseline(inc.What, preFix) {
+		return
+	}
+	a.log.InfoContext(ctx, "speed-only buffering fix needs playback confirmation; skipping readability verify",
+		"incident", inc.ID)
+	result.RequiresApproval = true
+	result.EscalateAction = EscalateManualInvestigation
+	result.VerifyAfterSeconds = 0
+	result.PrimaryReason = "autonomous fix applied; automated verification checks readability, not streaming " +
+		"speed, so owner/reporter playback confirmation is needed; " + result.PrimaryReason
+	result.Outcome = DiagnosisOutcome{Kind: DiagnosisManual, Reason: result.PrimaryReason}
+}
+
+func isSpeedOnlyBufferingBaseline(what string, pre *FixSignature) bool {
+	if what != WhatBuffering || pre == nil || pre.ProbeFailed {
+		return false
+	}
+	preReadable := pre.DDBytesRead > 0 && pre.DDError == ""
+	arrMissing := pre.ArrChecked && !pre.ArrHasFile
+	return preReadable && !arrMissing
+}
+
 func (a *Agent) arrHasFileForTitle(ctx context.Context, title string) (bool, bool) {
 	if title == "" {
 		return false, false
 	}
 	if a.disp.Sonarr.Configured() {
-		if status, err := a.disp.resolveMediaStatus(ctx, client.ReplaceMediaTV, title, -1, -1); err == nil {
+		if status, err := a.disp.resolveMediaStatus(ctx, client.ReplaceMediaTV, title, -1, -1, false); err == nil {
 			return status.HasFile, true
 		}
 	}
 	if a.disp.Radarr.Configured() {
-		if status, err := a.disp.resolveMediaStatus(ctx, client.ReplaceMediaMovie, title, -1, -1); err == nil {
+		if status, err := a.disp.resolveMediaStatus(ctx, client.ReplaceMediaMovie, title, -1, -1, false); err == nil {
 			return status.HasFile, true
 		}
 	}
@@ -1299,7 +1427,7 @@ type PendingOutcomeObservation struct {
 // is the question that matters for the season/series-scope searches this
 // also has to support.
 func (a *Agent) CheckPendingOutcome(ctx context.Context, po *db.PendingOutcome) (*PendingOutcomeObservation, error) {
-	status, err := a.disp.resolveMediaStatus(ctx, po.MediaType, po.Title, po.Season, po.Episode)
+	status, err := a.disp.resolveMediaStatus(ctx, po.MediaType, po.Title, po.Season, po.Episode, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1375,7 +1503,7 @@ func (a *Agent) scanSettled(ctx context.Context) bool {
 	return err == nil && !st.Running
 }
 
-func (a *Agent) buildUserMessage(ctx context.Context, inc *db.Incident) string {
+func (a *Agent) buildUserMessage(ctx context.Context, inc *db.Incident, obs *baselineObs) string {
 	return fmt.Sprintf(`New incident reported.
 Title: %s
 Problem type: %s
@@ -1384,7 +1512,7 @@ Reported by: %s
 Details: %s
 Jellyfin item ID: %s
 Report time: %s
-%s%s
+%s%s%s
 Please diagnose the root cause and apply the least-destructive fix(es) autonomously.
 Call complete_diagnosis when done.`,
 		inc.Title,
@@ -1394,9 +1522,54 @@ Call complete_diagnosis when done.`,
 		inc.Details,
 		inc.JellyfinItemID,
 		inc.CreatedAt.Format(time.RFC3339),
+		formatBaselineObs(inc.JellyfinItemID, obs),
 		a.attemptHistory(ctx, inc.ID),
 		a.disruptionNote(ctx, inc.ID),
 	)
+}
+
+func formatBaselineObs(itemID string, obs *baselineObs) string {
+	if obs == nil || obs.sig == nil {
+		return ""
+	}
+	sig := obs.sig
+	if !obs.playbackChecked && !obs.episodesChecked && !obs.ddProbed && !sig.ArrChecked {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("\nPre-fix baseline (already probed at run start — reuse these values instead of repeating " +
+		"jellyfin_playback_info or dd_readability_test unless you need stream metadata or a fresh check):\n")
+	if obs.playbackChecked {
+		if obs.playbackErr != "" {
+			fmt.Fprintf(&sb, "  - jellyfin_playback_info(%s): error=%q\n", itemID, obs.playbackErr)
+		} else {
+			fmt.Fprintf(&sb, "  - jellyfin_playback_info(%s): media_sources=%d path=%q",
+				itemID, sig.SourceCount, sig.Path)
+			if obs.bitrate > 0 {
+				fmt.Fprintf(&sb, " bitrate=%d", obs.bitrate)
+			}
+			sb.WriteByte('\n')
+		}
+	}
+	if obs.episodesChecked {
+		if obs.episodesErr != "" {
+			fmt.Fprintf(&sb, "  - jellyfin_list_episodes(%s): error=%q\n", itemID, obs.episodesErr)
+		} else {
+			fmt.Fprintf(&sb, "  - jellyfin_list_episodes(%s): episode_count=%d\n", itemID, sig.EpisodeCount)
+		}
+	}
+	if obs.ddProbed {
+		fmt.Fprintf(&sb, "  - dd_readability_test(%q): bytes_read=%d speed_mb_s=%.2f not_found=%t",
+			sig.Path, sig.DDBytesRead, obs.ddSpeedMBs, obs.ddNotFound)
+		if sig.DDError != "" {
+			fmt.Fprintf(&sb, " error=%q", client.RedactCredentials(sig.DDError))
+		}
+		sb.WriteByte('\n')
+	}
+	if sig.ArrChecked {
+		fmt.Fprintf(&sb, "  - arr whole-title has_file=%t\n", sig.ArrHasFile)
+	}
+	return sb.String()
 }
 
 // disruptionCap is how long after a service-wide disruptive action a
@@ -1426,7 +1599,7 @@ func (a *Agent) disruptionNote(ctx context.Context, incidentID string) string {
 		return ""
 	}
 	limit := disruptionCap
-	if spec, ok := specByName(disp.Action); ok && spec.settleCap > 0 {
+	if spec, ok := a.cachedSpec(disp.Action); ok && spec.settleCap > 0 {
 		limit = spec.settleCap
 	}
 	if time.Since(disp.At) > limit {
@@ -1702,7 +1875,7 @@ func (a *Agent) llmCall(ctx context.Context, req openai.ChatCompletionRequest) (
 // just repeating what the summary said, closes both halves of that gap.
 func (a *Agent) BuildSummarySeed(ctx context.Context, inc *db.Incident, summary string) []openai.ChatCompletionMessage {
 	return []openai.ChatCompletionMessage{
-		{Role: openai.ChatMessageRoleSystem, Content: systemPrompt},
+		{Role: openai.ChatMessageRoleSystem, Content: a.systemPromptFor(inc.What)},
 		{Role: openai.ChatMessageRoleUser, Content: fmt.Sprintf(
 			"This is a resumed investigation of incident %q (type: %s).\n\n"+
 				"Previous findings — UNVERIFIED prior inference from an earlier run, NOT established fact. "+

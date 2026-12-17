@@ -16,6 +16,7 @@ import (
 
 	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/journal"
+	"github.com/minz1/mediafixer/internal/mediaagentapi"
 	"github.com/minz1/mediafixer/internal/operation"
 	"github.com/minz1/mediafixer/internal/opexec"
 )
@@ -109,6 +110,10 @@ const (
 	paramReason    = "reason"
 	paramSeriesID  = "series_id"
 	paramMovieID   = "movie_id"
+	paramSearch    = "search"
+	paramFilter    = "filter"
+	keyTruncated   = "truncated"
+	keyEntries     = "entries"
 )
 
 // Escalation action names the agent may set in complete_diagnosis.escalate_action.
@@ -167,8 +172,16 @@ const (
 	impactHeavy
 )
 
-// toolSpec is one entry in the tool registry: its LLM-facing definition, its
-// risk class, and the dispatcher method that executes it.
+type toolScope uint8
+
+const (
+	scopePlayback toolScope = 1 << iota
+	scopeSubtitles
+	scopeStuckRead
+	scopeInfra
+	scopeAll = scopePlayback | scopeSubtitles | scopeStuckRead | scopeInfra
+)
+
 type toolSpec struct {
 	Name       string
 	Def        *openai.FunctionDefinition
@@ -176,42 +189,147 @@ type toolSpec struct {
 	Impact     toolImpact
 	Handler    func(*Dispatcher, context.Context, *toolCall, map[string]any) (any, error)
 	Needs      toolNeed
+	Scopes     toolScope
 	UserPhrase string
 	settleCap  time.Duration
 }
 
-// toolRegistry is the single source of truth for every tool the agent knows
-// about: its schema, its risk class, and how to execute it. toolDefs (what the
-// LLM sees), Dispatch/Call (how a call is executed), and isAutonomousAction
-// all derive from this table instead of maintaining parallel lists that can
-// drift out of sync.
-//
-// One flat concat of the real groups. It used to be a three-deep tree of
-// functions whose only job was to concatenate each other, plus a
-// hand-maintained capacity constant that had to be kept in step with the
-// number of tools by hand. Left as a function rather than a package-level
-// slice because .golangci.yml enables gochecknoglobals; rebuilding it per
-// call is a handful of struct copies against a handful of incidents a day.
-func toolRegistry() []toolSpec {
-	specs := slices.Concat(
-		jellyfinReadToolSpecs(),
-		hostReadToolSpecs(),
-		subtitleReadToolSpecs(),
-		arrReadToolSpecs(),
-		repairReadToolSpecs(),
-		decypharrActionToolSpecs(),
-		jellyfinAndArrActionToolSpecs(),
-		arrActionToolSpecs(),
-		bazarrToolSpecs(),
-		[]toolSpec{resyncToolSpec()},
-		approvalToolSpecs(),
-		[]toolSpec{completionSpec()},
-	)
+type toolGroup struct {
+	names []string
+	build func() []toolSpec
+}
+
+func toolGroups() []toolGroup {
+	return []toolGroup{
+		{
+			names: []string{
+				toolJellyfinSearch, toolJellyfinPlayback, toolJellyfinListEpisodes, toolJellyfinScanStatus,
+			},
+			build: jellyfinReadToolSpecs,
+		},
+		{
+			names: []string{
+				toolDDReadability, toolProbeStreams, toolGetTorrentState,
+				toolLokiQuery, toolListDirectory, toolGetDiskInfo,
+			},
+			build: hostReadToolSpecs,
+		},
+		{
+			names: []string{toolStreamAlignment, toolSubtitleExtractTest, toolListAlternatives},
+			build: subtitleReadToolSpecs,
+		},
+		{
+			names: []string{toolArrMediaStatus, toolArrGrabHistory},
+			build: arrReadToolSpecs,
+		},
+		{
+			names: []string{toolRepairStatus, toolRepairHealth},
+			build: repairReadToolSpecs,
+		},
+		{
+			names: []string{toolRefreshLinks, toolRepairSweep, toolCacheCleanup, toolDecypharrRecheck},
+			build: decypharrActionToolSpecs,
+		},
+		{
+			names: []string{toolJellyfinLibraryScan, toolRestartDecypharr, toolRestartJellyfin},
+			build: jellyfinAndArrActionToolSpecs,
+		},
+		{
+			names: []string{toolSonarrRescan, toolRadarrRescan, toolClearJellyfinCache, toolArrSearchMissing},
+			build: arrActionToolSpecs,
+		},
+		{
+			names: []string{toolBazarrSearch},
+			build: bazarrToolSpecs,
+		},
+		{
+			names: []string{toolBazarrResync},
+			build: func() []toolSpec { return []toolSpec{resyncToolSpec()} },
+		},
+		{
+			names: []string{toolArrRemoveAndSearch},
+			build: approvalToolSpecs,
+		},
+		{
+			names: []string{toolCompleteDiagnosis},
+			build: func() []toolSpec { return []toolSpec{completionSpec()} },
+		},
+	}
+}
+
+func toolScopes() map[string]toolScope {
+	return map[string]toolScope{
+		toolJellyfinSearch:       scopePlayback | scopeSubtitles,
+		toolJellyfinPlayback:     scopePlayback | scopeSubtitles,
+		toolJellyfinListEpisodes: scopePlayback | scopeSubtitles,
+		toolJellyfinScanStatus:   scopePlayback,
+		toolDDReadability:        scopePlayback | scopeSubtitles,
+		toolProbeStreams:         scopeSubtitles,
+		toolStreamAlignment:      scopeSubtitles,
+		toolSubtitleExtractTest:  scopeSubtitles,
+		toolListAlternatives:     scopeSubtitles,
+		toolGetTorrentState:      scopePlayback | scopeStuckRead,
+		toolLokiQuery:            scopeAll,
+		toolListDirectory:        scopePlayback,
+		toolGetDiskInfo:          scopePlayback | scopeStuckRead | scopeInfra,
+		toolRepairStatus:         scopePlayback | scopeStuckRead,
+		toolRepairHealth:         scopePlayback | scopeStuckRead,
+		toolArrMediaStatus:       scopePlayback,
+		toolArrGrabHistory:       scopePlayback,
+		toolRefreshLinks:         scopePlayback | scopeStuckRead,
+		toolRepairSweep:          scopePlayback,
+		toolCacheCleanup:         scopePlayback,
+		toolDecypharrRecheck:     scopePlayback | scopeStuckRead,
+		toolJellyfinLibraryScan:  scopePlayback,
+		toolRestartDecypharr:     scopePlayback | scopeStuckRead | scopeInfra,
+		toolRestartJellyfin:      scopePlayback | scopeInfra,
+		toolSonarrRescan:         scopePlayback,
+		toolRadarrRescan:         scopePlayback,
+		toolClearJellyfinCache:   scopePlayback | scopeSubtitles,
+		toolArrSearchMissing:     scopePlayback,
+		toolBazarrSearch:         scopeSubtitles,
+		toolBazarrResync:         scopeSubtitles,
+		toolArrRemoveAndSearch:   scopePlayback,
+		toolCompleteDiagnosis:    scopeAll,
+	}
+}
+
+func scopeForWhat(what string) toolScope {
+	switch what {
+	case WhatCantPlay, WhatBuffering, WhatMissingMedia:
+		return scopePlayback
+	case WhatSubtitles:
+		return scopeSubtitles
+	case WhatStuckRead:
+		return scopeStuckRead
+	case WhatLoginFailed, WhatOther:
+		return scopeInfra
+	default:
+		return scopeAll
+	}
+}
+
+func decorateSpecs(specs []toolSpec) []toolSpec {
 	needs := toolNeeds()
+	scopes := toolScopes()
 	for i := range specs {
 		specs[i].Needs = needs[specs[i].Name]
+		specs[i].Scopes = scopes[specs[i].Name]
 	}
 	return specs
+}
+
+func toolRegistry() []toolSpec {
+	groups := toolGroups()
+	total := 0
+	for _, g := range groups {
+		total += len(g.names)
+	}
+	specs := make([]toolSpec, 0, total)
+	for _, g := range groups {
+		specs = append(specs, g.build()...)
+	}
+	return decorateSpecs(specs)
 }
 
 // arrReadToolSpecs returns the Sonarr/Radarr read-only diagnostic tools:
@@ -303,7 +421,9 @@ func jellyfinReadToolSpecs() []toolSpec {
 					"series exists but has no playable episodes indexed — the classic cause of an unplayable show. " +
 					"Use this to confirm/verify episode indexing for a series item ID.",
 				Parameters: jsonSchema(map[string]any{
-					paramItemID: param("string", "Jellyfin Series item ID"),
+					paramItemID:  param("string", "Jellyfin Series item ID"),
+					paramSeason:  param("integer", "Optional season number filter"),
+					paramEpisode: param("integer", "Optional episode number filter"),
 				}, []string{paramItemID}),
 			},
 			Risk:    riskRead,
@@ -363,8 +483,8 @@ func hostReadToolSpecs() []toolSpec {
 				Name:        toolGetTorrentState,
 				Description: "List decypharr torrents matching a search term, returning their name, state, debrid provider, and download hash.",
 				Parameters: jsonSchema(map[string]any{
-					"search": param("string", "Search term (title or hash)"),
-				}, []string{"search"}),
+					paramSearch: param("string", "Search term (title or hash)"),
+				}, []string{paramSearch}),
 			},
 			Risk:    riskRead,
 			Handler: (*Dispatcher).readTorrentState,
@@ -401,8 +521,9 @@ func hostReadToolSpecs() []toolSpec {
 				Name:        toolListDirectory,
 				Description: "List the contents of a directory on the media host. Use this to find the actual video file inside a torrent folder before calling dd_readability_test. Only paths under /mnt/decypharr, /var/cache/decypharr, or /data are allowed.",
 				Parameters: jsonSchema(map[string]any{
-					"path": param("string", "Absolute directory path to list"),
-				}, []string{"path"}),
+					paramPath:   param("string", "Absolute directory path to list"),
+					paramFilter: param("string", "Optional substring filter on entry name or symlink target"),
+				}, []string{paramPath}),
 			},
 			Risk:    riskRead,
 			Handler: (*Dispatcher).readListDirectory,
@@ -443,7 +564,9 @@ func repairReadToolSpecs() []toolSpec {
 				Description: "List decypharr entry health records (read-only). Use this to identify which " +
 					"specific entries are broken so you can target decypharr_recheck by name instead of running " +
 					"a full repair sweep.",
-				Parameters: jsonSchema(map[string]any{}, []string{}),
+				Parameters: jsonSchema(map[string]any{
+					paramSearch: param("string", "Optional substring filter on entry name or path"),
+				}, []string{}),
 			},
 			Risk:    riskRead,
 			Handler: (*Dispatcher).readRepairHealth,
@@ -619,7 +742,8 @@ func arrActionToolSpecs() []toolSpec {
 					"is owner-approved, never this tool. Non-destructive: with nothing on disk there is " +
 					"nothing to delete or blocklist. Give season+episode for one episode, season only for a " +
 					"whole season, neither for the whole series (tv); season/episode are ignored for movie. " +
-					"This kicks off an async download — see the systemPrompt guidance on verify_after_seconds.",
+					"This kicks off an async download tracked automatically — call complete_diagnosis with " +
+					"primary_action=arr_search_missing, requires_approval=false, and verify_after_seconds omitted/0.",
 				Parameters: jsonSchema(map[string]any{
 					paramMediaType: param("string", "tv|movie"),
 					paramTitle:     param("string", "Series or movie title"),
@@ -737,29 +861,50 @@ func completionSpec() toolSpec {
 	}
 }
 
-// toolDefs returns the OpenAI function/tool definitions the agent can call.
-// Approval-required tools are excluded — they are dispatchable by name (see
-// Dispatcher.Call) but only ever invoked via an explicit owner-approval flow,
-// never offered to the LLM directly.
+func cloneToolDef(def *openai.FunctionDefinition) *openai.FunctionDefinition {
+	if def == nil {
+		return nil
+	}
+	cp := *def
+	if raw, ok := def.Parameters.(json.RawMessage); ok {
+		cp.Parameters = slices.Clone(raw)
+	}
+	return &cp
+}
+
 func toolDefs() []openai.Tool {
-	reg := toolRegistry()
+	return toolDefsFromSpecs(toolRegistry(), "", nil)
+}
+
+func toolDefsFromSpecs(reg []toolSpec, what string, d *Dispatcher) []openai.Tool {
+	wantScope := scopeForWhat(what)
 	tools := make([]openai.Tool, 0, len(reg))
 	for _, spec := range reg {
 		if spec.Risk == riskApproval {
 			continue
 		}
-		tools = append(tools, openai.Tool{Type: openai.ToolTypeFunction, Function: spec.Def})
+		if spec.Scopes&wantScope == 0 {
+			continue
+		}
+		if d != nil && spec.Needs != nil {
+			if _, met := spec.Needs(d); !met {
+				continue
+			}
+		}
+		tools = append(tools, openai.Tool{Type: openai.ToolTypeFunction, Function: cloneToolDef(spec.Def)})
 	}
 	return tools
 }
 
-// ToolNames returns every tool name in the registry, including
-// approval-gated ones. Used by live-check tooling to verify coverage.
 func ToolNames() []string {
-	reg := toolRegistry()
-	names := make([]string, len(reg))
-	for i, spec := range reg {
-		names[i] = spec.Name
+	groups := toolGroups()
+	total := 0
+	for _, g := range groups {
+		total += len(g.names)
+	}
+	names := make([]string, 0, total)
+	for _, g := range groups {
+		names = append(names, g.names...)
 	}
 	return names
 }
@@ -827,11 +972,15 @@ func ExcludedFromLiveCheck(name string) bool {
 	return ok && spec.Risk == riskControl
 }
 
-// specByName looks up a tool's registry entry by name.
 func specByName(name string) (toolSpec, bool) {
-	for _, spec := range toolRegistry() {
-		if spec.Name == name {
-			return spec, true
+	for _, g := range toolGroups() {
+		if !slices.Contains(g.names, name) {
+			continue
+		}
+		for _, spec := range decorateSpecs(g.build()) {
+			if spec.Name == name {
+				return spec, true
+			}
 		}
 	}
 	return toolSpec{}, false
@@ -918,9 +1067,83 @@ func (d *Dispatcher) readJellyfinPlayback(ctx context.Context, _ *toolCall, args
 	return d.Jellyfin.PlaybackInfo(ctx, itemID)
 }
 
+const (
+	maxMediaStatusEpisodes = 40
+	maxListDirEntries      = 50
+	maxJellyfinEpisodes    = 40
+	maxRepairSample        = 25
+	maxRepairBytes         = 8192
+	maxRepairDepth         = 2
+)
+
+type BoundedEpisodesResult struct {
+	TotalEpisodes int                   `json:"total_episodes"`
+	SeasonCounts  map[int]int           `json:"season_counts,omitempty"`
+	Truncated     bool                  `json:"truncated"`
+	Episodes      []client.JellyfinItem `json:"episodes"`
+}
+
 func (d *Dispatcher) readJellyfinListEpisodes(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
 	itemID, _ := args[paramItemID].(string)
-	return d.Jellyfin.ListEpisodes(ctx, itemID)
+	eps, err := d.Jellyfin.ListEpisodes(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	season := intArgOrSentinel(args, paramSeason)
+	episode := intArgOrSentinel(args, paramEpisode)
+	if season < 0 && episode < 0 && len(eps) <= maxJellyfinEpisodes {
+		return eps, nil
+	}
+	return boundJellyfinEpisodes(eps, season, episode), nil
+}
+
+func boundJellyfinEpisodes(eps []client.JellyfinItem, season, episode int) *BoundedEpisodesResult {
+	counts := make(map[int]int)
+	var matched, rest []client.JellyfinItem
+	for _, ep := range eps {
+		s := -1
+		if ep.ParentIndexNumber != nil {
+			s = *ep.ParentIndexNumber
+			counts[s]++
+		}
+		e := -1
+		if ep.IndexNumber != nil {
+			e = *ep.IndexNumber
+		}
+		isMatch := (season >= 0 || episode >= 0) &&
+			(season < 0 || s == season) &&
+			(episode < 0 || e == episode)
+		if isMatch {
+			matched = append(matched, ep)
+		} else {
+			rest = append(rest, ep)
+		}
+	}
+	picked := make([]client.JellyfinItem, 0, min(len(eps), maxJellyfinEpisodes))
+	if len(matched) > 0 {
+		picked = append(picked, matched[:min(len(matched), maxJellyfinEpisodes)]...)
+	} else if season < 0 && episode < 0 {
+		picked = sampleJellyfinEpisodes(rest, maxJellyfinEpisodes)
+	}
+	return &BoundedEpisodesResult{
+		TotalEpisodes: len(eps),
+		SeasonCounts:  counts,
+		Truncated:     len(picked) < len(eps),
+		Episodes:      picked,
+	}
+}
+
+func sampleJellyfinEpisodes(eps []client.JellyfinItem, limit int) []client.JellyfinItem {
+	if len(eps) <= limit {
+		return eps
+	}
+	const sampleHalves = 2
+	head := limit / sampleHalves
+	tail := limit - head
+	out := make([]client.JellyfinItem, 0, limit)
+	out = append(out, eps[:head]...)
+	out = append(out, eps[len(eps)-tail:]...)
+	return out
 }
 
 func (d *Dispatcher) readJellyfinScanStatus(ctx context.Context, _ *toolCall, _ map[string]any) (any, error) {
@@ -1010,16 +1233,167 @@ func (d *Dispatcher) readSubtitleExtractTest(ctx context.Context, c *toolCall, a
 }
 
 func (d *Dispatcher) readTorrentState(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
-	search, _ := args["search"].(string)
+	search, _ := args[paramSearch].(string)
 	return d.Decypharr.ListTorrents(ctx, search, "")
 }
 
 func (d *Dispatcher) readRepairStatus(ctx context.Context, _ *toolCall, _ map[string]any) (any, error) {
-	return d.Decypharr.RepairStatus(ctx)
+	raw, err := d.Decypharr.RepairStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return boundRepairPayload(raw, ""), nil
 }
 
-func (d *Dispatcher) readRepairHealth(ctx context.Context, _ *toolCall, _ map[string]any) (any, error) {
-	return d.Decypharr.RepairHealth(ctx)
+func (d *Dispatcher) readRepairHealth(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
+	raw, err := d.Decypharr.RepairHealth(ctx)
+	if err != nil {
+		return nil, err
+	}
+	search, _ := args[paramSearch].(string)
+	return boundRepairPayload(raw, search), nil
+}
+
+func boundRepairPayload(raw json.RawMessage, search string) any {
+	needle := strings.ToLower(strings.TrimSpace(search))
+	if needle == "" && len(raw) <= maxRepairBytes {
+		return raw
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return raw
+	}
+	switch v := decoded.(type) {
+	case []any:
+		return boundRepairSlice(v, needle)
+	case map[string]any:
+		return boundRepairObject(v, needle, 0)
+	default:
+		return raw
+	}
+}
+
+func boundRepairSlice(items []any, needle string) map[string]any {
+	matches, broken, healthy := classifyRepairItems(items, needle)
+	picked := pickRepairItems(matches, broken, healthy, maxRepairSample)
+	out := map[string]any{
+		"total":        len(items),
+		"broken_count": len(broken),
+		keyTruncated:   len(picked) < len(items),
+		keyEntries:     picked,
+	}
+	if needle != "" {
+		out["matched_count"] = len(matches)
+	}
+	return out
+}
+
+func boundRepairObject(obj map[string]any, needle string, depth int) map[string]any {
+	out := make(map[string]any, len(obj))
+	for k, v := range obj {
+		switch tv := v.(type) {
+		case []any:
+			boundRepairSliceField(out, k, tv, needle)
+		case map[string]any:
+			if depth < maxRepairDepth {
+				out[k] = boundRepairObject(tv, needle, depth+1)
+			} else {
+				out[k] = tv
+			}
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func boundRepairSliceField(out map[string]any, k string, items []any, needle string) {
+	if len(items) <= maxRepairSample && needle == "" {
+		out[k] = items
+		return
+	}
+	matches, broken, healthy := classifyRepairItems(items, needle)
+	picked := pickRepairItems(matches, broken, healthy, maxRepairSample)
+	out[k] = picked
+	out[k+"_total"] = len(items)
+	if len(broken) > 0 {
+		out[k+"_broken"] = len(broken)
+	}
+	if needle != "" {
+		out[k+"_matched"] = len(matches)
+	}
+	if len(picked) < len(items) {
+		out[keyTruncated] = true
+	}
+}
+
+func classifyRepairItems(items []any, needle string) ([]any, []any, []any) {
+	var matches, broken, healthy []any
+	for _, item := range items {
+		isBroken := isRepairItemBroken(item)
+		if needle != "" && repairItemMatches(item, needle) {
+			matches = append(matches, item)
+			continue
+		}
+		if isBroken {
+			broken = append(broken, item)
+		} else {
+			healthy = append(healthy, item)
+		}
+	}
+	return matches, broken, healthy
+}
+
+func pickRepairItems(matches, broken, healthy []any, limit int) []any {
+	out := make([]any, 0, limit)
+	for _, group := range [][]any{matches, broken, healthy} {
+		for _, item := range group {
+			if len(out) >= limit {
+				return out
+			}
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func isRepairItemBroken(item any) bool {
+	m, ok := item.(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, k := range []string{keyError, "err", "last_error"} {
+		if s, isStr := m[k].(string); isStr && strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	for _, k := range []string{"broken", "bad"} {
+		if b, isBool := m[k].(bool); isBool && b {
+			return true
+		}
+	}
+	if b, isBool := m["healthy"].(bool); isBool && !b {
+		return true
+	}
+	for _, k := range []string{keyStatus, "state"} {
+		if s, isStr := m[k].(string); isStr && isRepairBrokenStatus(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRepairBrokenStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "ok", "healthy", "good", "idle", "completed", "success":
+		return false
+	default:
+		return true
+	}
+}
+
+func repairItemMatches(item any, needle string) bool {
+	return strings.Contains(strings.ToLower(jsonResult(item)), needle)
 }
 
 func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
@@ -1208,12 +1582,53 @@ func escapeLogQLString(s string) string {
 	return strings.ReplaceAll(s, `"`, `\"`)
 }
 
+type BoundedListDirResult struct {
+	Path           string                       `json:"path"`
+	TotalEntries   int                          `json:"total_entries"`
+	MatchedEntries int                          `json:"matched_entries,omitempty"`
+	Truncated      bool                         `json:"truncated"`
+	Entries        []mediaagentapi.ListDirEntry `json:"entries"`
+}
+
 func (d *Dispatcher) readListDirectory(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
-	path, _ := args["path"].(string)
+	path, _ := args[paramPath].(string)
 	if c.scope.What == WhatStuckRead {
 		return nil, errStuckReadNoList
 	}
-	return d.MediaAgent.ListDirectory(ctx, path)
+	res, err := d.MediaAgent.ListDirectory(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	filter, _ := args[paramFilter].(string)
+	needle := strings.ToLower(strings.TrimSpace(filter))
+	if needle == "" && len(res.Entries) <= maxListDirEntries {
+		return res, nil
+	}
+	return boundListDir(res, needle), nil
+}
+
+func boundListDir(res *mediaagentapi.ListDirResult, needle string) *BoundedListDirResult {
+	var matched, rest []mediaagentapi.ListDirEntry
+	for _, e := range res.Entries {
+		if needle != "" && (strings.Contains(strings.ToLower(e.Name), needle) ||
+			strings.Contains(strings.ToLower(e.Target), needle)) {
+			matched = append(matched, e)
+		} else {
+			rest = append(rest, e)
+		}
+	}
+	source := rest
+	if needle != "" {
+		source = matched
+	}
+	picked := slices.Clone(source[:min(len(source), maxListDirEntries)])
+	return &BoundedListDirResult{
+		Path:           res.Path,
+		TotalEntries:   len(res.Entries),
+		MatchedEntries: len(matched),
+		Truncated:      len(picked) < len(res.Entries),
+		Entries:        picked,
+	}
 }
 
 func (d *Dispatcher) readDiskInfo(ctx context.Context, _ *toolCall, _ map[string]any) (any, error) {
@@ -1230,46 +1645,39 @@ type EpisodeStatus struct {
 	Size    int64  `json:"size,omitempty"`
 }
 
-// MediaStatusResult is the resolved presence/file state for a title —
-// optionally narrowed to one season, or one season+episode — in Sonarr or
-// Radarr. The single source of truth for "does this content actually exist":
-// used by the arr_media_status tool (this file), arr_search_missing's
-// non-destructive precondition (below), and VerifyResolved's item-level check
-// (agent.go).
 type MediaStatusResult struct {
-	MediaType string `json:"media_type"`
-	Title     string `json:"title"`
-	SeriesID  int    `json:"series_id,omitempty"`
-	MovieID   int    `json:"movie_id,omitempty"`
-	// HasFile answers the specific question this call asked: for a movie,
-	// whether Radarr has a file; for TV with season+episode given, whether
-	// that one episode has a file; for TV with only a season given (or
-	// neither), whether EVERY episode returned has a file — see Episodes for
-	// the per-episode breakdown when that's false.
-	HasFile bool   `json:"has_file"`
-	Path    string `json:"path,omitempty"`
-	Size    int64  `json:"size,omitempty"`
-	// Episodes is populated for TV: every episode of the requested season, or
-	// every episode Sonarr knows about if no season was given. Empty for movies.
-	Episodes []EpisodeStatus `json:"episodes,omitempty"`
+	MediaType       string          `json:"media_type"`
+	Title           string          `json:"title"`
+	SeriesID        int             `json:"series_id,omitempty"`
+	MovieID         int             `json:"movie_id,omitempty"`
+	HasFile         bool            `json:"has_file"`
+	Path            string          `json:"path,omitempty"`
+	Size            int64           `json:"size,omitempty"`
+	TotalEpisodes   int             `json:"total_episodes,omitempty"`
+	MissingEpisodes int             `json:"missing_episodes,omitempty"`
+	Truncated       bool            `json:"truncated,omitempty"`
+	Episodes        []EpisodeStatus `json:"episodes,omitempty"`
+
+	episodeID    int
+	foundEpisode bool
 }
 
-// resolveMediaStatus resolves a title (and, for TV, an optional season/episode)
-// against live Sonarr/Radarr state. season/episode of -1 mean "not specified".
 func (d *Dispatcher) resolveMediaStatus(
-	ctx context.Context, mediaType, title string, season, episode int,
+	ctx context.Context, mediaType, title string, season, episode int, includeFiles bool,
 ) (*MediaStatusResult, error) {
 	switch mediaType {
 	case client.ReplaceMediaMovie:
-		return d.resolveMovieStatus(ctx, title)
+		return d.resolveMovieStatus(ctx, title, includeFiles)
 	case client.ReplaceMediaTV:
-		return d.resolveTVStatus(ctx, title, season, episode)
+		return d.resolveTVStatus(ctx, title, season, episode, includeFiles)
 	default:
 		return nil, fmt.Errorf("arr_media_status: unknown media_type %q", mediaType)
 	}
 }
 
-func (d *Dispatcher) resolveMovieStatus(ctx context.Context, title string) (*MediaStatusResult, error) {
+func (d *Dispatcher) resolveMovieStatus(
+	ctx context.Context, title string, includeFiles bool,
+) (*MediaStatusResult, error) {
 	movie, err := d.Radarr.SearchMovie(ctx, title)
 	if err != nil {
 		return nil, err
@@ -1280,7 +1688,7 @@ func (d *Dispatcher) resolveMovieStatus(ctx context.Context, title string) (*Med
 		MovieID:   movie.ID,
 		HasFile:   movie.HasFile,
 	}
-	if !movie.HasFile {
+	if !movie.HasFile || !includeFiles {
 		return res, nil
 	}
 	files, err := d.Radarr.GetMovieFiles(ctx, movie.ID)
@@ -1297,7 +1705,7 @@ func (d *Dispatcher) resolveMovieStatus(ctx context.Context, title string) (*Med
 }
 
 func (d *Dispatcher) resolveTVStatus(
-	ctx context.Context, title string, season, episode int,
+	ctx context.Context, title string, season, episode int, includeFiles bool,
 ) (*MediaStatusResult, error) {
 	series, err := d.Sonarr.SearchSeries(ctx, title)
 	if err != nil {
@@ -1309,17 +1717,16 @@ func (d *Dispatcher) resolveTVStatus(
 	if err != nil {
 		return nil, err
 	}
-	files, err := d.Sonarr.GetEpisodeFiles(ctx, series.ID)
+	fileByID, err := d.loadEpisodeFiles(ctx, series.ID, episodes, includeFiles)
 	if err != nil {
 		return nil, err
 	}
-	fileByID := make(map[int]client.EpisodeFile, len(files))
-	for _, f := range files {
-		fileByID[f.ID] = f
-	}
 
 	allHaveFile := len(episodes) > 0
-	for _, ep := range episodes {
+	all := make([]EpisodeStatus, 0, len(episodes))
+	targetIdx := -1
+	missingCount := 0
+	for i, ep := range episodes {
 		es := EpisodeStatus{Season: ep.SeasonNumber, Episode: ep.EpisodeNumber, HasFile: ep.HasFile}
 		if ep.HasFile {
 			if f, ok := fileByID[ep.EpisodeFileID]; ok {
@@ -1327,17 +1734,71 @@ func (d *Dispatcher) resolveTVStatus(
 			}
 		} else {
 			allHaveFile = false
+			missingCount++
 		}
-		res.Episodes = append(res.Episodes, es)
+		all = append(all, es)
 
-		if episode >= 0 && ep.EpisodeNumber == episode && (season < 0 || ep.SeasonNumber == season) {
+		if !res.foundEpisode && matchesEpisodeTarget(ep, season, episode) {
 			res.HasFile, res.Path, res.Size = es.HasFile, es.Path, es.Size
+			res.episodeID, res.foundEpisode = ep.ID, true
+			targetIdx = i
 		}
 	}
 	if episode < 0 {
 		res.HasFile = allHaveFile
 	}
+	if includeFiles {
+		res.Episodes, res.TotalEpisodes, res.MissingEpisodes, res.Truncated = boundEpisodeStatuses(
+			all, targetIdx, missingCount,
+		)
+	}
 	return res, nil
+}
+
+func matchesEpisodeTarget(ep client.Episode, season, episode int) bool {
+	return episode >= 0 && ep.EpisodeNumber == episode && (season < 0 || ep.SeasonNumber == season)
+}
+
+func (d *Dispatcher) loadEpisodeFiles(
+	ctx context.Context, seriesID int, episodes []client.Episode, includeFiles bool,
+) (map[int]client.EpisodeFile, error) {
+	if !includeFiles || !slices.ContainsFunc(episodes, func(ep client.Episode) bool { return ep.HasFile }) {
+		return nil, nil
+	}
+	files, err := d.Sonarr.GetEpisodeFiles(ctx, seriesID)
+	if err != nil {
+		return nil, err
+	}
+	fileByID := make(map[int]client.EpisodeFile, len(files))
+	for _, f := range files {
+		fileByID[f.ID] = f
+	}
+	return fileByID, nil
+}
+
+func boundEpisodeStatuses(all []EpisodeStatus, targetIdx, missingCount int) ([]EpisodeStatus, int, int, bool) {
+	if len(all) <= maxMediaStatusEpisodes {
+		return all, 0, 0, false
+	}
+	picked := make([]EpisodeStatus, 0, maxMediaStatusEpisodes)
+	seen := make([]bool, len(all))
+	add := func(i int) {
+		if i < 0 || i >= len(all) || seen[i] || len(picked) >= maxMediaStatusEpisodes {
+			return
+		}
+		seen[i] = true
+		picked = append(picked, all[i])
+	}
+	add(targetIdx)
+	for i, es := range all {
+		if !es.HasFile {
+			add(i)
+		}
+	}
+	for i := range all {
+		add(i)
+	}
+	return picked, len(all), missingCount, true
 }
 
 func (d *Dispatcher) readArrMediaStatus(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
@@ -1349,6 +1810,7 @@ func (d *Dispatcher) readArrMediaStatus(ctx context.Context, _ *toolCall, args m
 		title,
 		intArgOrSentinel(args, paramSeason),
 		intArgOrSentinel(args, paramEpisode),
+		true,
 	)
 }
 
@@ -1634,7 +2096,7 @@ func (d *Dispatcher) dispatchArrSearchMissing(ctx context.Context, c *toolCall, 
 	season := intArgOrSentinel(args, paramSeason)
 	episode := intArgOrSentinel(args, paramEpisode)
 
-	status, err := d.resolveMediaStatus(ctx, mediaType, title, season, episode)
+	status, err := d.resolveMediaStatus(ctx, mediaType, title, season, episode, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1652,8 +2114,6 @@ func (d *Dispatcher) dispatchArrSearchMissing(ctx context.Context, c *toolCall, 
 	return map[string]any{keyStatus: statusStarted, paramScope: scope}, nil
 }
 
-// triggerArrSearch fires the narrowest search command the given target
-// supports and returns its scope for reporting.
 func (d *Dispatcher) triggerArrSearch(
 	ctx context.Context, c *toolCall, params map[string]any, mediaType string, status *MediaStatusResult,
 	season, episode int,
@@ -1666,15 +2126,14 @@ func (d *Dispatcher) triggerArrSearch(
 		}
 		return "movie", d.Radarr.SearchMovieNow(sctx, status.MovieID)
 	case episode >= 0:
-		epID, findErr := d.findSonarrEpisodeID(ctx, status.SeriesID, season, episode)
-		if findErr != nil {
-			return "", findErr
+		if !status.foundEpisode {
+			return "", refuse("episode not found in sonarr")
 		}
 		sctx, err := c.act(ctx, params)
 		if err != nil {
 			return "", err
 		}
-		_, err = d.Sonarr.SearchEpisodes(sctx, []int{epID})
+		_, err = d.Sonarr.SearchEpisodes(sctx, []int{status.episodeID})
 		return "episode", err
 	case season >= 0:
 		sctx, err := c.act(ctx, params)

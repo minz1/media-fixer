@@ -318,9 +318,12 @@ func TestArrSearch_ActAfterEpisodeLookup(t *testing.T) {
 		if _, err := d.CallGated(t.Context(), agent.Scope{}, gate, "arr_search_missing", episodeArgs(9)); err != nil {
 			t.Fatal(err)
 		}
-		const want = 2
+		const want = 1
 		if got := countBeforeAct(s.log(), "GET /api/v3/episode"); got != want {
-			t.Errorf("%d episode GETs before Act, want %d (status read, then the id lookup): %v", got, want, s.log())
+			t.Errorf("%d episode GETs before Act, want %d (single status+id lookup): %v", got, want, s.log())
+		}
+		if got := countBeforeAct(s.log(), "GET /api/v3/episodefile"); got != 0 {
+			t.Errorf("%d episodefile GETs before Act, want 0: %v", got, s.log())
 		}
 	})
 	t.Run("unknown episode", func(t *testing.T) {

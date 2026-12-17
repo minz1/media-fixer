@@ -97,22 +97,185 @@ func TestToolDefs_ExcludesApprovalTools(t *testing.T) {
 	}
 }
 
-// TestSystemPrompt_MentionsEveryCallableTool guards against the exact class
-// of bug this project keeps hitting: a tool exists and works, but the prompt
-// never tells the agent when/how to call it (or a rename leaves a stale name
-// in the prompt). Read-only and autonomous-action tools must all appear by
-// name; approval-gated and control tools are referenced differently (by
-// escalate_action enum value, or implicitly) so are exempted.
-func TestSystemPrompt_MentionsEveryCallableTool(t *testing.T) {
+func TestScopedPromptsAndTools_CoverEveryCallableTool(t *testing.T) {
 	t.Parallel()
-	prompt := agent.SystemPromptForTest()
+	whats := []string{
+		agent.WhatCantPlay,
+		agent.WhatBuffering,
+		agent.WhatMissingMedia,
+		agent.WhatSubtitles,
+		agent.WhatStuckRead,
+		agent.WhatLoginFailed,
+		agent.WhatOther,
+	}
+	covered := make(map[string]bool)
+	for _, what := range whats {
+		prompt := agent.SystemPromptForWhatTest(what, nil)
+		defs := agent.ToolDefsForWhatTest(what, nil)
+		for _, d := range defs {
+			name := d.Function.Name
+			spec, ok := agent.SpecByNameForTest(name)
+			if !ok {
+				t.Fatalf("what=%s offered unknown tool %q", what, name)
+			}
+			if spec.Risk == agent.RiskApproval {
+				t.Errorf("what=%s offered approval tool %q", what, name)
+			}
+			if spec.Risk == agent.RiskControl {
+				continue
+			}
+			covered[name] = true
+			if !strings.Contains(prompt, name) {
+				t.Errorf("what=%s prompt never mentions offered tool %q", what, name)
+			}
+		}
+	}
 	for _, spec := range agent.ToolRegistry() {
 		if spec.Risk == agent.RiskApproval || spec.Risk == agent.RiskControl {
 			continue
 		}
-		if !strings.Contains(prompt, spec.Name) {
-			t.Errorf("systemPrompt never mentions tool %q", spec.Name)
+		if !covered[spec.Name] {
+			t.Errorf("callable tool %q never offered in any scoped what", spec.Name)
 		}
+	}
+}
+
+func TestScopedPromptsAndTools_OmitIrrelevantSectionsAndTools(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		what         string
+		forbidTools  []string
+		forbidPrompt []string
+	}{
+		{
+			what:        agent.WhatCantPlay,
+			forbidTools: []string{"probe_streams", "stream_alignment", "bazarr_search_subtitles", "bazarr_resync_subtitle"},
+			forbidPrompt: []string{
+				"--- Stuck read", "--- Buffering / low quality", "--- Subtitles", "--- Infrastructure/connectivity",
+			},
+		},
+		{
+			what:         agent.WhatBuffering,
+			forbidTools:  []string{"probe_streams", "stream_alignment", "bazarr_search_subtitles", "bazarr_resync_subtitle"},
+			forbidPrompt: []string{"--- Stuck read", "--- Subtitles", "--- Infrastructure/connectivity"},
+		},
+		{
+			what:         agent.WhatSubtitles,
+			forbidTools:  []string{"restart_jellyfin", "jellyfin_library_scan", "arr_search_missing", "decypharr_repair_sweep"},
+			forbidPrompt: []string{"--- Stuck read", "--- Buffering / low quality", "--- Infrastructure/connectivity"},
+		},
+		{
+			what: agent.WhatStuckRead,
+			forbidTools: []string{
+				"dd_readability_test", "list_directory", "probe_streams", "stream_alignment", "bazarr_search_subtitles",
+			},
+			forbidPrompt: []string{
+				"--- Playback problems", "--- Buffering / low quality", "--- Subtitles", "--- Infrastructure/connectivity",
+			},
+		},
+		{
+			what:         agent.WhatLoginFailed,
+			forbidTools:  []string{"dd_readability_test", "arr_search_missing", "bazarr_search_subtitles", "jellyfin_search"},
+			forbidPrompt: []string{"--- Playback problems", "--- Stuck read", "--- Buffering / low quality", "--- Subtitles"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Parallel()
+			prompt := agent.SystemPromptForWhatTest(tc.what, nil)
+			defs := agent.ToolDefsForWhatTest(tc.what, nil)
+			offered := make(map[string]bool, len(defs))
+			for _, d := range defs {
+				offered[d.Function.Name] = true
+			}
+			for _, tool := range tc.forbidTools {
+				if offered[tool] {
+					t.Errorf("what=%s should not offer %q", tc.what, tool)
+				}
+			}
+			for _, forbidden := range tc.forbidPrompt {
+				if strings.Contains(prompt, forbidden) {
+					t.Errorf("what=%s prompt should omit %q", tc.what, forbidden)
+				}
+			}
+		})
+	}
+}
+
+func TestScopedTools_FilterUnconfiguredClients(t *testing.T) {
+	t.Parallel()
+	empty := &agent.Dispatcher{}
+	defs := agent.ToolDefsForWhatTest(agent.WhatCantPlay, empty)
+	if len(defs) != 1 || defs[0].Function.Name != "complete_diagnosis" {
+		t.Fatalf("empty dispatcher offered %d tools, want only complete_diagnosis", len(defs))
+	}
+
+	loki, err := client.NewLoki("http://loki", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial := &agent.Dispatcher{
+		Jellyfin: client.NewJellyfin("http://jf", "k"),
+		Loki:     loki,
+	}
+	pDefs := agent.ToolDefsForWhatTest(agent.WhatCantPlay, partial)
+	names := make(map[string]bool, len(pDefs))
+	for _, d := range pDefs {
+		names[d.Function.Name] = true
+	}
+	for _, want := range []string{"jellyfin_playback_info", "loki_query", "complete_diagnosis"} {
+		if !names[want] {
+			t.Errorf("partial dispatcher missing %q", want)
+		}
+	}
+	for _, omit := range []string{
+		"dd_readability_test", "arr_media_status", "get_torrent_state", "bazarr_search_subtitles",
+	} {
+		if names[omit] {
+			t.Errorf("partial dispatcher should omit unconfigured tool %q", omit)
+		}
+	}
+}
+
+func TestToolGroups_MatchRegistry(t *testing.T) {
+	t.Parallel()
+	var grouped []string
+	for _, g := range agent.ToolGroupNamesForTest() {
+		grouped = append(grouped, g...)
+	}
+	reg := agent.ToolRegistry()
+	regNames := make([]string, len(reg))
+	for i, spec := range reg {
+		regNames[i] = spec.Name
+	}
+	if !slices.Equal(grouped, regNames) {
+		t.Errorf("toolGroups names = %v, want %v", grouped, regNames)
+	}
+}
+
+func TestArrSearchMissing_PromptMatchesClassify(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{agent.WhatCantPlay, agent.WhatMissingMedia, agent.WhatBuffering} {
+		prompt := agent.SystemPromptForWhatTest(what, nil)
+		if strings.Contains(prompt, "1800+") {
+			t.Errorf("what=%s prompt still contains contradictory verify_after_seconds 1800+", what)
+		}
+		_, missing, found := strings.Cut(prompt, "--- Content is missing entirely")
+		if !found {
+			t.Fatalf("what=%s prompt missing Content is missing entirely section", what)
+		}
+		section, _, _ := strings.Cut(missing, "\n---")
+		if !strings.Contains(section, "unset/0") {
+			t.Errorf("what=%s missing-content section does not instruct leaving verify_after_seconds unset/0", what)
+		}
+	}
+	spec, ok := agent.SpecByNameForTest(agent.ToolArrSearchMissing)
+	if !ok {
+		t.Fatal("missing arr_search_missing spec")
+	}
+	if strings.Contains(spec.Def.Description, "see the systemPrompt guidance on verify_after_seconds") {
+		t.Errorf("arr_search_missing description still points to removed verify_after_seconds guidance: %q",
+			spec.Def.Description)
 	}
 }
 

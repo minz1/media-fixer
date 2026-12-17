@@ -17,10 +17,23 @@ import (
 // already capitalized, so only the type name itself needs exporting.
 type ToolSpec = toolSpec
 
-func ToolRegistry() []ToolSpec            { return toolRegistry() }
-func ToolDefsForTest() []openai.Tool      { return toolDefs() }
-func SystemPromptForTest() string         { return systemPrompt }
-func EscalateActionEnumForTest() []string { return escalateActionEnum() }
+func ToolRegistry() []ToolSpec       { return toolRegistry() }
+func ToolDefsForTest() []openai.Tool { return toolDefs() }
+func ToolDefsForWhatTest(what string, d *Dispatcher) []openai.Tool {
+	return toolDefsFromSpecs(toolRegistry(), what, d)
+}
+func SystemPromptForTest() string                               { return systemPromptFor("", nil) }
+func SystemPromptForWhatTest(what string, d *Dispatcher) string { return systemPromptFor(what, d) }
+func EscalateActionEnumForTest() []string                       { return escalateActionEnum() }
+func (a *Agent) ToolDefsForTest(what string) []openai.Tool      { return a.toolDefsFor(what) }
+func ToolGroupNamesForTest() [][]string {
+	groups := toolGroups()
+	out := make([][]string, len(groups))
+	for i, g := range groups {
+		out[i] = g.names
+	}
+	return out
+}
 
 func LokiFilterRegexForTest(terms []string) string { return lokiFilterRegex(terms) }
 

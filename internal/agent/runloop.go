@@ -24,6 +24,7 @@ type runLoop struct {
 	inc       *db.Incident
 	snap      runSnapshot
 	preFix    *FixSignature
+	tools     []openai.Tool
 	messages  []openai.ChatCompletionMessage
 	assistant openai.ChatCompletionMessage
 	toolStart int
@@ -62,10 +63,14 @@ func (l *runLoop) reply(ctx context.Context) {
 		return
 	}
 	round := l.snap.Round
+	tools := l.tools
+	if tools == nil {
+		tools = l.a.toolDefsFor(l.inc.What)
+	}
 	resp, err := l.a.llmCall(withTurnWire(ctx, l.wire), openai.ChatCompletionRequest{
 		Model:      l.a.model,
 		Messages:   l.messages,
-		Tools:      toolDefs(),
+		Tools:      tools,
 		ToolChoice: toolChoiceRequired,
 	})
 	if err != nil {
