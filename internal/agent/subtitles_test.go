@@ -367,6 +367,8 @@ func TestB6_FixNowSubtitleVerify(t *testing.T) {
 				case r.URL.Path == "/Items":
 					it := []client.ItemInfo{{ID: "ep1", Type: "Episode"}}
 					_ = json.NewEncoder(w).Encode(map[string]any{"Items": it})
+				case strings.HasSuffix(r.URL.Path, "/Refresh"):
+					w.WriteHeader(http.StatusNoContent)
 				case strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
 					_ = json.NewEncoder(w).Encode(client.PlaybackInfoResult{MediaSources: []client.MediaSource{{
 						ID: "src1", Size: 1 << 30, MediaStreams: []client.MediaStream{
@@ -379,9 +381,12 @@ func TestB6_FixNowSubtitleVerify(t *testing.T) {
 				}
 			}))
 			t.Cleanup(srv.Close)
-			ag, database := newRunTestAgent(t, &scriptedLLM{responses: []string{toolCallResponse("complete_diagnosis",
-				`{"root_cause":"x","confidence":"high","primary_action":"bazarr","primary_reason":"x",`+
-					`"requires_approval":false,"verify_subtitle_language":"en"}`)}},
+			const subFix = `{"root_cause":"x","confidence":"high","primary_action":"clear_jellyfin_cache",` +
+				`"primary_reason":"x","requires_approval":false,"verify_subtitle_language":"en"}`
+			ag, database := newRunTestAgent(t, &scriptedLLM{responses: []string{
+				toolCallResponse("clear_jellyfin_cache", `{"item_id":"ep1"}`),
+				toolCallResponse("complete_diagnosis", subFix),
+			}},
 				func(d *agent.Dispatcher) { d.Jellyfin = client.NewJellyfin(srv.URL, "k") })
 			inc := seedRunIncident(t, database)
 			inc.What = agent.WhatSubtitles

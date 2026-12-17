@@ -26,7 +26,14 @@ func exitOf(result *agent.DiagnosticResult, conv []openai.ChatCompletionMessage,
 	case result == nil:
 		return agent.RunExit{State: agent.RunSuperseded, Conversation: conv, Err: context.Canceled}
 	}
-	return agent.RunExit{State: agent.RunConcluded, Finding: classified(result, nil), Conversation: conv}
+	var calls []agent.CallRecord
+	if !result.RequiresApproval && result.VerifyAfterSeconds == 0 &&
+		result.PrimaryAction != agent.ToolArrSearchMissing &&
+		result.PrimaryAction != agent.EscalateManualInvestigation &&
+		result.EscalateAction != agent.EscalateManualInvestigation {
+		calls = agent.FixCalls("clear_jellyfin_cache")
+	}
+	return agent.RunExit{State: agent.RunConcluded, Finding: classified(result, calls), Conversation: conv}
 }
 
 func exitOfSearch(result *agent.DiagnosticResult, target agent.SearchTarget) agent.RunExit {

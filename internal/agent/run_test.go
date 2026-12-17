@@ -315,11 +315,13 @@ func TestRunSkipsImmediateVerifyForStuckRead(t *testing.T) {
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			t.Parallel()
-			llm := &scriptedLLM{responses: []string{toolCallResponse("complete_diagnosis",
-				`{"root_cause":"x","confidence":"high","primary_action":"decypharr_recheck",`+
-					`"primary_reason":"x","requires_approval":false}`)}}
-			ag, database := newRunTestAgent(t, llm)
-			inc := seedRunIncident(t, database)
+			_, srv := newCallServer(t)
+			ag, _, inc := newRig(t, srv.URL, []string{
+				toolCallResponse("decypharr_recheck", `{"name":"x"}`),
+				toolCallResponse("complete_diagnosis",
+					`{"root_cause":"x","confidence":"high","primary_action":"decypharr_recheck",`+
+						`"primary_reason":"x","requires_approval":false}`),
+			}, rigOpts{})
 			inc.What = tc.what
 			result, _, err := runOnce(context.Background(), t, ag, inc)
 			if err != nil {

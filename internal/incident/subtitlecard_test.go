@@ -115,7 +115,7 @@ func controlReviewCard(t *testing.T, what, verdict string) card.Card {
 	low := classified(&agent.DiagnosticResult{
 		RootCause: "x", Confidence: "low", PrimaryAction: "run-a", PrimaryReason: "x",
 		SubtitleSearch: twoCandidates(),
-	}, nil)
+	}, agent.FixCalls("clear_jellyfin_cache"))
 	ag := newGateAgent(func(context.Context, agent.Gate) agent.RunExit {
 		return agent.RunExit{State: agent.RunConcluded, Finding: low}
 	})

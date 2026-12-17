@@ -56,10 +56,11 @@ func isPlanKind(ea string) bool {
 }
 
 type classifyIn struct {
-	r       *DiagnosticResult
-	search  bool
-	applied []SearchTarget
-	last    *CallRecord
+	r          *DiagnosticResult
+	search     bool
+	applied    []SearchTarget
+	appliedFix bool
+	last       *CallRecord
 }
 
 type classifyRow struct {
@@ -106,7 +107,12 @@ func classifyRows() []classifyRow {
 		}, func(in classifyIn) (DiagnosisOutcome, error) {
 			return DiagnosisOutcome{Kind: DiagnosisDeferredVerify, AfterSeconds: in.r.VerifyAfterSeconds}, nil
 		}},
-		{func(in classifyIn) bool { return !in.r.RequiresApproval }, func(classifyIn) (DiagnosisOutcome, error) {
+		{func(in classifyIn) bool {
+			return !in.r.RequiresApproval && in.appliedFix &&
+				in.r.EscalateAction != EscalateManualInvestigation &&
+				in.r.PrimaryAction != EscalateManualInvestigation &&
+				!isPlanKind(in.r.EscalateAction)
+		}, func(classifyIn) (DiagnosisOutcome, error) {
 			return DiagnosisOutcome{Kind: DiagnosisFixNow}, nil
 		}},
 		{func(in classifyIn) bool {
@@ -137,6 +143,9 @@ func lastOutcome(rec CallRecord) string {
 func Classify(r *DiagnosticResult, calls []CallRecord) (DiagnosisOutcome, error) {
 	in := classifyIn{r: r, search: r.PrimaryAction == toolArrSearchMissing}
 	for i := range calls {
+		if calls[i].Status == outcomeApplied && isAutonomousAction(calls[i].Tool) {
+			in.appliedFix = true
+		}
 		if calls[i].Tool != toolArrSearchMissing {
 			continue
 		}
@@ -180,7 +189,7 @@ func CheckDiagnosis(r *DiagnosticResult) error {
 		what string
 	}{
 		{slices.Contains(diagnosisKinds(), o.Kind), "D1 kind " + string(o.Kind)},
-		{owner == r.RequiresApproval, "D2 requires_approval"},
+		{!r.RequiresApproval || owner, "D2 requires_approval"},
 		{
 			(o.Kind == DiagnosisNeedsApproval) == (o.Plan != "" && o.Plan == r.EscalateAction && isPlanKind(o.Plan)),
 			"D3 plan",
@@ -197,6 +206,18 @@ func CheckDiagnosis(r *DiagnosticResult) error {
 		}
 	}
 	return nil
+}
+
+func FixCalls(tools ...string) []CallRecord {
+	out := make([]CallRecord, 0, len(tools))
+	for _, name := range tools {
+		out = append(out, CallRecord{
+			Tool:    name,
+			Status:  outcomeApplied,
+			Counted: true,
+		})
+	}
+	return out
 }
 
 func SearchCalls(targets ...SearchTarget) []CallRecord {
@@ -241,6 +262,9 @@ func parseDiagnosis(argsJSON string, calls []CallRecord) (DiagnosticResult, erro
 		return DiagnosticResult{}, &diagnosisRejectedError{err: err, parsed: true, result: result}
 	}
 	result.Outcome = outcome
+	if outcome.Kind == DiagnosisNeedsApproval || outcome.Kind == DiagnosisManual {
+		result.RequiresApproval = true
+	}
 	return result, nil
 }
 

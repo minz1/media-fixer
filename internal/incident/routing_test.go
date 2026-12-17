@@ -76,14 +76,14 @@ func untilVerdict(ctx context.Context, gate agent.Gate, want agent.Verdict) bool
 func confident() *agent.DiagnosticResult {
 	return classified(
 		&agent.DiagnosticResult{RootCause: "x", Confidence: "high", PrimaryAction: "run-a", PrimaryReason: "x"},
-		nil,
+		agent.FixCalls("clear_jellyfin_cache"),
 	)
 }
 
 func lowConfidence() *agent.DiagnosticResult {
 	return classified(
 		&agent.DiagnosticResult{RootCause: "x", Confidence: "low", PrimaryAction: "run-a", PrimaryReason: "x"},
-		nil,
+		agent.FixCalls("clear_jellyfin_cache"),
 	)
 }
 

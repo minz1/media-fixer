@@ -89,7 +89,30 @@ func TestClassify_Table(t *testing.T) {
 			"K8", diag(false, "", 120, "sonarr_rescan"), nil,
 			agent.DiagnosisOutcome{Kind: agent.DiagnosisDeferredVerify, AfterSeconds: 120}, "",
 		},
-		{"K9", diag(false, "", 0, "restart_jellyfin"), nil, agent.DiagnosisOutcome{Kind: agent.DiagnosisFixNow}, ""},
+		{
+			"K9", diag(false, "", 0, "restart_jellyfin"), agent.FixCalls("restart_jellyfin"),
+			agent.DiagnosisOutcome{Kind: agent.DiagnosisFixNow}, "",
+		},
+		{
+			"K9 no applied fix becomes manual", diag(false, "", 0, "restart_jellyfin"), nil,
+			agent.DiagnosisOutcome{Kind: agent.DiagnosisManual, Reason: "because"}, "",
+		},
+		{
+			"K9 manual_investigation with RA false",
+			diag(false, agent.EscalateManualInvestigation, 0, agent.EscalateManualInvestigation),
+			nil, agent.DiagnosisOutcome{Kind: agent.DiagnosisManual, Reason: "because"}, "",
+		},
+		{
+			"K9 manual_investigation even after applied fix",
+			diag(false, agent.EscalateManualInvestigation, 0, agent.EscalateManualInvestigation),
+			agent.FixCalls("restart_jellyfin"),
+			agent.DiagnosisOutcome{Kind: agent.DiagnosisManual, Reason: "because"}, "",
+		},
+		{
+			"K9 remove_and_search with RA omitted",
+			withParams(diag(false, agent.EscalateRemoveAndSearch, 0, "x"), ras), nil,
+			agent.DiagnosisOutcome{Kind: agent.DiagnosisNeedsApproval, Plan: agent.EscalateRemoveAndSearch}, "",
+		},
 		{
 			"K9 search on record, other action", diag(false, "", 0, "restart_jellyfin"), agent.SearchCalls(e09),
 			agent.DiagnosisOutcome{Kind: agent.DiagnosisFixNow}, "",
@@ -326,7 +349,10 @@ func TestDiagnosis_VerifyFailureBecomesManual(t *testing.T) {
 	_, srv := newCallServer(t)
 	fix := `{"root_cause":"x","confidence":"high","primary_action":"refresh_decypharr_links",` +
 		`"primary_reason":"links stale","requires_approval":false}`
-	ag, database, inc := newRig(t, srv.URL, []string{toolCallResponse("complete_diagnosis", fix)}, rigOpts{})
+	ag, database, inc := newRig(t, srv.URL, []string{
+		toolCallResponse("refresh_decypharr_links", `{}`),
+		toolCallResponse("complete_diagnosis", fix),
+	}, rigOpts{})
 	exit := runGated(context.Background(), t, ag, database, inc, newRecGate(database, inc))
 	if exit.State != agent.RunConcluded || exit.Finding == nil {
 		t.Fatalf("exit %s: %v", exit.State, exit.Err)

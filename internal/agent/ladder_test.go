@@ -88,13 +88,30 @@ func ladderMessages(search, resync any) []openai.ChatCompletionMessage {
 	return msgs
 }
 
+type callsGate struct {
+	stubGate
+
+	calls []agent.CallRecord
+}
+
+func (g *callsGate) Calls() []agent.CallRecord { return g.calls }
+
 func concludeLadder(
 	t *testing.T, ag *agent.Agent, inc *db.Incident, msgs []openai.ChatCompletionMessage, extra map[string]any,
 ) *agent.DiagnosticResult {
 	t.Helper()
 	args := map[string]any{"verify_item_id": "ep1"}
 	maps.Copy(args, extra)
-	res, err := ag.ConcludeForTest(t.Context(), inc, completeCall(args), &stubGate{}, &msgs)
+	var applied []string
+	for _, m := range msgs {
+		for _, tc := range m.ToolCalls {
+			if agent.IsAutonomousActionForTest(tc.Function.Name) {
+				applied = append(applied, tc.Function.Name)
+			}
+		}
+	}
+	gate := &callsGate{calls: agent.FixCalls(applied...)}
+	res, err := ag.ConcludeForTest(t.Context(), inc, completeCall(args), gate, &msgs)
 	if err != nil || res == nil {
 		t.Fatalf("conclude: %v %v", res, err)
 	}
