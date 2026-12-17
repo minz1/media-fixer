@@ -40,9 +40,9 @@ type callServer struct {
 	scanStatusCode int
 	pingStatus     int
 	repairRunCode  int
-	onRepairRun    func()
-	onRestart      func()
-	onCommand      func()
+	onRepairRun    func(context.Context)
+	onRestart      func(context.Context)
+	onCommand      func(context.Context)
 	onPing         func()
 }
 
@@ -63,22 +63,22 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (s *callServer) routeHook(path string) {
+func (s *callServer) routeHook(r *http.Request) {
 	switch {
-	case strings.HasPrefix(path, "/restart/") && s.onRestart != nil:
-		s.onRestart()
-	case path == "/api/v3/command" && s.onCommand != nil:
-		s.onCommand()
+	case strings.HasPrefix(r.URL.Path, "/restart/") && s.onRestart != nil:
+		s.onRestart(r.Context())
+	case r.URL.Path == "/api/v3/command" && s.onCommand != nil:
+		s.onCommand(r.Context())
 	}
 }
 
 func (s *callServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.note(r.Method + " " + r.URL.Path)
-	s.routeHook(r.URL.Path)
+	s.routeHook(r)
 	switch r.URL.Path {
 	case "/api/repair/run":
 		if s.onRepairRun != nil {
-			s.onRepairRun()
+			s.onRepairRun(r.Context())
 		}
 		if s.repairRunCode != 0 {
 			w.WriteHeader(s.repairRunCode)
@@ -613,7 +613,7 @@ func TestA6_7_ActionLoggedAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s, srv := newCallServer(t)
-	s.onRepairRun = cancel
+	s.onRepairRun = func(context.Context) { cancel() }
 	ag, database, inc := newRig(t, srv.URL, script("refresh_decypharr_links", `{}`), rigOpts{})
 	ag.Run(ctx, inc, nil, newRecGate(database, inc))
 	acts := listActions(t, database, inc.ID)
@@ -763,10 +763,13 @@ func TestBudgetTrip_FindingSaysTried(t *testing.T) {
 	}
 }
 
-func cancelThenLinger(cancel context.CancelFunc) func() {
-	return func() {
+func cancelThenCheck(cancel context.CancelFunc) func(context.Context) {
+	return func(rctx context.Context) {
 		cancel()
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-rctx.Done():
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
@@ -774,12 +777,12 @@ func TestReview2_SideEffectSurvivesRunCancel(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		tool, args string
-		hook       func(*callServer, func())
+		hook       func(*callServer, func(context.Context))
 	}{
-		{"restart_jellyfin", `{}`, func(s *callServer, c func()) { s.onRestart = c }},
-		{"restart_decypharr", `{}`, func(s *callServer, c func()) { s.onRestart = c }},
-		{"arr_search_missing", searchEpisode7, func(s *callServer, c func()) { s.onCommand = c }},
-		{"refresh_decypharr_links", `{}`, func(s *callServer, c func()) { s.onRepairRun = c }},
+		{"restart_jellyfin", `{}`, func(s *callServer, c func(context.Context)) { s.onRestart = c }},
+		{"restart_decypharr", `{}`, func(s *callServer, c func(context.Context)) { s.onRestart = c }},
+		{"arr_search_missing", searchEpisode7, func(s *callServer, c func(context.Context)) { s.onCommand = c }},
+		{"refresh_decypharr_links", `{}`, func(s *callServer, c func(context.Context)) { s.onRepairRun = c }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -787,7 +790,7 @@ func TestReview2_SideEffectSurvivesRunCancel(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			s, srv := newCallServer(t)
-			tc.hook(s, cancelThenLinger(cancel))
+			tc.hook(s, cancelThenCheck(cancel))
 			ag, database, inc := newRig(t, srv.URL, script(tc.tool, tc.args), rigOpts{})
 			ag.Run(ctx, inc, nil, newRecGate(database, inc))
 			acts := listActions(t, database, inc.ID)
@@ -800,10 +803,17 @@ func TestReview2_SideEffectSurvivesRunCancel(t *testing.T) {
 
 func hangingRepairRun(t *testing.T) *httptest.Server {
 	t.Helper()
+	release := make(chan struct{})
 	s := &callServer{}
-	s.onRepairRun = func() { time.Sleep(time.Second) }
+	s.onRepairRun = func(rctx context.Context) {
+		select {
+		case <-release:
+		case <-rctx.Done():
+		}
+	}
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
 	return srv
 }
 
@@ -813,7 +823,7 @@ func TestReview2_BoundCutIsInterrupted(t *testing.T) {
 	var out lockedBuffer
 	log := slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ag, database, inc := newRig(t, srv.URL, script("refresh_decypharr_links", `{}`), rigOpts{log: log})
-	ag.SetSideEffectBoundForTest(150 * time.Millisecond)
+	ag.SetSideEffectBoundForTest(25 * time.Millisecond)
 	g := newRecGate(database, inc)
 	exit := runGated(context.Background(), t, ag, database, inc, g)
 	if exit.State != agent.RunConcluded {

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minz1/mediafixer/internal/machinetest"
 	"github.com/minz1/mediafixer/internal/operation"
 )
 
@@ -246,14 +245,6 @@ func key(op operation.Op) string {
 	return b.String()
 }
 
-func obligations(before operation.Op, t tev) error {
-	next, err := apply(before, t)
-	if err == nil {
-		return acceptedObligations(before, next, t)
-	}
-	return nil
-}
-
 func acceptedObligations(before, next operation.Op, t tev) error {
 	if before.Status == operation.None {
 		if next.Version != 0 || !next.UpdatedAt.Equal(t.ev.At) {
@@ -273,21 +264,14 @@ func acceptedObligations(before, next operation.Op, t tev) error {
 	return nil
 }
 
-func opMachine() machinetest.Machine[operation.Status, operation.EventKind, operation.Op, tev] {
-	return machinetest.Machine[operation.Status, operation.EventKind, operation.Op, tev]{
-		States:  append([]operation.Status{operation.None}, operation.Statuses()...),
-		Kinds:   operation.EventKinds(),
-		Initial: operation.Op{},
-		State:   func(o operation.Op) operation.Status { return o.Status },
-		Key:     key,
-		Samples: samples,
-		Events:  eventsFor,
-		Matches: func(o operation.Op, t tev) int { return operation.Matches(o.Status, t.ev.Kind) },
-		Next:    apply,
-		Check:   operation.Check,
-		Terminal: func(s operation.Status) bool {
-			return s == operation.Done || s == operation.FailedAtStep
-		},
-		Extra: obligations,
+func allStatuses() []operation.Status {
+	return append([]operation.Status{operation.None}, operation.Statuses()...)
+}
+
+func allEvents() []tev {
+	var out []tev
+	for _, k := range operation.EventKinds() {
+		out = append(out, eventsFor(k)...)
 	}
+	return out
 }

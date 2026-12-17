@@ -3,10 +3,10 @@ package lifecycle_test
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/machinetest"
 	"github.com/minz1/mediafixer/internal/operation"
 )
 
@@ -365,39 +365,86 @@ func key(s lifecycle.Snapshot) string {
 	return k
 }
 
-func incidentMachine() machinetest.Machine[lifecycle.State, lifecycle.EventKind, lifecycle.Snapshot, tev] {
-	initial := lifecycle.Snapshot{ID: "inc", In: lifecycle.Inputs{Limits: limits()}}
-	return machinetest.Machine[lifecycle.State, lifecycle.EventKind, lifecycle.Snapshot, tev]{
-		States:  states(),
-		Kinds:   lifecycle.EventKinds(),
-		Initial: initial,
-		State:   func(s lifecycle.Snapshot) lifecycle.State { return s.Status },
-		Key:     key,
-		Samples: func(s lifecycle.State) []lifecycle.Snapshot {
-			if s == lifecycle.None {
-				return []lifecycle.Snapshot{initial}
-			}
-			return samples(s)
-		},
-		Events:  events,
-		Matches: func(s lifecycle.Snapshot, t tev) int { return lifecycle.Matches(s.Status, t.ev.Kind) },
-		Next: func(s lifecycle.Snapshot, t tev) (lifecycle.Snapshot, error) {
-			d, err := apply(s, t)
-			if err != nil {
-				return s, err
-			}
-			return d.Next, nil
-		},
-		Check:    lifecycle.Check,
-		Terminal: func(s lifecycle.State) bool { return s == lifecycle.Resolved },
-		Extra:    obligations,
-		Deliver: func(s lifecycle.Snapshot, t tev) tev {
-			_, t.ev = prepare(s, t)
-			t.pinned = true
-			return t
-		},
-		Exact: func(s lifecycle.Snapshot) string {
-			return fmt.Sprintf("%s|g%d|v%d", key(s), s.Generation, s.Version)
-		},
+const maxSnapshots = 1 << 16
+
+func initialSnapshot() lifecycle.Snapshot {
+	return lifecycle.Snapshot{ID: "inc", In: lifecycle.Inputs{Limits: limits()}}
+}
+
+func samplesFor(s lifecycle.State) []lifecycle.Snapshot {
+	if s == lifecycle.None {
+		return []lifecycle.Snapshot{initialSnapshot()}
 	}
+	return samples(s)
+}
+
+func allEvents() []tev {
+	var out []tev
+	for _, k := range lifecycle.EventKinds() {
+		out = append(out, events(k)...)
+	}
+	return out
+}
+
+func deliver(s lifecycle.Snapshot, t tev) tev {
+	_, t.ev = prepare(s, t)
+	t.pinned = true
+	return t
+}
+
+func exactKey(s lifecycle.Snapshot) string {
+	return fmt.Sprintf("%s|g%d|v%d", key(s), s.Generation, s.Version)
+}
+
+type incidentGraph struct {
+	nodes    map[string]lifecycle.Snapshot
+	order    []string
+	edges    map[string][]string
+	complete bool
+}
+
+var (
+	incidentGraphOnce sync.Once
+	cachedIncidents   incidentGraph
+)
+
+func reachableIncidents() incidentGraph {
+	incidentGraphOnce.Do(func() {
+		cachedIncidents = exploreIncidents()
+	})
+	return cachedIncidents
+}
+
+func exploreIncidents() incidentGraph {
+	g := incidentGraph{
+		nodes:    map[string]lifecycle.Snapshot{},
+		edges:    map[string][]string{},
+		complete: true,
+	}
+	init := initialSnapshot()
+	start := key(init)
+	g.nodes[start] = init
+	g.order = append(g.order, start)
+	evs := allEvents()
+	for i := 0; i < len(g.order); i++ {
+		k := g.order[i]
+		for _, ev := range evs {
+			d, err := apply(g.nodes[k], ev)
+			if err != nil {
+				continue
+			}
+			nk := key(d.Next)
+			g.edges[k] = append(g.edges[k], nk)
+			if _, seen := g.nodes[nk]; seen {
+				continue
+			}
+			if len(g.order) >= maxSnapshots {
+				g.complete = false
+				return g
+			}
+			g.nodes[nk] = d.Next
+			g.order = append(g.order, nk)
+		}
+	}
+	return g
 }

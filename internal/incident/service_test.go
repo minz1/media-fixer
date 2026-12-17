@@ -366,7 +366,6 @@ func TestHandle_SystemicLockRealertsAfterConfiguredGap(t *testing.T) {
 	t.Parallel()
 	svc, database, notif := newTestService(t)
 	saveTimers(t, database, func(tm *incident.Timers) { tm.LockAlertGapMinutes = 60 })
-	svc.SetUnitForTest(10 * time.Millisecond)
 	ctx := context.Background()
 	report := func(title string) {
 		t.Helper()
@@ -385,7 +384,7 @@ func TestHandle_SystemicLockRealertsAfterConfiguredGap(t *testing.T) {
 	if !strings.Contains(notif.msgs[0], "for the next hour") {
 		t.Errorf("lock alert %q does not name the configured gap", notif.msgs[0])
 	}
-	time.Sleep(650 * time.Millisecond)
+	svc.SetUnitForTest(time.Nanosecond)
 	report("H")
 	svc.FlushOutboxForTest(ctx, time.Now())
 	if len(notif.cards) != 2 {
@@ -1019,19 +1018,20 @@ func TestRerun_OfTerminalIncident_ActuallyRunsAgain(t *testing.T) {
 	}
 }
 
-// concurrencyTrackingAgent is a fake AgentRunner whose Run call records how
-// many Run calls were ever in flight simultaneously across all incidents,
-// proving (or disproving) global serialization directly rather than by timing
-// inference. A short sleep inside Run widens the window in which a second,
-// unserialized Run call would be observed overlapping the first.
 type concurrencyTrackingAgent struct {
 	inFlight    atomic.Int32
 	maxInFlight atomic.Int32
+	entered     chan struct{}
+	release     chan struct{}
 	runCalls    chan struct{}
 }
 
 func newConcurrencyTrackingAgent() *concurrencyTrackingAgent {
-	return &concurrencyTrackingAgent{runCalls: make(chan struct{}, 8)}
+	return &concurrencyTrackingAgent{
+		entered:  make(chan struct{}, 8),
+		release:  make(chan struct{}, 8),
+		runCalls: make(chan struct{}, 8),
+	}
 }
 
 func (a *concurrencyTrackingAgent) Run(
@@ -1044,7 +1044,11 @@ func (a *concurrencyTrackingAgent) Run(
 			break
 		}
 	}
-	time.Sleep(50 * time.Millisecond)
+	a.entered <- struct{}{}
+	select {
+	case <-a.release:
+	case <-ctx.Done():
+	}
 	a.inFlight.Add(-1)
 	a.runCalls <- struct{}{}
 	return gatedExit(ctx, gate, &agent.DiagnosticResult{
@@ -1074,12 +1078,15 @@ func (a *concurrencyTrackingAgent) CheckPendingOutcome(
 	return &agent.PendingOutcomeObservation{}, nil
 }
 
-// TestConcurrentIncidents_DiagnosticRunsAreSerialized reports two different
-// incidents at once (Handle launches each in its own background goroutine)
-// and asserts the fake agent never observed more than one Run call in flight
-// simultaneously — the property runManager.globalSlot exists to guarantee, so
-// one incident's evidence-gathering can never interleave with another's
-// disruptive action mid-tool-call.
+func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
 func TestConcurrentIncidents_DiagnosticRunsAreSerialized(t *testing.T) {
 	t.Parallel()
 	f, err := os.CreateTemp(t.TempDir(), "*.db")
@@ -1101,8 +1108,8 @@ func TestConcurrentIncidents_DiagnosticRunsAreSerialized(t *testing.T) {
 	t.Cleanup(func() { stopService(t, svc) })
 	ctx := context.Background()
 
-	const numIncidents = 3
-	for i := range numIncidents {
+	reportShow := func(i int) {
+		t.Helper()
 		if _, handleErr := svc.Handle(ctx, &incident.Report{
 			Source: "discord", ReportedBy: "alice", ReporterDiscordID: "discord-alice",
 			What: "cant_play", Title: fmt.Sprintf("Show %d", i),
@@ -1111,12 +1118,23 @@ func TestConcurrentIncidents_DiagnosticRunsAreSerialized(t *testing.T) {
 		}
 	}
 
-	for range numIncidents {
-		select {
-		case <-fakeAgent.runCalls:
-		case <-time.After(notifyWaitTimeout):
-			t.Fatal("timed out waiting for a Run call")
-		}
+	const numIncidents = 3
+	reportShow(0)
+	waitSignal(t, fakeAgent.entered, "first Run to enter")
+	for i := 1; i < numIncidents; i++ {
+		reportShow(i)
+	}
+	select {
+	case <-fakeAgent.entered:
+		t.Fatal("second Run entered while first Run was held")
+	case <-time.After(15 * time.Millisecond):
+	}
+	fakeAgent.release <- struct{}{}
+	waitSignal(t, fakeAgent.runCalls, "first Run to finish")
+	for range numIncidents - 1 {
+		waitSignal(t, fakeAgent.entered, "next Run to enter")
+		fakeAgent.release <- struct{}{}
+		waitSignal(t, fakeAgent.runCalls, "next Run to finish")
 	}
 
 	if maxObserved := fakeAgent.maxInFlight.Load(); maxObserved != 1 {
@@ -1560,7 +1578,7 @@ func (a *verifyingAgent) Run(
 		return gatedExit(ctx, gate, &agent.DiagnosticResult{
 			RootCause: "test", Confidence: "high",
 			PrimaryAction: "run-a", PrimaryReason: "test",
-			VerifyAfterSeconds: 1,
+			VerifyAfterSeconds: 60,
 		}, nil, nil)
 	}
 	<-ctx.Done()
@@ -1630,6 +1648,10 @@ func TestRerun_HeldNoteDoesNotLetTheOldRunFinish(t *testing.T) {
 	case <-time.After(notifyWaitTimeout):
 		t.Fatal("timed out waiting for run A to start")
 	}
+	eventually(t, "run A verify armed", func() bool {
+		_, armed := svc.ArmedAtForTest(inc.ID)
+		return armed
+	})
 
 	rerunDone := make(chan error, 1)
 	go func() { rerunDone <- rerunCurrent(ctx, svc, inc.ID) }()
@@ -1641,7 +1663,15 @@ func TestRerun_HeldNoteDoesNotLetTheOldRunFinish(t *testing.T) {
 	if err = <-rerunDone; err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1500 * time.Millisecond)
+	select {
+	case <-fakeAgent.runCalls:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("timed out waiting for run B to start while rerun note was held")
+	}
+	if at, armed := svc.ArmedAtForTest(inc.ID); armed {
+		t.Errorf("verify check still armed for %v while rerun note was held, want disarmed", at)
+	}
+	svc.CheckNowForTest(ctx, inc.ID)
 
 	if calls := fakeAgent.verifyResolvedCalls.Load(); calls != 0 {
 		t.Errorf("run A verified %d times while the rerun note was held; it should have been cancelled first", calls)

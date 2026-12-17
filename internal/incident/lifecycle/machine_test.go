@@ -4,24 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
-	"github.com/minz1/mediafixer/internal/machinetest"
 	"github.com/minz1/mediafixer/internal/operation"
 )
-
-func obligations(before lifecycle.Snapshot, t tev) error {
-	cur, _ := prepare(before, t)
-	d, err := apply(before, t)
-	if err == nil {
-		return decisionObligations(before, cur, t, d)
-	}
-	return nil
-}
 
 func effectObligations(cur lifecycle.Snapshot, d lifecycle.Decision) error {
 	n := d.Next
@@ -96,34 +87,137 @@ func opObligations(t tev, d lifecycle.Decision) error {
 
 func TestIncidentMachine_Totality(t *testing.T) {
 	t.Parallel()
-	machinetest.Totality(t, incidentMachine())
+	for _, s := range states() {
+		for _, k := range lifecycle.EventKinds() {
+			if n := lifecycle.Matches(s, k); n != 1 {
+				t.Errorf("state %s, kind %s: %d rows match, want 1", s, k, n)
+			}
+		}
+	}
+}
+
+func markIncidentExits(g incidentGraph) map[string]bool {
+	exits := map[string]bool{}
+	for _, k := range g.order {
+		exits[k] = g.nodes[k].Status == lifecycle.Resolved
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, k := range g.order {
+			if exits[k] {
+				continue
+			}
+			for _, to := range g.edges[k] {
+				if exits[to] {
+					exits[k], changed = true, true
+					break
+				}
+			}
+		}
+	}
+	return exits
 }
 
 func TestIncidentMachine_Reachability(t *testing.T) {
 	t.Parallel()
-	machinetest.Reachability(t, incidentMachine())
+	g := reachableIncidents()
+	if !g.complete {
+		t.Fatalf("more than %d snapshots reachable; the search stopped", maxSnapshots)
+	}
+	reached := map[lifecycle.State]bool{}
+	for _, k := range g.order {
+		reached[g.nodes[k].Status] = true
+	}
+	for _, s := range states() {
+		if !reached[s] {
+			t.Errorf("state %s is unreachable from initial snapshot", s)
+		}
+	}
+	exits := markIncidentExits(g)
+	for _, k := range g.order {
+		if !exits[k] {
+			t.Errorf("snapshot %s (%s) has no path to resolved", k, g.nodes[k].Status)
+		}
+	}
+}
+
+func checkIncidentInvariantsFrom(t *testing.T, sn lifecycle.Snapshot, evs []tev) {
+	t.Helper()
+	for _, ev := range evs {
+		cur, prepared := prepare(sn, ev)
+		d, err := lifecycle.Next(cur, prepared, nowFor(ev))
+		if err != nil {
+			continue
+		}
+		d.Next = lifecycle.Versioned(cur, d.Next)
+		if cerr := lifecycle.Check(d.Next); cerr != nil {
+			t.Errorf("state %s, event %v: %s -> %s breaks invariant: %v",
+				sn.Status, ev, key(sn), key(d.Next), cerr)
+		}
+		if oerr := decisionObligations(sn, cur, ev, d); oerr != nil {
+			t.Errorf("state %s, event %v: %v", sn.Status, ev, oerr)
+		}
+	}
 }
 
 func TestIncidentMachine_Invariants(t *testing.T) {
 	t.Parallel()
-	m := incidentMachine()
-	for _, s := range lifecycle.States() {
-		for _, sn := range samples(s) {
-			if err := lifecycle.Check(sn); err != nil {
-				t.Errorf("sample %s is illegal: %v", key(sn), err)
+	evs := allEvents()
+	for _, s := range states() {
+		for _, sn := range samplesFor(s) {
+			if s != lifecycle.None {
+				if err := lifecycle.Check(sn); err != nil {
+					t.Errorf("sample %s is illegal: %v", key(sn), err)
+					continue
+				}
 			}
+			checkIncidentInvariantsFrom(t, sn, evs)
 		}
 	}
-	machinetest.Invariants(t, m)
+}
+
+func safeApplyIncident(
+	sn lifecycle.Snapshot, ev tev,
+) (cur lifecycle.Snapshot, d lifecycle.Decision, panicked any, err error) {
+	defer func() { panicked = recover() }()
+	var prepared lifecycle.Event
+	cur, prepared = prepare(sn, ev)
+	d, err = lifecycle.Next(cur, prepared, nowFor(ev))
+	if err == nil {
+		d.Next = lifecycle.Versioned(cur, d.Next)
+	}
+	return cur, d, nil, err
 }
 
 func FuzzIncidentMachine(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
 	f.Add([]byte{0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200})
 	f.Add([]byte{0, 5, 5, 9, 9, 9, 33, 77, 254, 3, 1})
-	m := incidentMachine()
+	evs := allEvents()
 	f.Fuzz(func(t *testing.T, data []byte) {
-		machinetest.Sequence(t, m, data)
+		sn := initialSnapshot()
+		for i, b := range data {
+			ev := evs[int(b)%len(evs)]
+			before := sn.Clone()
+			cur, d, panicked, err := safeApplyIncident(sn, ev)
+			if panicked != nil {
+				t.Fatalf("step %d, event %v from %s: panic: %v", i, ev, key(sn), panicked)
+			}
+			if err != nil {
+				if !reflect.DeepEqual(sn, before) {
+					t.Fatalf("step %d, event %v: rejected but mutated %s", i, ev, key(sn))
+				}
+				continue
+			}
+			if cerr := lifecycle.Check(d.Next); cerr != nil {
+				t.Fatalf("step %d, event %v: %s -> %s breaks invariant: %v",
+					i, ev, key(sn), key(d.Next), cerr)
+			}
+			if oerr := decisionObligations(sn, cur, ev, d); oerr != nil {
+				t.Fatalf("step %d, event %v: %v", i, ev, oerr)
+			}
+			sn = d.Next
+		}
 	})
 }
 

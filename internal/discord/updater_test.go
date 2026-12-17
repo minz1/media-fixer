@@ -36,6 +36,7 @@ type editSender struct {
 	edits   []*discordgo.MessageEdit
 	editErr error
 	block   chan struct{}
+	editCh  chan struct{}
 
 	hold     func(ctx context.Context, id string) error
 	errQueue []error
@@ -77,6 +78,12 @@ func (f *editSender) ChannelMessageEditComplex(
 	defer f.emu.Unlock()
 	f.edits = append(f.edits, m)
 	f.retried = append(f.retried, cfg.ShouldRetryOnRateLimit)
+	if f.editCh != nil {
+		select {
+		case f.editCh <- struct{}{}:
+		default:
+		}
+	}
 	if len(f.errQueue) > 0 {
 		err := f.errQueue[0]
 		f.errQueue = f.errQueue[1:]
@@ -160,6 +167,11 @@ type cardEnv struct {
 	db       *db.DB
 	events   chan *db.Event
 	handlers map[string]card.Handler
+
+	passMu  sync.Mutex
+	passSeq int
+	dirty   bool
+	passCh  chan struct{}
 }
 
 func openCardDB(t *testing.T) *db.DB {
@@ -184,19 +196,82 @@ func newCardEnv(t *testing.T, publicURL string) *cardEnv {
 	return newCardEnvLog(t, publicURL, slog.New(slog.DiscardHandler))
 }
 
+func (e *cardEnv) wirePasses() {
+	e.passCh = make(chan struct{}, 1)
+	discord.SetPassDoneForTest(e.bot, func() {
+		e.passMu.Lock()
+		e.dirty = false
+		e.passSeq++
+		e.passMu.Unlock()
+		select {
+		case e.passCh <- struct{}{}:
+		default:
+		}
+	})
+}
+
 func newCardEnvLog(t *testing.T, publicURL string, log *slog.Logger) *cardEnv {
 	t.Helper()
 	d, path := openCardDBAt(t)
-	api := &editSender{}
+	api := &editSender{editCh: make(chan struct{}, 64)}
 	b := discord.NewWithSenderForTest(log, api, "owner", publicURL)
 	t.Cleanup(func() { _ = b.Close() })
-	return &cardEnv{
-		t: t, path: path, public: publicURL, api: api, bot: b, db: d, events: make(chan *db.Event, 8),
+	e := &cardEnv{
+		t: t, path: path, public: publicURL, api: api, bot: b, db: d,
+		events: make(chan *db.Event, 8),
 	}
+	e.wirePasses()
+	return e
 }
 
 func (e *cardEnv) start(renderers map[string]card.Renderer) {
-	e.bot.StartCards(e.t.Context(), e.db, e.events, e.handlers, renderers)
+	wrapped := make(map[string]card.Renderer, len(renderers))
+	for k, fn := range renderers {
+		wrapped[k] = func(ctx context.Context, subject string) (card.Rendering, error) {
+			e.passMu.Lock()
+			e.dirty = true
+			e.passMu.Unlock()
+			return fn(ctx, subject)
+		}
+	}
+	e.bot.StartCards(e.t.Context(), e.db, e.events, e.handlers, wrapped)
+}
+
+func (e *cardEnv) passState() (int, bool) {
+	e.passMu.Lock()
+	defer e.passMu.Unlock()
+	return e.passSeq, e.dirty
+}
+
+func (e *cardEnv) waitPassAtLeast(n int) {
+	e.t.Helper()
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
+	for {
+		if seq, _ := e.passState(); seq >= n {
+			return
+		}
+		select {
+		case <-e.passCh:
+		case <-timer.C:
+			seq, _ := e.passState()
+			e.t.Fatalf("passes = %d, want at least %d", seq, n)
+		}
+	}
+}
+
+func (e *cardEnv) afterPass(fn func()) {
+	e.t.Helper()
+	before, _ := e.passState()
+	fn()
+	e.waitPassAtLeast(before + 1)
+}
+
+func (e *cardEnv) fakeClock(base time.Time) *atomic.Int64 {
+	var clk atomic.Int64
+	clk.Store(base.UnixNano())
+	discord.SetClockForTest(e.bot, func() time.Time { return time.Unix(0, clk.Load()) })
+	return &clk
 }
 
 func (e *cardEnv) track(subject, messageID string, c card.Card, sentAt time.Time) {
@@ -289,39 +364,48 @@ func (e *cardEnv) row(subject string) db.DiscordCard {
 
 func (e *cardEnv) waitLast(want string) {
 	e.t.Helper()
-	deadline := time.Now().Add(waitLimit)
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
 	for string(e.row("inc:1").LastUpdate) != want {
-		if time.Now().After(deadline) {
+		select {
+		case <-e.passCh:
+		case <-timer.C:
 			e.t.Fatalf("last_update = %s, want %s", e.row("inc:1").LastUpdate, want)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
 func (e *cardEnv) waitEdits(n int) []*discordgo.MessageEdit {
 	e.t.Helper()
-	deadline := time.Now().Add(waitLimit)
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
 	for {
 		if edits := e.api.editList(); len(edits) >= n {
 			return edits
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-e.api.editCh:
+		case <-timer.C:
 			e.t.Fatalf("edits = %d, want %d", len(e.api.editList()), n)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
 func (e *cardEnv) waitCalls(r *fakeRenderer, subject string, n int) {
 	e.t.Helper()
-	deadline := time.Now().Add(waitLimit)
-	for r.count(subject) < n {
-		if time.Now().After(deadline) {
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
+	for {
+		_, dirty := e.passState()
+		if r.count(subject) >= n && !dirty {
+			return
+		}
+		select {
+		case <-e.passCh:
+		case <-timer.C:
 			e.t.Fatalf("%s rendered %d times, want %d", subject, r.count(subject), n)
 		}
-		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(30 * time.Millisecond)
 }
 
 func (e *cardEnv) event(seq int64, incidentID, kind string) {
@@ -392,8 +476,7 @@ func TestUpdater_LLMRoundNoEdit(t *testing.T) {
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitCalls(r, "inc:1", 1)
 	r.set("inc:1", card.Update{Status: "new"})
-	e.event(1, "1", "llm_round")
-	time.Sleep(50 * time.Millisecond)
+	e.afterPass(func() { e.event(1, "1", "llm_round") })
 	if n := len(e.api.editList()); n != 0 || r.count("inc:1") != 1 {
 		t.Errorf("edits %d, renders %d", n, r.count("inc:1"))
 	}
@@ -438,8 +521,7 @@ func TestUpdater_SeqGapRefreshesAllInc(t *testing.T) {
 	e.event(7, "2", "llm_round")
 	e.waitCalls(r, "inc:1", 2)
 	e.waitCalls(r, "inc:2", 2)
-	e.event(6, "1", "llm_round")
-	time.Sleep(50 * time.Millisecond)
+	e.afterPass(func() { e.event(6, "1", "llm_round") })
 	if a, b, s := r.count("inc:1"), r.count("inc:2"), r.count("sq:s:abc"); a != 2 || b != 2 || s != 1 {
 		t.Errorf("renders inc:1 %d inc:2 %d sq %d, want 2 2 1", a, b, s)
 	}
@@ -473,19 +555,8 @@ func TestUpdater_404DropsRows(t *testing.T) {
 	discord.SetOverlayForTest(e.bot, "m9", "Resolved")
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
-	deadline := time.Now().Add(waitLimit)
-	for {
-		rows, err := e.db.ListDiscordMessage(t.Context(), "m9")
-		if err == nil && len(rows) == 0 && !discord.HasOverlayForTest(e.bot, "m9") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("after 404: rows %+v err %v overlay %v", rows, err, discord.HasOverlayForTest(e.bot, "m9"))
-		}
-		time.Sleep(time.Millisecond)
-	}
-	e.bot.Refresh("inc:1")
-	time.Sleep(50 * time.Millisecond)
+	e.waitNoRows("m9")
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
 	if n := len(e.api.editList()); n != 1 {
 		t.Errorf("edit attempts = %d, want 1", n)
 	}
@@ -499,8 +570,7 @@ func TestUpdater_UnknownStateLeavesMessage(t *testing.T) {
 	e.track("zz:1", "m2", card.Card{Subject: "zz:1", Title: "no renderer"}, time.Now())
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitCalls(r, "inc:1", 1)
-	e.bot.Refresh("zz:1")
-	time.Sleep(50 * time.Millisecond)
+	e.afterPass(func() { e.bot.Refresh("zz:1") })
 	if n := len(e.api.editList()); n != 0 {
 		t.Errorf("edits = %d, want 0", n)
 	}
@@ -516,7 +586,7 @@ func TestUpdater_StartupRefreshAndPrune(t *testing.T) {
 	e.track("inc:2", "new", incCard("2"), time.Now().Add(-24*time.Hour))
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
-	time.Sleep(50 * time.Millisecond)
+	e.waitPassAtLeast(1)
 	edits := e.api.editList()
 	if len(edits) != 1 || edits[0].ID != "new" || r.count("inc:2") != 1 || r.count("inc:1") != 0 {
 		t.Errorf("edits %d (first %q), renders inc:1 %d inc:2 %d", len(edits), edits[0].ID, r.count("inc:1"),
@@ -795,16 +865,19 @@ func updateJSON(t *testing.T, u card.Update) string {
 
 func (e *cardEnv) waitNoRows(messageID string) {
 	e.t.Helper()
-	deadline := time.Now().Add(waitLimit)
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
 	for {
 		rows, err := e.db.ListDiscordMessage(e.t.Context(), messageID)
-		if err == nil && len(rows) == 0 && !discord.HasOverlayForTest(e.bot, messageID) {
+		seq, dirty := e.passState()
+		if err == nil && len(rows) == 0 && !discord.HasOverlayForTest(e.bot, messageID) && seq > 0 && !dirty {
 			return
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-e.passCh:
+		case <-timer.C:
 			e.t.Fatalf("rows %+v err %v overlay %v", rows, err, discord.HasOverlayForTest(e.bot, messageID))
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -831,8 +904,7 @@ func TestD1_10_PrunedSweepRunIsForgotten(t *testing.T) {
 	e.track("sweep:1", "m1", card.Card{Subject: "sweep:1", Title: "Sweep"}, time.Now())
 	e.start(map[string]card.Renderer{"sweep": r.render})
 	e.waitNoRows("m1")
-	e.bot.Refresh("sweep:")
-	time.Sleep(50 * time.Millisecond)
+	e.afterPass(func() { e.bot.Refresh("sweep:") })
 	if n := r.count("sweep:1"); n != 1 {
 		t.Errorf("renders = %d, want 1", n)
 	}
@@ -1060,8 +1132,7 @@ func TestD1_9_UndecodableCardIsDropped(t *testing.T) {
 	r.set("inc:1", card.Update{Status: "Escalated"})
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitNoRows("m1")
-	e.bot.Refresh("inc:1")
-	time.Sleep(50 * time.Millisecond)
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
 	if n := buf.count("level=WARN"); n != 1 {
 		t.Errorf("warnings = %d, want 1", n)
 	}
@@ -1073,22 +1144,36 @@ func TestD1_9_UndecodableCardIsDropped(t *testing.T) {
 func TestD1_13_FailedEditRetriesWithBackoff(t *testing.T) {
 	t.Parallel()
 	e := newCardEnv(t, "")
+	clk := e.fakeClock(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
 	e.api.errQueue = []error{serverError()}
-	discord.SetCardRetryForTest(e.bot, 200*time.Millisecond, time.Hour)
+	discord.SetCardRetryForTest(e.bot, time.Minute, time.Hour)
+	timerFired := make(chan struct{}, 4)
+	discord.SetTimerFiredForTest(e.bot, func() {
+		clk.Add(int64(time.Second))
+		select {
+		case timerFired <- struct{}{}:
+		default:
+		}
+	})
 	r := newRenderer(true)
 	r.set("inc:1", card.Update{Status: "Escalated"})
 	e.trackInc("m1", "inc:1")
-	began := time.Now()
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
-	time.Sleep(100 * time.Millisecond)
+	e.waitPassAtLeast(1)
+	clk.Add(int64(30 * time.Second))
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
 	if n := len(e.api.editList()); n != 1 {
 		t.Fatalf("edits before the retry window = %d, want 1", n)
 	}
-	e.waitEdits(2)
-	if took := time.Since(began); took < 200*time.Millisecond {
-		t.Errorf("retry after %v, want at least 200ms", took)
+	clk.Add(int64(29*time.Second + 980*time.Millisecond))
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
+	select {
+	case <-timerFired:
+	case <-time.After(waitLimit):
+		t.Fatal("retry timer did not fire")
 	}
+	e.waitEdits(2)
 	e.api.emu.Lock()
 	defer e.api.emu.Unlock()
 	if slices.Contains(e.api.retried, true) {
@@ -1099,42 +1184,45 @@ func TestD1_13_FailedEditRetriesWithBackoff(t *testing.T) {
 func TestD1_13_RateLimitWaitsRetryAfter(t *testing.T) {
 	t.Parallel()
 	e := newCardEnv(t, "")
-	e.api.errQueue = []error{rateLimited(400 * time.Millisecond)}
-	discord.SetCardRetryForTest(e.bot, 50*time.Millisecond, time.Hour)
+	clk := e.fakeClock(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
+	e.api.errQueue = []error{rateLimited(time.Minute)}
+	discord.SetCardRetryForTest(e.bot, 5*time.Second, time.Hour)
 	r := newRenderer(true)
 	r.set("inc:1", card.Update{Status: "Escalated"})
 	e.trackInc("m1", "inc:1")
-	began := time.Now()
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
-	time.Sleep(100 * time.Millisecond)
-	discord.SetOverlayForTest(e.bot, "m1", "Pressed")
-	time.Sleep(100 * time.Millisecond)
+	e.waitPassAtLeast(1)
+	clk.Add(int64(30 * time.Second))
+	e.afterPass(func() { discord.SetOverlayForTest(e.bot, "m1", "Pressed") })
 	if n := len(e.api.editList()); n != 1 {
 		t.Fatalf("edits inside Retry-After = %d, want 1", n)
 	}
+	clk.Add(int64(30 * time.Second))
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
 	e.waitEdits(2)
-	if took := time.Since(began); took < 400*time.Millisecond {
-		t.Errorf("second edit after %v, want at least 400ms", took)
-	}
 }
 
 func TestD1_13_SystemTriggerWaitsForRetry(t *testing.T) {
 	t.Parallel()
 	e := newCardEnv(t, "")
+	clk := e.fakeClock(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
 	e.api.errQueue = []error{serverError()}
-	discord.SetCardRetryForTest(e.bot, 400*time.Millisecond, time.Hour)
+	discord.SetCardRetryForTest(e.bot, time.Minute, time.Hour)
 	r := newRenderer(true)
 	r.set("inc:1", card.Update{Status: "Escalated"})
 	e.trackInc("m1", "inc:1")
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
+	e.waitPassAtLeast(1)
 	r.set("inc:1", card.Update{Status: "Resolved"})
-	e.bot.Refresh("inc:1")
-	time.Sleep(200 * time.Millisecond)
+	clk.Add(int64(30 * time.Second))
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
 	if n := len(e.api.editList()); n != 1 {
 		t.Fatalf("edits after a system trigger during backoff = %d, want 1", n)
 	}
+	clk.Add(int64(30 * time.Second))
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
 	e.waitEdits(2)
 }
 
@@ -1156,18 +1244,20 @@ func TestD1_13_OneWarnPerEpisode(t *testing.T) {
 	t.Parallel()
 	e, buf := logEnv(t)
 	e.api.errQueue = []error{serverError(), serverError(), serverError()}
-	discord.SetCardRetryForTest(e.bot, 50*time.Millisecond, 100*time.Millisecond)
+	discord.SetCardRetryForTest(e.bot, 10*time.Millisecond, 20*time.Millisecond)
 	r := newRenderer(true)
 	r.set("inc:1", card.Update{Status: "Escalated"})
 	e.trackInc("m1", "inc:1")
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(4)
-	deadline := time.Now().Add(waitLimit)
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
 	for buf.count(`level=INFO msg="discord card edit recovered"`) != 1 {
-		if time.Now().After(deadline) {
+		select {
+		case <-e.passCh:
+		case <-timer.C:
 			t.Fatal("no recovered log line")
 		}
-		time.Sleep(time.Millisecond)
 	}
 	if n := buf.count(`level=WARN msg="discord card edit failed"`); n != 1 {
 		t.Errorf("failed warnings = %d, want 1", n)
@@ -1190,7 +1280,8 @@ func TestUpdater_PressAndRefreshAreOneAttempt(t *testing.T) {
 	e.bot.Refresh("inc:1")
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
-	time.Sleep(100 * time.Millisecond)
+	e.waitPassAtLeast(1)
+	e.afterPass(func() { e.bot.Refresh("other:0") })
 	if n := len(e.api.editList()); n != 1 {
 		t.Errorf("edits = %d, want 1", n)
 	}
@@ -1298,8 +1389,6 @@ func TestUpdater_RefreshNeverBlocksDuringPass(t *testing.T) {
 	changing := func(context.Context, string) (card.Rendering, error) {
 		return card.Rendered(card.Update{Status: fmt.Sprintf("status %d", calls.Add(1))}), nil
 	}
-	passes := make(chan struct{}, 1000)
-	discord.SetPassDoneForTest(e.bot, func() { passes <- struct{}{} })
 	for i := 1; i <= 3; i++ {
 		e.trackInc(fmt.Sprintf("m%d", i), fmt.Sprintf("inc:%d", i))
 	}
@@ -1328,13 +1417,7 @@ func TestUpdater_RefreshNeverBlocksDuringPass(t *testing.T) {
 		t.Fatal("Refresh blocked behind the pass")
 	}
 	closeRelease()
-	for range 2 {
-		select {
-		case <-passes:
-		case <-time.After(waitLimit):
-			t.Fatal("pass did not finish")
-		}
-	}
+	e.waitPassAtLeast(2)
 	for i := 1; i <= 3; i++ {
 		id := fmt.Sprintf("m%d", i)
 		if n := e.editsOf(id); n < 1 || n > 2 {
@@ -1378,19 +1461,21 @@ func TestCardBackoff_DoublesToCap(t *testing.T) {
 func TestUpdater_PressAfterShortRateLimitBypassesBackoff(t *testing.T) {
 	t.Parallel()
 	e := newCardEnv(t, "")
-	e.api.errQueue = []error{rateLimited(80 * time.Millisecond)}
+	clk := e.fakeClock(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
+	e.api.errQueue = []error{rateLimited(time.Minute)}
 	discord.SetCardRetryForTest(e.bot, time.Hour, time.Hour)
 	r := newRenderer(true)
 	r.set("inc:1", card.Update{Status: "Escalated"})
 	e.trackInc("m1", "inc:1")
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
-	discord.SetOverlayForTest(e.bot, "m1", "Early press")
-	time.Sleep(30 * time.Millisecond)
+	e.waitPassAtLeast(1)
+	clk.Add(int64(30 * time.Second))
+	e.afterPass(func() { discord.SetOverlayForTest(e.bot, "m1", "Early press") })
 	if n := len(e.api.editList()); n != 1 {
 		t.Fatalf("edits inside short Retry-After = %d, want 1", n)
 	}
-	time.Sleep(70 * time.Millisecond)
+	clk.Add(int64(90 * time.Second))
 	discord.SetOverlayForTest(e.bot, "m1", "After rate limit")
 	e.waitEdits(2)
 }

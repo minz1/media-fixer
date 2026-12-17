@@ -72,16 +72,15 @@ type clickEnv struct {
 func newClickEnv(t *testing.T, ownerID string) *clickEnv {
 	t.Helper()
 	d := openCardDB(t)
-	api := &clickSender{}
+	api := &clickSender{editSender: editSender{editCh: make(chan struct{}, 64)}}
 	b := discord.NewWithSenderForTest(slog.New(slog.DiscardHandler), api, ownerID, "")
 	t.Cleanup(func() { _ = b.Close() })
-	return &clickEnv{
-		cardEnv: &cardEnv{
-			t: t, api: &api.editSender, bot: b, db: d, events: make(chan *db.Event, 8),
-			handlers: map[string]card.Handler{},
-		},
-		click: api,
+	ce := &cardEnv{
+		t: t, api: &api.editSender, bot: b, db: d, events: make(chan *db.Event, 8),
+		handlers: map[string]card.Handler{},
 	}
+	ce.wirePasses()
+	return &clickEnv{cardEnv: ce, click: api}
 }
 
 func dmClick(userID, messageID, customID string) *discordgo.InteractionCreate {
@@ -106,15 +105,17 @@ func (e *clickEnv) press(i *discordgo.InteractionCreate) {
 
 func (e *clickEnv) waitLastEdit(want func(string) bool) {
 	e.t.Helper()
-	deadline := time.Now().Add(waitLimit)
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
 	for {
 		if edits := e.api.editList(); len(edits) > 0 && want(editJSON(e.t, edits[len(edits)-1])) {
 			return
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-e.api.editCh:
+		case <-timer.C:
 			e.t.Fatalf("no matching edit; edits = %d", len(e.api.editList()))
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -472,7 +473,7 @@ func (c *confirmCase) showsCard(s string) bool {
 
 func TestD2_15_ExpiredConfirmLeavesCardWithoutEvent(t *testing.T) {
 	t.Parallel()
-	c := newConfirmCase(t, 500*time.Millisecond)
+	c := newConfirmCase(t, 25*time.Millisecond)
 	c.start(map[string]card.Renderer{"inc": c.r.render})
 	c.waitEdits(1)
 	c.press(dmClick("owner", "m9", c.approve.ID))
@@ -485,24 +486,36 @@ func TestD2_15_ExpiredConfirmLeavesCardWithoutEvent(t *testing.T) {
 
 func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	t.Parallel()
-	c := newConfirmCase(t, 300*time.Millisecond)
-	discord.SetCardRetryForTest(c.bot, 400*time.Millisecond, 400*time.Millisecond)
+	c := newConfirmCase(t, 25*time.Millisecond)
+	discord.SetCardRetryForTest(c.bot, 50*time.Millisecond, 50*time.Millisecond)
 	var fires atomic.Int32
-	discord.SetTimerFiredForTest(c.bot, func() { fires.Add(1) })
+	timerCh := make(chan struct{}, 64)
+	discord.SetTimerFiredForTest(c.bot, func() {
+		fires.Add(1)
+		select {
+		case timerCh <- struct{}{}:
+		default:
+		}
+	})
 	c.start(map[string]card.Renderer{"inc": c.r.render})
 	c.waitEdits(1)
 	c.api.emu.Lock()
 	c.api.editErr = serverError()
 	c.api.emu.Unlock()
-	pressed := time.Now()
 	c.press(dmClick("owner", "m9", c.approve.ID))
 	c.waitLastEdit(c.showsConfirm)
-	time.Sleep(time.Second - time.Since(pressed))
+	for range 2 {
+		select {
+		case <-timerCh:
+		case <-time.After(waitLimit):
+			t.Fatal("timed out waiting for expiry and retry timer")
+		}
+	}
 	if n := fires.Load(); n > 4 {
-		t.Errorf("timer fired %d times in 1s, want at most 4 (expiry, two retries, slack)", n)
+		t.Errorf("timer fired %d times across expiry+retry, want at most 4", n)
 	}
 	if n := len(c.api.editList()); n > 4 {
-		t.Errorf("edits = %d in 1s with a 400ms backoff, want at most 4", n)
+		t.Errorf("edits = %d across expiry+retry, want at most 4", n)
 	}
 	if discord.HasOverlayForTest(c.bot, "m9") {
 		t.Error("the expired confirm was not cleared while the message was failing")
@@ -511,12 +524,13 @@ func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 
 func TestD2_15_ConfirmPressAfterExpiryRefused(t *testing.T) {
 	t.Parallel()
-	c := newConfirmCase(t, 500*time.Millisecond)
+	c := newConfirmCase(t, time.Minute)
+	clk := c.fakeClock(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
 	c.start(map[string]card.Renderer{"inc": c.r.render})
 	c.waitEdits(1)
 	c.press(dmClick("owner", "m9", c.approve.ID))
 	c.waitLastEdit(c.showsConfirm)
-	time.Sleep(550 * time.Millisecond)
+	clk.Add(int64(2 * time.Minute))
 	c.press(dmClick("owner", "m9", c.confirm.ID))
 	c.waitLastEdit(func(s string) bool { return strings.Contains(s, "Refused") })
 	if n := c.confirms.Load(); n != 0 {
@@ -577,18 +591,22 @@ func TestD2_15_CancelThenConfirmRefusedWhileLoopBusy(t *testing.T) {
 func TestOverlay_LineNeverExpires(t *testing.T) {
 	t.Parallel()
 	e := newCardEnv(t, "")
-	discord.SetConfirmForTest(e.bot, 50*time.Millisecond)
+	clk := e.fakeClock(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
+	discord.SetConfirmForTest(e.bot, time.Minute)
 	r := newRenderer(true)
 	r.set("inc:1", card.Update{Status: "Escalated"})
 	e.trackInc("m1", "inc:1")
 	e.start(map[string]card.Renderer{"inc": r.render})
 	e.waitEdits(1)
+	e.waitPassAtLeast(1)
 	discord.SetOverlayForTest(e.bot, "m1", "Pressed")
 	edits := e.waitEdits(2)
+	e.waitPassAtLeast(2)
 	if !strings.Contains(editJSON(t, edits[1]), "Pressed") {
 		t.Fatalf("second edit has no line: %s", editJSON(t, edits[1]))
 	}
-	time.Sleep(200 * time.Millisecond)
+	clk.Add(int64(2 * time.Minute))
+	e.afterPass(func() { e.bot.Refresh("inc:1") })
 	if n := len(e.api.editList()); n != 2 {
 		t.Errorf("edits = %d after the confirm window, want 2", n)
 	}
