@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -11,13 +12,16 @@ import (
 )
 
 type TranscodeSummary struct {
-	RemoteIPs         []string `json:"remote_ips,omitempty"`
-	IsInLocalNetwork  *bool    `json:"is_in_local_network,omitempty"`
-	TargetBitrateBps  int64    `json:"target_bitrate_bps,omitempty"`
-	TargetBitrateMbps float64  `json:"target_bitrate_mbps,omitempty"`
-	RemoteLimitBps    int64    `json:"remote_limit_bps,omitempty"`
-	SpeedMinX         float64  `json:"speed_min_x,omitempty"`
-	SpeedMaxX         float64  `json:"speed_max_x,omitempty"`
+	RemoteIPs           []string `json:"remote_ips,omitempty"`
+	IsInLocalNetwork    *bool    `json:"is_in_local_network,omitempty"`
+	TargetBitrateBps    int64    `json:"target_bitrate_bps,omitempty"`
+	TargetBitrateMbps   float64  `json:"target_bitrate_mbps,omitempty"`
+	RemoteLimitBps      int64    `json:"remote_limit_bps,omitempty"`
+	RemoteLimitMbps     float64  `json:"remote_limit_mbps,omitempty"`
+	RemoteLimitBypassed bool     `json:"remote_limit_bypassed,omitempty"`
+	Finding             string   `json:"finding,omitempty"`
+	SpeedMinX           float64  `json:"speed_min_x,omitempty"`
+	SpeedMaxX           float64  `json:"speed_max_x,omitempty"`
 }
 
 const (
@@ -47,6 +51,22 @@ func extractTranscodeSummary(lines []client.LokiLine) *TranscodeSummary {
 	}
 	if s.TargetBitrateBps > 0 {
 		s.TargetBitrateMbps = math.Round((float64(s.TargetBitrateBps)/bpsPerMbps)*tenthsPrecision) / tenthsPrecision
+	}
+	if s.RemoteLimitBps > 0 {
+		s.RemoteLimitMbps = math.Round((float64(s.RemoteLimitBps)/bpsPerMbps)*tenthsPrecision) / tenthsPrecision
+	}
+	if s.IsInLocalNetwork != nil && *s.IsInLocalNetwork &&
+		s.RemoteLimitBps > 0 && s.TargetBitrateBps > s.RemoteLimitBps {
+		s.RemoteLimitBypassed = true
+		ips := strings.Join(s.RemoteIPs, ", ")
+		if ips == "" {
+			ips = "unspecified"
+		}
+		s.Finding = fmt.Sprintf(
+			"Jellyfin treated remote client (%s) as local (IsInLocalNetwork=true), bypassing %.1f Mbps "+
+				"RemoteClientBitrateLimit and sending %.1f Mbps",
+			ips, s.RemoteLimitMbps, s.TargetBitrateMbps,
+		)
 	}
 	return &s
 }

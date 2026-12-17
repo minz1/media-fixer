@@ -176,8 +176,11 @@ func TestLokiQuery_ExtractsTranscodeSummaryFromKnightfallFixture(t *testing.T) {
 	if tr.TargetBitrateBps != 89144535 || tr.TargetBitrateMbps != 89.1 {
 		t.Errorf("TargetBitrate = %d bps (%.1f Mbps), want 89144535 (89.1)", tr.TargetBitrateBps, tr.TargetBitrateMbps)
 	}
-	if tr.RemoteLimitBps != 20000000 {
-		t.Errorf("RemoteLimitBps = %d, want 20000000", tr.RemoteLimitBps)
+	if tr.RemoteLimitBps != 20000000 || tr.RemoteLimitMbps != 20.0 {
+		t.Errorf("RemoteLimit = %d bps (%.1f Mbps), want 20000000 (20.0)", tr.RemoteLimitBps, tr.RemoteLimitMbps)
+	}
+	if !tr.RemoteLimitBypassed || !strings.Contains(tr.Finding, "IsInLocalNetwork=true") {
+		t.Errorf("RemoteLimitBypassed=%v Finding=%q, want bypassed finding", tr.RemoteLimitBypassed, tr.Finding)
 	}
 	if tr.SpeedMinX != 2.5 || tr.SpeedMaxX != 3.8 {
 		t.Errorf("Speed = %.1fx..%.1fx, want 2.5x..3.8x", tr.SpeedMinX, tr.SpeedMaxX)
@@ -208,6 +211,18 @@ func TestKnightfallFixture_PromptAndPlaybackInfoAndManualDiagnosis(t *testing.T)
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("systemPrompt missing %q", want)
+		}
+	}
+
+	cantPlayPrompt := agent.SystemPromptForWhatTest(agent.WhatCantPlay, nil)
+	for _, want := range []string{
+		"remote_limit_bypassed",
+		"IsInLocalNetwork",
+		"RemoteClientBitrateLimit",
+		"PRIMARY conclusion",
+	} {
+		if !strings.Contains(cantPlayPrompt, want) {
+			t.Errorf("cant_play systemPrompt missing %q", want)
 		}
 	}
 

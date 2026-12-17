@@ -163,7 +163,14 @@ const promptPlaybackStep5Logs = `Step 5 — Log review (always required).
   MediaInfoHelper / transcode started, call loki_query again with the same filters and
   context_after: 20: the ffmpeg error, target bitrate (-b:v), speed=, RemoteIP, and
   IsInLocalNetwork lines often follow that line without naming the title. Check the returned
-  transcode summary when present.
+  transcode summary when present:
+  - Whenever transcode.remote_limit_bypassed is true (or logs show IsInLocalNetwork: true /
+    RemoteIP 127.0.0.1 with target_bitrate_mbps above RemoteClientBitrateLimit), make that
+    Jellyfin proxy / local-network misconfiguration your PRIMARY conclusion (escalate
+    manual_investigation) — NOT server transcoding load or hardware capability.
+  - When transcode.speed_min_x / speed_max_x is well above 1x, the server/GPU is keeping up
+    easily; only diagnose a server transcode bottleneck when ffmpeg speed is below 1x or logs
+    show hardware/encode errors.
 
 After the applicable steps, call complete_diagnosis.`
 
@@ -184,9 +191,11 @@ The title plays but stalls, buffers, or drops to a low quality. This is usually 
 link (a throttled or stale CDN URL), not a broken one, so expect dd_readability_test to SUCCEED
 with no I/O error. Run the five playback steps above, then judge Step 4 by its speed_mb_s, not
 by whether the read errored.
-  - Compare speed_mb_s with what the file needs to stream: about 1 MB/s for a 1080p web release,
-    5 MB/s for a 1080p remux, 10 MB/s or more for 4K. If you cannot tell which it is, treat
-    anything under 10 MB/s as too slow.
+  - Compare speed_mb_s with what the file needs to stream: if Pre-fix baseline or
+    jellyfin_playback_info reported MediaSource.Bitrate (in bps), divide by 8,000,000 for the
+    file's average MB/s and treat speed_mb_s below ~1.5x that rate as too slow. Only when
+    bitrate is unavailable, fall back to ~1 MB/s for 1080p web, 5 MB/s for 1080p remux, and
+    10 MB/s+ for 4K.
   - A slow read on a file that already reads cleanly → refresh_decypharr_links (check
     get_repair_status first, as always), then call complete_diagnosis with
     escalate_action=manual_investigation, requires_approval=true, and verify_after_seconds=0
