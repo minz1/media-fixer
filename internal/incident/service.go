@@ -222,13 +222,14 @@ func (s *Service) HandleReport(ctx context.Context, r *Report) (*db.Incident, bo
 	defer release()
 	t := s.timers(ctx)
 	var unclaim func()
-	nr.Render, unclaim = s.render(t, r.SeerrIssueID)
+	nr.Render, unclaim = s.render(t, r.SeerrIssueID, false)
 	a, err := s.db.CreateFromReport(ctx, nr, s.decide(lifecycle.Event{Kind: lifecycle.Reported}, s.limits(t), nil, nil))
 	if err != nil {
 		unclaim()
 		return nil, false, fmt.Errorf("record report: %w", err)
 	}
 	if a.Merged {
+		_ = s.db.SetIncidentSilent(ctx, a.Snap.ID, false)
 		s.log.InfoContext(ctx, "duplicate report collapsed", "incident", a.Snap.ID, "reporter", r.ReportedBy)
 	} else if a.Snap.Status != lifecycle.Blocked {
 		s.lockAlertAt.Store(0)

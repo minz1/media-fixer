@@ -604,6 +604,39 @@ func (d *DB) IsAutonomousPaused(ctx context.Context) (bool, error) {
 	return v == "true", nil
 }
 
+const silentReportersSettingKey = "silent_reporter_incidents"
+
+func (d *DB) SetIncidentSilent(ctx context.Context, id string, silent bool) error {
+	return d.UpdateSetting(ctx, silentReportersSettingKey, func(raw string, found bool) (string, error) {
+		m := map[string]bool{}
+		if found && raw != "" {
+			_ = json.Unmarshal([]byte(raw), &m)
+		}
+		if silent {
+			m[id] = true
+		} else {
+			delete(m, id)
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	})
+}
+
+func (d *DB) IsIncidentSilent(ctx context.Context, id string) bool {
+	raw, err := d.GetSetting(ctx, silentReportersSettingKey)
+	if err != nil || raw == "" {
+		return false
+	}
+	var m map[string]bool
+	if json.Unmarshal([]byte(raw), &m) != nil {
+		return false
+	}
+	return m[id]
+}
+
 // FindByStatus returns all incidents in the given status (up to findByStatusLimit).
 func (d *DB) FindByStatus(ctx context.Context, status IncidentStatus) ([]*Incident, error) {
 	return d.ListIncidents(ctx, string(status), findByStatusLimit, 0)

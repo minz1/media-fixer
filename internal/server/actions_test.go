@@ -37,6 +37,34 @@ func TestDashboard_ActionsFromMachine(t *testing.T) {
 	}
 }
 
+func TestDashboard_SilentRerunToggle(t *testing.T) {
+	t.Parallel()
+	srv, database := newDashboardTestServer(t)
+	s := lifecycletest.Seed(t, database, lifecycletest.Spec{
+		Title: "Silent API", State: lifecycle.ManualTestNeeded, Reason: lifecycle.ReasonNeedsOwner,
+	})
+	v := url.Values{"v": {"v" + strconv.FormatInt(s.Version, 10)}}
+	rec := do(t, srv, http.MethodPost, "/media/incidents/"+s.ID+"/rerun?silent=1", v)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("silent rerun status = %d, want 303", rec.Code)
+	}
+	if !database.IsIncidentSilent(context.Background(), s.ID) {
+		t.Fatal("silent rerun did not mark incident silent")
+	}
+	snap, err := database.GetIncidentSnapshot(context.Background(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := url.Values{"v": {"v" + strconv.FormatInt(snap.Version, 10)}}
+	rec = do(t, srv, http.MethodPost, "/media/incidents/"+s.ID+"/rerun", v2)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("normal rerun status = %d, want 303", rec.Code)
+	}
+	if database.IsIncidentSilent(context.Background(), s.ID) {
+		t.Fatal("normal rerun did not clear silent flag")
+	}
+}
+
 func TestDashboard_StaleVersionRedirectsWithNotice(t *testing.T) {
 	t.Parallel()
 	srv, database := newDashboardTestServer(t)

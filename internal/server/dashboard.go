@@ -372,12 +372,27 @@ func (s *Server) actionResolve(w http.ResponseWriter, r *http.Request) {
 	s.finishIncidentAction(w, r, id, "resolve", err)
 }
 
+func isSilentRequest(r *http.Request) bool {
+	v := strings.TrimSpace(r.URL.Query().Get("silent"))
+	if v == "" {
+		v = strings.TrimSpace(r.FormValue("silent"))
+	}
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 func (s *Server) actionRerun(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseUUIDParam(w, r)
 	if !ok {
 		return
 	}
-	s.finishIncidentAction(w, r, id, "rerun", s.svc.Rerun(context.WithoutCancel(r.Context()), id, formVersion(r)))
+	ctx := context.WithoutCancel(r.Context())
+	var err error
+	if isSilentRequest(r) {
+		err = s.svc.RerunSilent(ctx, id, formVersion(r))
+	} else {
+		err = s.svc.Rerun(ctx, id, formVersion(r))
+	}
+	s.finishIncidentAction(w, r, id, "rerun", err)
 }
 
 func (s *Server) actionResumeOperation(w http.ResponseWriter, r *http.Request) {

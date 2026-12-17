@@ -44,11 +44,33 @@ func (s *Service) owner(ctx context.Context, verb, id string, kind lifecycle.Eve
 }
 
 func (s *Service) Resolve(ctx context.Context, id string, v Version) error {
-	return s.owner(ctx, verbResolve, id, lifecycle.OwnerResolve, v)
+	err := s.owner(ctx, verbResolve, id, lifecycle.OwnerResolve, v)
+	if err == nil {
+		_ = s.db.SetIncidentSilent(ctx, id, false)
+	}
+	return err
 }
 
 func (s *Service) Rerun(ctx context.Context, id string, v Version) error {
-	return s.owner(ctx, verbRerun, id, lifecycle.OwnerRerun, v)
+	return s.rerunWithSilence(ctx, id, v, false)
+}
+
+func (s *Service) RerunSilent(ctx context.Context, id string, v Version) error {
+	return s.rerunWithSilence(ctx, id, v, true)
+}
+
+func (s *Service) rerunWithSilence(ctx context.Context, id string, v Version, silent bool) error {
+	prev := s.db.IsIncidentSilent(ctx, id)
+	if prev != silent {
+		if err := s.db.SetIncidentSilent(ctx, id, silent); err != nil {
+			return err
+		}
+	}
+	err := s.owner(ctx, verbRerun, id, lifecycle.OwnerRerun, v)
+	if err != nil && prev != silent {
+		_ = s.db.SetIncidentSilent(ctx, id, prev)
+	}
+	return err
 }
 
 func (s *Service) Unlock(ctx context.Context, id string, v Version) error {

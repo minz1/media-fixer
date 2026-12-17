@@ -62,7 +62,8 @@ func (s *Service) apply(ctx context.Context, id string, ev lifecycle.Event, extr
 	release := s.runs.reserve(id)
 	defer release()
 	t := s.timers(ctx)
-	render, unclaim := s.render(t, "")
+	silent := s.db.IsIncidentSilent(ctx, id)
+	render, unclaim := s.render(t, "", silent)
 	a, err := s.db.ApplyIncident(ctx, id, s.decide(ev, s.limits(t), extra, render))
 	if err != nil {
 		unclaim()

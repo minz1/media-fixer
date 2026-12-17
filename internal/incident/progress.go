@@ -15,6 +15,9 @@ import (
 )
 
 func (s *Service) reportProgress(ctx context.Context, inc *db.Incident, now time.Time) {
+	if s.db.IsIncidentSilent(ctx, inc.ID) {
+		return
+	}
 	actions, err := s.db.ListActions(ctx, inc.ID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "list actions for progress", "incident", inc.ID, "error", err)
@@ -79,6 +82,9 @@ func progressPhrases(actions []*db.ActionLog, since time.Time, po *db.PendingOut
 }
 
 func (s *Service) armReporterNote(ctx context.Context, id string, now time.Time) {
+	if s.db.IsIncidentSilent(ctx, id) {
+		return
+	}
 	inc, err := s.db.GetIncident(ctx, id)
 	if err != nil {
 		s.log.ErrorContext(ctx, "load incident for progress", "incident", id, "error", err)

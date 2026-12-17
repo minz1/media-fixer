@@ -75,14 +75,14 @@ func (s *Service) reporterNotes(key string, c card.Card, gap time.Duration) []db
 	return notes
 }
 
-func (s *Service) render(t Timers, seerrIssue string) (db.Render, func()) {
+func (s *Service) render(t Timers, seerrIssue string, silentReporters bool) (db.Render, func()) {
 	var before, after int64
 	r := func(inc *db.Incident, snap lifecycle.Snapshot, effects []lifecycle.Effect) db.Outgoing {
 		var o db.Outgoing
 		before = s.lockAlertAt.Load()
 		base := fmt.Sprintf("inc:%s:g%d:v%d:%d", snap.ID, snap.Generation, snap.Version, time.Now().UnixNano())
 		for i, e := range effects {
-			s.renderEffect(&o, fmt.Sprintf("%s:%d", base, i), inc, snap, e, t, seerrIssue)
+			s.renderEffect(&o, fmt.Sprintf("%s:%d", base, i), inc, snap, e, t, seerrIssue, silentReporters)
 		}
 		after = s.lockAlertAt.Load()
 		return o
@@ -102,9 +102,13 @@ func (s *Service) renderEffect(
 	e lifecycle.Effect,
 	t Timers,
 	seerrIssue string,
+	silentReporters bool,
 ) {
 	switch e.Kind {
 	case lifecycle.NotifyReporters:
+		if silentReporters {
+			return
+		}
 		if c, gap, ok := s.reporterNote(inc, e, t); ok {
 			o.Notes = append(o.Notes, s.reporterNotes(key, c, gap)...)
 		}
@@ -113,10 +117,16 @@ func (s *Service) renderEffect(
 			o.Rows = append(o.Rows, ownerRow(key, c))
 		}
 	case lifecycle.SeerrResolve:
+		if silentReporters {
+			return
+		}
 		if s.seerr != nil {
 			o.Notes = append(o.Notes, db.Note{Key: key, Seerr: true, Resolve: true})
 		}
 	case lifecycle.SeerrComment:
+		if silentReporters {
+			return
+		}
 		if s.seerr != nil && seerrIssue != "" {
 			o.Notes = append(o.Notes, db.Note{Key: key, Seerr: true, To: seerrIssue,
 				Body: fmt.Sprintf("👀 Thanks, we're looking into **%s**.", inc.Title)})
@@ -234,6 +244,9 @@ func (s *Service) queueNotes(ctx context.Context, id string, now time.Time, o db
 }
 
 func (s *Service) notifyReporters(ctx context.Context, inc *db.Incident, c card.Card) {
+	if s.db.IsIncidentSilent(ctx, inc.ID) {
+		return
+	}
 	now := time.Now()
 	s.queueNotes(
 		ctx,
