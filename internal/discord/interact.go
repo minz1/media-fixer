@@ -24,25 +24,39 @@ const (
 	failedLinePrefix = "⚠️ Failed: "
 )
 
-func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
-	ctx := context.Background()
+func (b *Bot) authorizeComponent(ctx context.Context, i *discordgo.InteractionCreate) (card.Action, string, bool) {
 	clicker := i.User
 	if i.Member != nil {
 		clicker = i.Member.User
 	}
-	if clicker == nil || b.ownerID == "" || clicker.ID != b.ownerID {
+	customID := i.MessageComponentData().CustomID
+	a, err := card.Decode(customID)
+	isReporter := err == nil && a.Kind == card.KindReporter
+	if clicker == nil || (!isReporter && (b.ownerID == "" || clicker.ID != b.ownerID)) {
 		userID := ""
 		if clicker != nil {
 			userID = clicker.ID
 		}
 		b.log.WarnContext(ctx, "discord button pressed by someone other than the owner", "user", userID)
 		b.ephemeral(ctx, i, msgNotOwner)
+		return card.Action{}, "", false
+	}
+	if err != nil {
+		b.ephemeral(ctx, i, msgOldButton)
+		return card.Action{}, "", false
+	}
+	a.UserID = clicker.ID
+	return a, customID, true
+}
+
+func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
+	ctx := context.Background()
+	a, customID, ok := b.authorizeComponent(ctx, i)
+	if !ok {
 		return
 	}
-	customID := i.MessageComponentData().CustomID
-	a, err := card.Decode(customID)
 	procCtx, h, ok := b.handler(a.Kind)
-	if err != nil || !ok {
+	if !ok {
 		b.ephemeral(ctx, i, msgOldButton)
 		return
 	}
@@ -61,7 +75,7 @@ func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
 			Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
 		}
 	}
-	if err = b.api.InteractionRespond(i.Interaction, ack); err != nil {
+	if err := b.api.InteractionRespond(i.Interaction, ack); err != nil {
 		b.log.WarnContext(ctx, "discord button ack failed", "button", customID, "error", err)
 		return
 	}
@@ -87,7 +101,7 @@ func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
 	if line == "" {
 		line = msgDone
 	}
-	if _, err = b.api.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &line}); err != nil {
+	if _, err := b.api.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &line}); err != nil {
 		b.log.WarnContext(ctx, "discord button reply failed", "button", customID, "error", err)
 	}
 }

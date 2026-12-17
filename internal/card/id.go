@@ -16,6 +16,7 @@ const (
 	kindIncident = "inc"
 	kindStuck    = "sq"
 	kindSweep    = "sweep"
+	KindReporter = "rep"
 )
 
 func Encode(a Action) (string, bool) {
@@ -58,6 +59,8 @@ func SubjectOf(a Action) string {
 	switch {
 	case a.Kind == kindIncident && len(a.Args) >= 1:
 		return IncidentSubject(a.Args[0])
+	case a.Kind == KindReporter && len(a.Args) >= 1:
+		return KindReporter + idSep + a.Args[0]
 	case a.Kind == kindStuck && len(a.Args) >= 2:
 		return StuckSubject(a.Args[0], a.Args[1])
 	default:

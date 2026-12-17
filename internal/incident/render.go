@@ -17,7 +17,10 @@ import (
 
 var errSeerrOff = errors.New("seerr not configured")
 
-const ownerTarget = "owner"
+const (
+	ownerTarget   = "owner"
+	sourceDiscord = "discord"
+)
 
 type outboxSender struct{ s *Service }
 
@@ -158,7 +161,9 @@ func (s *Service) reporterNote(inc *db.Incident, e lifecycle.Effect, t Timers) (
 				body += "\nIf they are still out of sync, report it again."
 			}
 		}
-		return reporterCard(card.Success, body), 0, true
+		c := reporterCard(card.Success, body)
+		c.Buttons = reporterFeedbackButtons(inc.ID)
+		return c, 0, true
 	case lifecycle.NoteSearching:
 		return reporterCard(card.Info, fmt.Sprintf(
 			"🔎 Searching for **%s** — we'll let you know once it's downloading.", inc.Title)), 0, true
@@ -166,9 +171,11 @@ func (s *Service) reporterNote(inc *db.Incident, e lifecycle.Effect, t Timers) (
 		return reporterCard(card.Info, fmt.Sprintf(
 			"📥 Found **%s** — downloading now. We'll let you know when it's ready.", inc.Title)), 0, true
 	case lifecycle.NoteETA:
-		return reporterCard(card.Info, fmt.Sprintf(
+		c := reporterCard(card.Info, fmt.Sprintf(
 			"🔧 We're still rebuilding the library for **%s** — it should be playable in about %d minute(s). "+
-				"Give it a try then!", inc.Title, e.ETAMinutes)), 0, true
+				"Give it a try then!", inc.Title, e.ETAMinutes))
+		c.Buttons = reporterFeedbackButtons(inc.ID)
+		return c, 0, true
 	case lifecycle.NoteHanded:
 		return reporterCard(card.Info,
 			fmt.Sprintf("🧑‍🔧 Handed **%s** to minz1. You'll hear back here.", inc.Title)), 0, true
@@ -273,7 +280,7 @@ func (s *Service) notifyReporters(ctx context.Context, inc *db.Incident, c card.
 
 func (s *Service) outboxFailed(ctx context.Context, r db.OutboxRow, now time.Time, sendErr error) bool {
 	scheme, to, _ := strings.Cut(r.Target, ":")
-	if r.IncidentID == "" || (scheme != "discord" && scheme != "seerr") {
+	if r.IncidentID == "" || (scheme != sourceDiscord && scheme != "seerr") {
 		return false
 	}
 	inc, err := s.db.GetIncident(ctx, r.IncidentID)
@@ -283,7 +290,7 @@ func (s *Service) outboxFailed(ctx context.Context, r db.OutboxRow, now time.Tim
 	}
 	var c card.Card
 	key := "reporter-fallback:" + to + ":" + now.Format(time.DateOnly)
-	if scheme == "discord" {
+	if scheme == sourceDiscord {
 		var msg card.Card
 		_ = json.Unmarshal([]byte(r.Body), &msg)
 		c = ownerCard(inc, card.Warn, fmt.Sprintf("⚠️ Could not DM reporter %s for **%s** (#%s): %v",

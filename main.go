@@ -301,7 +301,10 @@ func build(ctx context.Context, cfg *config.Config, database *db.DB, log *slog.L
 }
 
 func (a *app) serve(ctx context.Context, stop context.CancelFunc) error {
-	handlers := map[string]card.Handler{"inc": a.svc.CardHandler()}
+	handlers := map[string]card.Handler{
+		"inc":             a.svc.CardHandler(),
+		card.KindReporter: a.svc.ReporterFeedbackHandler(),
+	}
 	renderers := map[string]card.Renderer{"inc": a.svc.CardRenderer()}
 	outboxDone := make(chan struct{})
 	signalled := make(chan time.Time, 1)

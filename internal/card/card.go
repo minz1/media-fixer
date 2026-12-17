@@ -86,9 +86,10 @@ type Result struct {
 }
 
 type Action struct {
-	Kind string
-	Verb string
-	Args []string
+	Kind   string
+	Verb   string
+	Args   []string
+	UserID string
 }
 
 type Outcome int
