@@ -31,7 +31,10 @@ const (
 )
 
 // defaultLokiMinutesBack is how far back the loki_query check looks.
-const defaultLokiMinutesBack = 30
+const (
+	defaultLokiMinutesBack = 30
+	noMediaTitleReason     = "no series or movie title discovered"
+)
 
 // checkFunc exercises one tool against live fixtures and reports the
 // outcome. Tool/Risk/LatencyMS on the returned Result are filled in by the
@@ -289,7 +292,7 @@ func arrMediaStatusArgs(fx *Fixtures) (map[string]any, string, bool) {
 	case fx.MovieTitle != "":
 		return map[string]any{argMediaType: "movie", argTitle: fx.MovieTitle}, "", true
 	default:
-		return nil, "no series or movie title discovered", false
+		return nil, noMediaTitleReason, false
 	}
 }
 
@@ -418,7 +421,7 @@ func bazarrFixtureTarget(
 		}
 		return client.BazarrTarget{Movie: true, MovieID: movie.ID}, "", nil
 	}
-	return client.BazarrTarget{}, "no series or movie title discovered", nil
+	return client.BazarrTarget{}, noMediaTitleReason, nil
 }
 
 func probeBazarrSubtitles(
@@ -523,7 +526,7 @@ func arrRemoveAndSearchArgs(fx *Fixtures) (map[string]any, string, bool) {
 			argReason:    client.ReplaceReasonOther,
 		}, "", true
 	default:
-		return nil, "no series or movie title discovered", false
+		return nil, noMediaTitleReason, false
 	}
 }
 
@@ -544,8 +547,12 @@ func skipIfRepairRunning(ctx context.Context, disp *agent.Dispatcher) (bool, Res
 	for {
 		raw, err := disp.Decypharr.RepairStatus(ctx)
 		if err != nil {
-			// Can't determine status — proceed rather than block the check
-			// entirely; the action call below will surface any real problem.
+			if ctx.Err() != nil {
+				return true, Result{
+					Status: StatusFail,
+					Error:  "cancelled while waiting for a decypharr repair to finish",
+				}
+			}
 			return false, Result{}
 		}
 		running, recognized := decypharrRepairRunning(raw)

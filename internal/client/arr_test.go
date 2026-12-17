@@ -586,34 +586,7 @@ func TestArr_GetQueue_PaginatesPast250AndDeduplicates(t *testing.T) {
 		pages = append(pages, page)
 		mu.Unlock()
 
-		var recs []client.QueueRecord
-		switch page {
-		case 1:
-			for i := 1; i <= pageSize; i++ {
-				recs = append(recs, client.QueueRecord{
-					ID:        i,
-					SeriesID:  100 + i,
-					EpisodeID: 1000 + i,
-					Title:     fmt.Sprintf("Show %d", i),
-					Status:    "downloading",
-					Size:      1000,
-					SizeLeft:  float64(i),
-				})
-			}
-		case 2:
-			for i := pageSize - 2; i <= total; i++ {
-				recs = append(recs, client.QueueRecord{
-					ID:        i,
-					SeriesID:  100 + i,
-					EpisodeID: 1000 + i,
-					MovieID:   2000 + i,
-					Title:     fmt.Sprintf("Show %d", i),
-					Status:    "downloading",
-					Size:      2000,
-					SizeLeft:  500,
-				})
-			}
-		}
+		recs := makeQueuePageRecords(page, pageSize, total)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"page":         page,
 			"totalRecords": total,
@@ -632,16 +605,53 @@ func TestArr_GetQueue_PaginatesPast250AndDeduplicates(t *testing.T) {
 	if len(pages) != 2 || pages[0] != 1 || pages[1] != 2 {
 		t.Fatalf("pages = %v, want [1 2]", pages)
 	}
+	assertUniqueQueueIDs(t, records)
+	last := records[total-1]
+	if last.ID != total || last.SeriesID != 100+total || last.EpisodeID != 1000+total ||
+		last.MovieID != 2000+total || last.Size != 2000 || last.SizeLeft != 500 || last.Status != "downloading" {
+		t.Errorf("last record = %+v", last)
+	}
+}
+
+func makeQueuePageRecords(page, pageSize, total int) []client.QueueRecord {
+	var recs []client.QueueRecord
+	switch page {
+	case 1:
+		for i := 1; i <= pageSize; i++ {
+			recs = append(recs, client.QueueRecord{
+				ID:        i,
+				SeriesID:  100 + i,
+				EpisodeID: 1000 + i,
+				Title:     fmt.Sprintf("Show %d", i),
+				Status:    "downloading",
+				Size:      1000,
+				SizeLeft:  float64(i),
+			})
+		}
+	case 2:
+		for i := pageSize - 2; i <= total; i++ {
+			recs = append(recs, client.QueueRecord{
+				ID:        i,
+				SeriesID:  100 + i,
+				EpisodeID: 1000 + i,
+				MovieID:   2000 + i,
+				Title:     fmt.Sprintf("Show %d", i),
+				Status:    "downloading",
+				Size:      2000,
+				SizeLeft:  500,
+			})
+		}
+	}
+	return recs
+}
+
+func assertUniqueQueueIDs(t *testing.T, records []client.QueueRecord) {
+	t.Helper()
 	seen := make(map[int]bool, len(records))
 	for _, rec := range records {
 		if seen[rec.ID] {
 			t.Fatalf("duplicate record ID %d", rec.ID)
 		}
 		seen[rec.ID] = true
-	}
-	last := records[total-1]
-	if last.ID != total || last.SeriesID != 100+total || last.EpisodeID != 1000+total ||
-		last.MovieID != 2000+total || last.Size != 2000 || last.SizeLeft != 500 || last.Status != "downloading" {
-		t.Errorf("last record = %+v", last)
 	}
 }

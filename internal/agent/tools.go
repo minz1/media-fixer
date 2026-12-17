@@ -1763,7 +1763,7 @@ func (d *Dispatcher) loadEpisodeFiles(
 	ctx context.Context, seriesID int, episodes []client.Episode, includeFiles bool,
 ) (map[int]client.EpisodeFile, error) {
 	if !includeFiles || !slices.ContainsFunc(episodes, func(ep client.Episode) bool { return ep.HasFile }) {
-		return nil, nil
+		return map[int]client.EpisodeFile{}, nil
 	}
 	files, err := d.Sonarr.GetEpisodeFiles(ctx, seriesID)
 	if err != nil {

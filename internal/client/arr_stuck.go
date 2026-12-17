@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -88,9 +89,7 @@ func fetchQueuePages[T any](
 			"includeUnknownSeriesItems": {queryTrue},
 			"includeUnknownMovieItems":  {queryTrue},
 		}
-		for k, vals := range extra {
-			q[k] = vals
-		}
+		maps.Copy(q, extra)
 		var resp queuePage[T]
 		if err := c.get(ctx, "/api/v3/queue", q, &resp); err != nil {
 			return nil, err

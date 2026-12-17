@@ -429,72 +429,87 @@ func TestRunner_OnlyScopesFixtureDiscovery(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var mu sync.Mutex
-			var paths []string
-			mux := http.NewServeMux()
-			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				paths = append(paths, r.URL.Path)
-				mu.Unlock()
-				switch {
-				case strings.HasPrefix(r.URL.Path, "/sonarr/api/v3/series"):
-					_ = json.NewEncoder(w).Encode([]client.Series{{ID: 7, Title: "The Boys"}})
-				case strings.HasPrefix(r.URL.Path, "/sonarr/api/v3/command"):
-					_ = json.NewEncoder(w).Encode(map[string]int{"id": 1})
-				case strings.HasPrefix(r.URL.Path, "/radarr/api/v3/movie"):
-					_ = json.NewEncoder(w).Encode([]client.Movie{{ID: 9, Title: "Dune"}})
-				case strings.HasPrefix(r.URL.Path, "/radarr/api/v3/command"):
-					_ = json.NewEncoder(w).Encode(map[string]int{"id": 2})
-				case strings.HasPrefix(r.URL.Path, "/decypharr/api/torrents"):
-					_ = json.NewEncoder(w).Encode(client.TorrentListResponse{
-						Torrents: []*client.TorrentEntry{{Name: "Good.Show.S01"}},
-						Total:    1,
-					})
-				case strings.HasPrefix(r.URL.Path, "/decypharr/api/repair/health"):
-					_, _ = w.Write([]byte(`[{"entry_name":"Entry.One"}]`))
-				case strings.HasPrefix(r.URL.Path, "/decypharr/api/repair/"):
-					_, _ = w.Write([]byte(`{"status":"ok"}`))
-				case strings.HasPrefix(r.URL.Path, "/loki/"):
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"result": []any{}}})
-				default:
-					_, _ = w.Write([]byte(`{}`))
-				}
-			})
-			srv := httptest.NewServer(mux)
-			defer srv.Close()
-
-			loki, err := client.NewLoki(srv.URL+"/loki", "", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			disp := &agent.Dispatcher{
-				Sonarr:     client.NewArr(srv.URL+"/sonarr", "k"),
-				Radarr:     client.NewArr(srv.URL+"/radarr", "k"),
-				Decypharr:  client.NewDecypharr(srv.URL+"/decypharr", "k"),
-				Jellyfin:   client.NewJellyfin(srv.URL+"/jellyfin", "k"),
-				MediaAgent: client.NewMediaAgent(srv.URL+"/mediaagent", "k"),
-				Loki:       loki,
-			}
+			disp, gotPaths := newScopedFixtureDispatcher(t)
 
 			report := livecheck.New(disp, tc.opts).Run(t.Context())
 			if len(report.Results) != len(tc.opts.Only) {
 				t.Fatalf("results = %d, want %d", len(report.Results), len(tc.opts.Only))
 			}
 
-			mu.Lock()
-			gotPaths := slices.Clone(paths)
-			mu.Unlock()
-
-			for _, want := range tc.wantPrefixes {
-				if !slices.ContainsFunc(gotPaths, func(p string) bool { return strings.HasPrefix(p, want) }) {
-					t.Errorf("expected request with prefix %q, got %v", want, gotPaths)
-				}
-			}
-			for _, forbid := range tc.forbidPrefixes {
-				if slices.ContainsFunc(gotPaths, func(p string) bool { return strings.HasPrefix(p, forbid) }) {
-					t.Errorf("unexpected request with forbidden prefix %q in %v", forbid, gotPaths)
-				}
-			}
+			assertPathPrefixes(t, gotPaths(), tc.wantPrefixes, tc.forbidPrefixes)
 		})
+	}
+}
+
+func newScopedFixtureDispatcher(t *testing.T) (*agent.Dispatcher, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var paths []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		writeScopedFixtureResponse(w, r.URL.Path)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	loki, err := client.NewLoki(srv.URL+"/loki", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := &agent.Dispatcher{
+		Sonarr:     client.NewArr(srv.URL+"/sonarr", "k"),
+		Radarr:     client.NewArr(srv.URL+"/radarr", "k"),
+		Decypharr:  client.NewDecypharr(srv.URL+"/decypharr", "k"),
+		Jellyfin:   client.NewJellyfin(srv.URL+"/jellyfin", "k"),
+		MediaAgent: client.NewMediaAgent(srv.URL+"/mediaagent", "k"),
+		Loki:       loki,
+	}
+	return disp, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(paths)
+	}
+}
+
+func writeScopedFixtureResponse(w http.ResponseWriter, path string) {
+	switch {
+	case strings.HasPrefix(path, "/sonarr/api/v3/series"):
+		_ = json.NewEncoder(w).Encode([]client.Series{{ID: 7, Title: "The Boys"}})
+	case strings.HasPrefix(path, "/sonarr/api/v3/command"):
+		_ = json.NewEncoder(w).Encode(map[string]int{"id": 1})
+	case strings.HasPrefix(path, "/radarr/api/v3/movie"):
+		_ = json.NewEncoder(w).Encode([]client.Movie{{ID: 9, Title: "Dune"}})
+	case strings.HasPrefix(path, "/radarr/api/v3/command"):
+		_ = json.NewEncoder(w).Encode(map[string]int{"id": 2})
+	case strings.HasPrefix(path, "/decypharr/api/torrents"):
+		_ = json.NewEncoder(w).Encode(client.TorrentListResponse{
+			Torrents: []*client.TorrentEntry{{Name: "Good.Show.S01"}},
+			Total:    1,
+		})
+	case strings.HasPrefix(path, "/decypharr/api/repair/health"):
+		_, _ = w.Write([]byte(`[{"entry_name":"Entry.One"}]`))
+	case strings.HasPrefix(path, "/decypharr/api/repair/"):
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	case strings.HasPrefix(path, "/loki/"):
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"result": []any{}}})
+	default:
+		_, _ = w.Write([]byte(`{}`))
+	}
+}
+
+func assertPathPrefixes(t *testing.T, gotPaths, wantPrefixes, forbidPrefixes []string) {
+	t.Helper()
+	for _, want := range wantPrefixes {
+		if !slices.ContainsFunc(gotPaths, func(p string) bool { return strings.HasPrefix(p, want) }) {
+			t.Errorf("expected request with prefix %q, got %v", want, gotPaths)
+		}
+	}
+	for _, forbid := range forbidPrefixes {
+		if slices.ContainsFunc(gotPaths, func(p string) bool { return strings.HasPrefix(p, forbid) }) {
+			t.Errorf("unexpected request with forbidden prefix %q in %v", forbid, gotPaths)
+		}
 	}
 }

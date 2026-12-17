@@ -439,6 +439,15 @@ func TestBoundedReadOutputs_JellyfinListEpisodes(t *testing.T) {
 
 func TestBoundedReadOutputs_RepairStatusAndHealth(t *testing.T) {
 	t.Parallel()
+	srv := newRepairTestServer(t)
+	disp := &agent.Dispatcher{Decypharr: client.NewDecypharr(srv.URL, "tok")}
+
+	assertBoundedRepairStatus(t, disp)
+	assertBoundedRepairHealth(t, disp)
+}
+
+func newRepairTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	runs := make([]map[string]any, 0, 60)
 	for i := range 60 {
 		entry := map[string]any{
@@ -481,9 +490,11 @@ func TestBoundedReadOutputs_RepairStatusAndHealth(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	return srv
+}
 
-	disp := &agent.Dispatcher{Decypharr: client.NewDecypharr(srv.URL, "tok")}
-
+func assertBoundedRepairStatus(t *testing.T, disp *agent.Dispatcher) {
+	t.Helper()
 	statusRaw, err := disp.Call(context.Background(), "get_repair_status", map[string]any{})
 	if err != nil {
 		t.Fatal(err)
@@ -509,7 +520,10 @@ func TestBoundedReadOutputs_RepairStatusAndHealth(t *testing.T) {
 	if !hasFailedRun {
 		t.Error("bounded runs dropped failed run error")
 	}
+}
 
+func assertBoundedRepairHealth(t *testing.T, disp *agent.Dispatcher) {
+	t.Helper()
 	healthRaw, err := disp.Call(context.Background(), "get_repair_health", map[string]any{})
 	if err != nil {
 		t.Fatal(err)

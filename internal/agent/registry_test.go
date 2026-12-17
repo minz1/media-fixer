@@ -110,25 +110,7 @@ func TestScopedPromptsAndTools_CoverEveryCallableTool(t *testing.T) {
 	}
 	covered := make(map[string]bool)
 	for _, what := range whats {
-		prompt := agent.SystemPromptForWhatTest(what, nil)
-		defs := agent.ToolDefsForWhatTest(what, nil)
-		for _, d := range defs {
-			name := d.Function.Name
-			spec, ok := agent.SpecByNameForTest(name)
-			if !ok {
-				t.Fatalf("what=%s offered unknown tool %q", what, name)
-			}
-			if spec.Risk == agent.RiskApproval {
-				t.Errorf("what=%s offered approval tool %q", what, name)
-			}
-			if spec.Risk == agent.RiskControl {
-				continue
-			}
-			covered[name] = true
-			if !strings.Contains(prompt, name) {
-				t.Errorf("what=%s prompt never mentions offered tool %q", what, name)
-			}
-		}
+		recordScopedToolsForWhat(t, what, covered)
 	}
 	for _, spec := range agent.ToolRegistry() {
 		if spec.Risk == agent.RiskApproval || spec.Risk == agent.RiskControl {
@@ -136,6 +118,28 @@ func TestScopedPromptsAndTools_CoverEveryCallableTool(t *testing.T) {
 		}
 		if !covered[spec.Name] {
 			t.Errorf("callable tool %q never offered in any scoped what", spec.Name)
+		}
+	}
+}
+
+func recordScopedToolsForWhat(t *testing.T, what string, covered map[string]bool) {
+	t.Helper()
+	prompt := agent.SystemPromptForWhatTest(what, nil)
+	for _, d := range agent.ToolDefsForWhatTest(what, nil) {
+		name := d.Function.Name
+		spec, ok := agent.SpecByNameForTest(name)
+		if !ok {
+			t.Fatalf("what=%s offered unknown tool %q", what, name)
+		}
+		if spec.Risk == agent.RiskApproval {
+			t.Errorf("what=%s offered approval tool %q", what, name)
+		}
+		if spec.Risk == agent.RiskControl {
+			continue
+		}
+		covered[name] = true
+		if !strings.Contains(prompt, name) {
+			t.Errorf("what=%s prompt never mentions offered tool %q", what, name)
 		}
 	}
 }
@@ -148,35 +152,51 @@ func TestScopedPromptsAndTools_OmitIrrelevantSectionsAndTools(t *testing.T) {
 		forbidPrompt []string
 	}{
 		{
-			what:        agent.WhatCantPlay,
-			forbidTools: []string{"probe_streams", "stream_alignment", "bazarr_search_subtitles", "bazarr_resync_subtitle"},
+			what: agent.WhatCantPlay,
+			forbidTools: []string{
+				"probe_streams", "stream_alignment", "bazarr_search_subtitles", "bazarr_resync_subtitle",
+			},
 			forbidPrompt: []string{
 				"--- Stuck read", "--- Buffering / low quality", "--- Subtitles", "--- Infrastructure/connectivity",
 			},
 		},
 		{
-			what:         agent.WhatBuffering,
-			forbidTools:  []string{"probe_streams", "stream_alignment", "bazarr_search_subtitles", "bazarr_resync_subtitle"},
-			forbidPrompt: []string{"--- Stuck read", "--- Subtitles", "--- Infrastructure/connectivity"},
+			what: agent.WhatBuffering,
+			forbidTools: []string{
+				"probe_streams", "stream_alignment", "bazarr_search_subtitles", "bazarr_resync_subtitle",
+			},
+			forbidPrompt: []string{
+				"--- Stuck read", "--- Subtitles", "--- Infrastructure/connectivity",
+			},
 		},
 		{
-			what:         agent.WhatSubtitles,
-			forbidTools:  []string{"restart_jellyfin", "jellyfin_library_scan", "arr_search_missing", "decypharr_repair_sweep"},
-			forbidPrompt: []string{"--- Stuck read", "--- Buffering / low quality", "--- Infrastructure/connectivity"},
+			what: agent.WhatSubtitles,
+			forbidTools: []string{
+				"restart_jellyfin", "jellyfin_library_scan", "arr_search_missing", "decypharr_repair_sweep",
+			},
+			forbidPrompt: []string{
+				"--- Stuck read", "--- Buffering / low quality", "--- Infrastructure/connectivity",
+			},
 		},
 		{
 			what: agent.WhatStuckRead,
 			forbidTools: []string{
-				"dd_readability_test", "list_directory", "probe_streams", "stream_alignment", "bazarr_search_subtitles",
+				"dd_readability_test", "list_directory", "probe_streams",
+				"stream_alignment", "bazarr_search_subtitles",
 			},
 			forbidPrompt: []string{
-				"--- Playback problems", "--- Buffering / low quality", "--- Subtitles", "--- Infrastructure/connectivity",
+				"--- Playback problems", "--- Buffering / low quality",
+				"--- Subtitles", "--- Infrastructure/connectivity",
 			},
 		},
 		{
-			what:         agent.WhatLoginFailed,
-			forbidTools:  []string{"dd_readability_test", "arr_search_missing", "bazarr_search_subtitles", "jellyfin_search"},
-			forbidPrompt: []string{"--- Playback problems", "--- Stuck read", "--- Buffering / low quality", "--- Subtitles"},
+			what: agent.WhatLoginFailed,
+			forbidTools: []string{
+				"dd_readability_test", "arr_search_missing", "bazarr_search_subtitles", "jellyfin_search",
+			},
+			forbidPrompt: []string{
+				"--- Playback problems", "--- Stuck read", "--- Buffering / low quality", "--- Subtitles",
+			},
 		},
 	}
 	for _, tc := range cases {
