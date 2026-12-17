@@ -107,7 +107,6 @@ func checkDefs() map[string]checkDef {
 		"jellyfin_list_episodes":  {run: checkJellyfinListEpisodes, fixtures: fixJellyfinItem},
 		"jellyfin_scan_status":    {run: checkJellyfinScanStatus},
 		"jellyfin_sessions":       {run: checkJellyfinSessions},
-		"jellyfin_transcode_log":  {run: checkJellyfinTranscodeLog},
 		"dd_readability_test":     {run: checkDDReadability, fixtures: fixSamplePath},
 		"probe_streams":           {run: checkProbeStreams, fixtures: fixSamplePath},
 		"stream_alignment":        {run: checkStreamAlignment, fixtures: fixJellyfinPlayback},
@@ -171,11 +170,6 @@ func checkJellyfinScanStatus(ctx context.Context, disp *agent.Dispatcher, _ *Fix
 
 func checkJellyfinSessions(ctx context.Context, disp *agent.Dispatcher, _ *Fixtures, _ Options) Result {
 	result, err := disp.Call(ctx, "jellyfin_sessions", map[string]any{})
-	return classify(result, err)
-}
-
-func checkJellyfinTranscodeLog(ctx context.Context, disp *agent.Dispatcher, _ *Fixtures, _ Options) Result {
-	result, err := disp.Call(ctx, "jellyfin_transcode_log", map[string]any{})
 	return classify(result, err)
 }
 

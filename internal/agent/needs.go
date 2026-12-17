@@ -96,7 +96,6 @@ func toolNeeds() map[string]toolNeed {
 		toolJellyfinListEpisodes: needJellyfin,
 		toolJellyfinScanStatus:   needJellyfin,
 		toolJellyfinSessions:     needJellyfin,
-		toolJellyfinTranscodeLog: needMediaAgent,
 		toolJellyfinLibraryScan:  needJellyfin,
 		toolClearJellyfinCache:   needJellyfin,
 		toolBazarrSearch:         needBazarrAndArr,

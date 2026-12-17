@@ -552,7 +552,101 @@ func TestLokiQuery_AutoEnrichesTranscodeContextWithoutContextAfter(t *testing.T)
 	}
 }
 
-func TestJellyfinSessionsAndTranscodeLogTools(t *testing.T) {
+func TestLokiQuery_EnrichesTranscodeByFilenameAndIgnoresConcurrentSession(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	t0 := now.Add(-2 * time.Minute)
+	const (
+		knightfallFile = "/var/lib/jellyfin/log/FFmpeg.Transcode-2026-12-17_21-00-00_abc123_1.log"
+		otherFile      = "/var/lib/jellyfin/log/FFmpeg.Transcode-2026-12-17_21-00-01_def456_1.log"
+	)
+
+	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query().Get("query")
+		var streams []map[string]any
+		switch {
+		case strings.Contains(query, "|~"):
+			streams = []map[string]any{
+				{
+					"stream": map[string]string{
+						"unit": "jellyfin.service", "job": "systemd-journal",
+					},
+					"values": [][]string{{
+						strconv.FormatInt(t0.UnixNano(), 10),
+						`/usr/lib/jellyfin-ffmpeg/ffmpeg -i /data/movies/Knightfall.mkv -b:v 89144535 out.m3u8`,
+					}},
+				},
+				{
+					"stream": map[string]string{
+						"unit": "jellyfin.service", "job": "jellyfin-transcode", "filename": knightfallFile,
+					},
+					"values": [][]string{{
+						strconv.FormatInt(t0.Add(time.Second).UnixNano(), 10),
+						`{"Id":"item-k","Path":"/data/movies/Knightfall.mkv"}`,
+					}},
+				},
+			}
+		case strings.Contains(query, `job!="jellyfin-transcode"`):
+			streams = []map[string]any{{
+				"stream": map[string]string{"unit": "jellyfin.service", "job": "systemd-journal"},
+				"values": [][]string{
+					{
+						strconv.FormatInt(t0.Add(-2*time.Second).UnixNano(), 10),
+						`User policy for "alex". RemoteClientBitrateLimit: 20000000 ` +
+							`RemoteIP: 127.0.0.1 IsInLocalNetwork: True`,
+					},
+				},
+			}}
+		case strings.Contains(query, `filename="`+knightfallFile+`"`):
+			streams = []map[string]any{{
+				"stream": map[string]string{
+					"unit": "jellyfin.service", "job": "jellyfin-transcode", "filename": knightfallFile,
+				},
+				"values": [][]string{
+					{strconv.FormatInt(t0.Add(5*time.Second).UnixNano(), 10), `frame=400 fps=120 speed=18.9x`},
+				},
+			}}
+		default:
+			streams = []map[string]any{{
+				"stream": map[string]string{
+					"unit": "jellyfin.service", "job": "jellyfin-transcode", "filename": otherFile,
+				},
+				"values": [][]string{
+					{strconv.FormatInt(t0.Add(5*time.Second).UnixNano(), 10), `frame=10 fps=10 speed=0.4x`},
+				},
+			}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   map[string]any{"resultType": "streams", "result": streams},
+		})
+	}))
+	t.Cleanup(lokiSrv.Close)
+
+	lokiClient, err := client.NewLoki(lokiSrv.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := &agent.Dispatcher{Loki: lokiClient}
+	res, err := disp.CallScoped(t.Context(), agent.Scope{ReportedAt: t0, Generation: 1}, "loki_query",
+		map[string]any{"units": `{unit="jellyfin.service"}`, "filter": "Knightfall"})
+	if err != nil {
+		t.Fatalf("loki_query: %v", err)
+	}
+	out, ok := res.(*agent.LokiQueryOutput)
+	if !ok || out.Transcode == nil {
+		t.Fatalf("output = %+v, want Transcode summary", res)
+	}
+	if !out.Transcode.RemoteLimitBypassed {
+		t.Errorf("Transcode = %+v, want RemoteLimitBypassed=true", out.Transcode)
+	}
+	if out.Transcode.SpeedMinX != 18.9 || out.Transcode.SpeedMaxX != 18.9 {
+		t.Errorf("Speed = %.1fx..%.1fx, want 18.9x..18.9x (concurrent 0.4x must not leak)",
+			out.Transcode.SpeedMinX, out.Transcode.SpeedMaxX)
+	}
+}
+
+func TestJellyfinSessionsTool(t *testing.T) {
 	t.Parallel()
 	jfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/Sessions" {
@@ -579,24 +673,8 @@ func TestJellyfinSessionsAndTranscodeLogTools(t *testing.T) {
 	}))
 	t.Cleanup(jfSrv.Close)
 
-	maSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/transcode-log" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"found":         true,
-			"file":          "FFmpeg.Transcode-2026-12-17_20-00-00.log",
-			"command_line":  "ffmpeg -i /data/movies/Knightfall.mkv -b:v 89100000",
-			"last_speed":    "3.2x",
-			"progress_tail": []string{"frame=200 fps=80 speed=3.2x"},
-		})
-	}))
-	t.Cleanup(maSrv.Close)
-
 	disp := &agent.Dispatcher{
-		Jellyfin:   client.NewJellyfin(jfSrv.URL, "k"),
-		MediaAgent: client.NewMediaAgent(maSrv.URL, "k"),
+		Jellyfin: client.NewJellyfin(jfSrv.URL, "k"),
 	}
 	sessRes, err := disp.Call(t.Context(), "jellyfin_sessions", map[string]any{})
 	if err != nil {
@@ -607,16 +685,5 @@ func TestJellyfinSessionsAndTranscodeLogTools(t *testing.T) {
 		!strings.Contains(string(rawSess), `"total_sessions":2`) ||
 		!strings.Contains(string(rawSess), `"VideoRangeTypeNotSupported"`) {
 		t.Errorf("jellyfin_sessions = %s, want 1 active of 2 with TranscodeReasons", rawSess)
-	}
-
-	logRes, err := disp.Call(t.Context(), "jellyfin_transcode_log", map[string]any{
-		"query": "Knightfall", "since_minutes": 60,
-	})
-	if err != nil {
-		t.Fatalf("jellyfin_transcode_log: %v", err)
-	}
-	rawLog, _ := json.Marshal(logRes)
-	if !strings.Contains(string(rawLog), `"last_speed":"3.2x"`) {
-		t.Errorf("jellyfin_transcode_log = %s, want last_speed 3.2x", rawLog)
 	}
 }

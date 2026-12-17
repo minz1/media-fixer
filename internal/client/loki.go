@@ -64,6 +64,8 @@ type LokiLine struct {
 	Message   string    `json:"message"`
 	Context   bool      `json:"context,omitempty"`
 	Unit      string    `json:"-"`
+	Job       string    `json:"-"`
+	Filename  string    `json:"-"`
 }
 
 // QueryRange queries Loki for log lines matching logQL in the given time window, newest first.
@@ -142,6 +144,8 @@ func (c *LokiClient) query(
 				Timestamp: time.Unix(0, nsec),
 				Message:   v[1],
 				Unit:      stream.Stream["unit"],
+				Job:       stream.Stream["job"],
+				Filename:  stream.Stream["filename"],
 			})
 		}
 	}

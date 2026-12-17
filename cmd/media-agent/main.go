@@ -36,11 +36,6 @@ func run() error {
 	addr := flag.String("addr", ":9191", "listen address")
 	apiKey := flag.String("api-key", "", "bearer token clients must present")
 	probeUser := flag.String("probe-user", "jellyfin", "unprivileged user that runs ffprobe for POST /probe")
-	jellyfinLogDir := flag.String(
-		"jellyfin-log-dir",
-		"/var/log/jellyfin",
-		"directory containing Jellyfin FFmpeg.Transcode-*.log files",
-	)
 	var mounts mountsFlag
 	flag.Var(
 		&mounts,
@@ -62,7 +57,6 @@ func run() error {
 
 	ops := mediaagent.NewRealOps([]string(mounts))
 	ops.ProbeUser = *probeUser
-	ops.JellyfinLogDir = *jellyfinLogDir
 	h := mediaagent.NewHandler(ops, *apiKey, log)
 
 	srv := &http.Server{

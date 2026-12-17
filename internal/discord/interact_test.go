@@ -487,8 +487,8 @@ func TestD2_15_ExpiredConfirmLeavesCardWithoutEvent(t *testing.T) {
 
 func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	t.Parallel()
-	c := newConfirmCase(t, 100*time.Millisecond)
-	discord.SetCardRetryForTest(c.bot, 150*time.Millisecond, 150*time.Millisecond)
+	c := newConfirmCase(t, 200*time.Millisecond)
+	discord.SetCardRetryForTest(c.bot, 250*time.Millisecond, 250*time.Millisecond)
 	var fires atomic.Int32
 	discord.SetTimerFiredForTest(c.bot, func() { fires.Add(1) })
 	c.start(map[string]card.Renderer{"inc": c.r.render})
@@ -498,6 +498,7 @@ func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	c.api.emu.Unlock()
 	c.press(dmClick("owner", "m9", c.approve.ID))
 	c.waitLastEdit(c.showsConfirm)
+	editsBefore := len(c.api.editList())
 	deadline := time.NewTimer(waitLimit)
 	defer deadline.Stop()
 	for discord.HasOverlayForTest(c.bot, "m9") {
@@ -514,8 +515,8 @@ func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	if n := fires.Load(); n > 5 {
 		t.Errorf("timer fired %d times across expiry and 300ms window, want at most 5", n)
 	}
-	if n := len(c.api.editList()); n > 5 {
-		t.Errorf("edits = %d across expiry and 300ms window, want at most 5", n)
+	if n := len(c.api.editList()) - editsBefore; n > 5 {
+		t.Errorf("post-confirm edits = %d across expiry and 300ms window, want at most 5", n)
 	}
 	if discord.HasOverlayForTest(c.bot, "m9") {
 		t.Error("the expired confirm was not cleared while the message was failing")

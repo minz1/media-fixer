@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/mediaagentapi"
@@ -205,49 +204,6 @@ func (c *MediaAgentClient) ProbeStreams(ctx context.Context, path string) (*medi
 	var result mediaagentapi.ProbeResult
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
 		return nil, fmt.Errorf("media-agent probe decode: %w", decodeErr)
-	}
-	return &result, nil
-}
-
-func (c *MediaAgentClient) TranscodeLog(
-	ctx context.Context, query string, sinceMinutes int,
-) (*mediaagentapi.TranscodeLogResult, error) {
-	u, err := url.Parse(c.baseURL + "/transcode-log")
-	if err != nil {
-		return nil, err
-	}
-	q := u.Query()
-	if query != "" {
-		q.Set("query", query)
-	}
-	if sinceMinutes > 0 {
-		q.Set("since_minutes", strconv.Itoa(sinceMinutes))
-	}
-	u.RawQuery = q.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	c.auth(req)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		var e mediaagentapi.ErrorResponse
-		_ = json.NewDecoder(resp.Body).Decode(&e)
-		if e.Error != "" {
-			return nil, fmt.Errorf("media-agent transcode-log: %s", e.Error)
-		}
-		return nil, fmt.Errorf("media-agent transcode-log: status %d", resp.StatusCode)
-	}
-	var result mediaagentapi.TranscodeLogResult
-	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
-		return nil, fmt.Errorf("media-agent transcode-log decode: %w", decodeErr)
 	}
 	return &result, nil
 }

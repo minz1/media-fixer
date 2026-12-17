@@ -35,7 +35,6 @@ const (
 	toolJellyfinListEpisodes = "jellyfin_list_episodes"
 	toolJellyfinScanStatus   = "jellyfin_scan_status"
 	toolJellyfinSessions     = "jellyfin_sessions"
-	toolJellyfinTranscodeLog = "jellyfin_transcode_log"
 	toolJellyfinLibraryScan  = "jellyfin_library_scan"
 	toolDDReadability        = "dd_readability_test"
 	toolProbeStreams         = "probe_streams"
@@ -213,7 +212,7 @@ func toolGroups() []toolGroup {
 		{
 			names: []string{
 				toolDDReadability, toolProbeStreams, toolGetTorrentState,
-				toolLokiQuery, toolListDirectory, toolGetDiskInfo, toolJellyfinTranscodeLog,
+				toolLokiQuery, toolListDirectory, toolGetDiskInfo,
 			},
 			build: hostReadToolSpecs,
 		},
@@ -267,7 +266,6 @@ func toolScopes() map[string]toolScope {
 		toolJellyfinListEpisodes: scopePlayback | scopeSubtitles,
 		toolJellyfinScanStatus:   scopePlayback,
 		toolJellyfinSessions:     scopePlayback,
-		toolJellyfinTranscodeLog: scopePlayback,
 		toolDDReadability:        scopePlayback | scopeSubtitles,
 		toolProbeStreams:         scopeSubtitles,
 		toolStreamAlignment:      scopeSubtitles,
@@ -557,27 +555,6 @@ func hostReadToolSpecs() []toolSpec {
 			Risk:    riskRead,
 			Handler: (*Dispatcher).readDiskInfo,
 		},
-		jellyfinTranscodeLogSpec(),
-	}
-}
-
-func jellyfinTranscodeLogSpec() toolSpec {
-	return toolSpec{
-		Name: toolJellyfinTranscodeLog,
-		Def: &openai.FunctionDefinition{
-			Name: toolJellyfinTranscodeLog,
-			Description: "Read the newest Jellyfin FFmpeg.Transcode-*.log matching a filename or title on the media " +
-				"host. Returns the ffmpeg command line, last speed=, and tail progress lines when Loki lacks ffmpeg speed.",
-			Parameters: jsonSchema(map[string]any{
-				"query": param(
-					"string",
-					"Optional filename or title substring to match against transcode logs",
-				),
-				"since_minutes": param("integer", "Lookback window in minutes (default 120, max 1440)"),
-			}, []string{}),
-		},
-		Risk:    riskRead,
-		Handler: (*Dispatcher).readJellyfinTranscodeLog,
 	}
 }
 
@@ -1046,11 +1023,6 @@ func readToolMeta(name string) (toolSpec, bool) {
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinSessions,
 			Needs: needJellyfin, Scopes: scopePlayback,
 		}, true
-	case toolJellyfinTranscodeLog:
-		return toolSpec{
-			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinTranscodeLog,
-			Needs: needMediaAgent, Scopes: scopePlayback,
-		}, true
 	case toolDDReadability:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readDDReadability,
@@ -1423,12 +1395,6 @@ func (d *Dispatcher) readJellyfinSessions(ctx context.Context, _ *toolCall, args
 		"active_count":   len(filtered),
 		"sessions":       filtered,
 	}, nil
-}
-
-func (d *Dispatcher) readJellyfinTranscodeLog(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
-	query, _ := args["query"].(string)
-	since, _ := intArg(args, "since_minutes")
-	return d.MediaAgent.TranscodeLog(ctx, query, since)
 }
 
 func (d *Dispatcher) readDDReadability(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
@@ -1834,10 +1800,60 @@ func (d *Dispatcher) appendLokiReportHistory(
 }
 
 const (
-	transcodeCtxBefore = 30 * time.Second
-	transcodeCtxAfter  = 60 * time.Second
-	transcodeCtxLimit  = 80
+	transcodeCtxBefore   = 30 * time.Second
+	transcodeCtxAfter    = 60 * time.Second
+	transcodeFileAfter   = 2 * time.Minute
+	transcodeCtxLimit    = 80
+	maxTranscodeFiles    = 3
+	jellyfinTranscodeJob = "jellyfin-transcode"
 )
+
+type transcodeFileAnchor struct {
+	filename string
+	anchor   time.Time
+}
+
+func selectorHasJob(selector string) bool {
+	return strings.Contains(selector, "job=") || strings.Contains(selector, "job!=")
+}
+
+func excludeLokiJob(selector, job string) string {
+	trimmed := strings.TrimSpace(selector)
+	if trimmed == "" || !strings.HasSuffix(trimmed, "}") || selectorHasJob(trimmed) {
+		return ""
+	}
+	clause := `job!="` + escapeLogQLString(job) + `"`
+	prefix := strings.TrimSpace(trimmed[:len(trimmed)-1])
+	if prefix == "{" {
+		return "{" + clause + "}"
+	}
+	return prefix + "," + clause + "}"
+}
+
+func matchedTranscodeFiles(lines []client.LokiLine) []transcodeFileAnchor {
+	idx := map[string]int{}
+	var out []transcodeFileAnchor
+	for _, l := range lines {
+		if l.Filename == "" {
+			continue
+		}
+		if l.Job != jellyfinTranscodeJob && !strings.Contains(l.Filename, "FFmpeg.Transcode-") {
+			continue
+		}
+		if pos, ok := idx[l.Filename]; ok {
+			if l.Timestamp.After(out[pos].anchor) {
+				out[pos].anchor = l.Timestamp
+			}
+			continue
+		}
+		if len(out) >= maxTranscodeFiles {
+			continue
+		}
+		idx[l.Filename] = len(out)
+		out = append(out, transcodeFileAnchor{filename: l.Filename, anchor: l.Timestamp})
+	}
+	return out
+}
 
 func (d *Dispatcher) enrichTranscodeContext(
 	ctx context.Context, baseUnits string, lines []client.LokiLine, now time.Time,
@@ -1846,24 +1862,39 @@ func (d *Dispatcher) enrichTranscodeContext(
 		return lines
 	}
 	ts := extractTranscodeSummary(lines)
-	needsCtx := ts != nil && (ts.IsInLocalNetwork == nil || ts.RemoteLimitBps == 0 || ts.SpeedMaxX == 0)
+	needsJournal := ts != nil && (ts.IsInLocalNetwork == nil || ts.RemoteLimitBps == 0 || ts.SpeedMaxX == 0)
 	anchor, hasAnchor := findTranscodeAnchorTime(lines)
-	if !needsCtx && !hasAnchor {
+	files := matchedTranscodeFiles(lines)
+	if !needsJournal && !hasAnchor && len(files) == 0 {
 		return lines
 	}
 	if !hasAnchor {
 		anchor = lines[0].Timestamp
 	}
-	ctxFrom := anchor.Add(-transcodeCtxBefore)
-	ctxTo := anchor.Add(transcodeCtxAfter)
-	if ctxTo.After(now) {
-		ctxTo = now
+	if journalSel := excludeLokiJob(baseUnits, jellyfinTranscodeJob); journalSel != "" {
+		ctxFrom := anchor.Add(-transcodeCtxBefore)
+		ctxTo := minTime(anchor.Add(transcodeCtxAfter), now)
+		res, err := d.Loki.QueryRange(ctx, journalSel, ctxFrom, ctxTo, transcodeCtxLimit)
+		if err == nil && len(res.Lines) > 0 {
+			lines = mergeTranscodeLines(lines, res.Lines)
+		}
 	}
-	res, err := d.Loki.QueryRange(ctx, baseUnits, ctxFrom, ctxTo, transcodeCtxLimit)
-	if err != nil || len(res.Lines) == 0 {
-		return lines
+	for _, f := range files {
+		sel := `{job="` + jellyfinTranscodeJob + `",filename="` + escapeLogQLString(f.filename) + `"}`
+		fFrom := f.anchor.Add(-transcodeCtxBefore)
+		fTo := minTime(f.anchor.Add(transcodeFileAfter), now)
+		if res, err := d.Loki.QueryRange(ctx, sel, fFrom, fTo, transcodeCtxLimit); err == nil && len(res.Lines) > 0 {
+			lines = mergeTranscodeLines(lines, res.Lines)
+		}
 	}
-	return mergeTranscodeLines(lines, res.Lines)
+	return lines
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return b
+	}
+	return a
 }
 
 func findTranscodeAnchorTime(lines []client.LokiLine) (time.Time, bool) {
@@ -1968,7 +1999,7 @@ func (d *Dispatcher) withLokiContext(
 	var picked []int
 	for i, l := range lines {
 		seen[lineKey{l.Timestamp.UnixNano(), l.Message}] = true
-		if l.Unit != "" {
+		if key, _ := lokiContextStream(l); key != "" {
 			picked = append(picked, i)
 		}
 	}
@@ -1979,10 +2010,11 @@ func (d *Dispatcher) withLokiContext(
 	blocks := map[int][]client.LokiLine{}
 	for _, i := range picked {
 		m := lines[i]
-		if end, ok := windowEnd[m.Unit]; ok && !m.Timestamp.After(end) {
+		streamKey, streamSel := lokiContextStream(m)
+		if end, ok := windowEnd[streamKey]; ok && !m.Timestamp.After(end) {
 			continue
 		}
-		res, err := d.Loki.QueryForward(ctx, `{unit="`+escapeLogQLString(m.Unit)+`"}`, m.Timestamp, to, n+1)
+		res, err := d.Loki.QueryForward(ctx, streamSel, m.Timestamp, to, n+1)
 		if err != nil {
 			continue
 		}
@@ -1999,7 +2031,7 @@ func (d *Dispatcher) withLokiContext(
 			l.Context = true
 			blocks[i] = append(blocks[i], l)
 		}
-		windowEnd[m.Unit] = end
+		windowEnd[streamKey] = end
 	}
 	out := make([]client.LokiLine, 0, len(lines))
 	for i, l := range lines {
@@ -2890,8 +2922,19 @@ var unitSelectorRe = regexp.MustCompile(`(unit=~?")([^"]*)(")`)
 
 // lokiUnitParamDesc is the tool parameter description for the `units` field.
 // Kept as a constant to stay within the 120-char line limit at the call site.
-const lokiUnitParamDesc = `LogQL stream selector, e.g. {unit=~"jellyfin.service|decypharr.service"}. ` +
+const lokiUnitParamDesc = `LogQL stream selector, e.g. {unit=~"jellyfin.service|decypharr.service"} or ` +
+	`{job="jellyfin-transcode"} (Jellyfin FFmpeg.Transcode-*.log streams). ` +
 	`Loki unit labels always carry the .service suffix; bare names like "jellyfin" will never match.`
+
+func lokiContextStream(m client.LokiLine) (string, string) {
+	if m.Job == jellyfinTranscodeJob && m.Filename != "" {
+		return m.Filename, `{job="` + jellyfinTranscodeJob + `",filename="` + escapeLogQLString(m.Filename) + `"}`
+	}
+	if m.Unit != "" {
+		return m.Unit, `{unit="` + escapeLogQLString(m.Unit) + `"}`
+	}
+	return "", ""
+}
 
 // FixLokiUnitSelector ensures every unit name in a LogQL stream selector
 // carries the ".service" suffix required by systemd-journal labels in Loki.
