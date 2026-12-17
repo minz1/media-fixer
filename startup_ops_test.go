@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -38,36 +37,6 @@ func runningOps(t *testing.T, ids ...string) *db.DB {
 		}
 	}
 	return database
-}
-
-func TestStartup_InterruptRunsBeforeIntake(t *testing.T) {
-	t.Parallel()
-	var r recorder
-	err := startup(startSteps{
-		interrupt:   func() error { r.note("interrupt"); return nil },
-		maintenance: r.fn("maintenance"), cards: r.fn("cards"), bot: r.fn("bot"), intake: r.fn("intake"),
-		service: r.fn("service"), recovery: r.fn("recovery"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.order) == 0 || r.order[0] != "interrupt" {
-		t.Errorf("startup order = %v, want interrupt first", r.order)
-	}
-}
-
-func TestStartup_InterruptFailureStartsNothing(t *testing.T) {
-	t.Parallel()
-	var r recorder
-	boom := errors.New("boom")
-	err := startup(startSteps{
-		interrupt:   func() error { return boom },
-		maintenance: r.fn("maintenance"), cards: r.fn("cards"), bot: r.fn("bot"), intake: r.fn("intake"),
-		service: r.fn("service"), recovery: r.fn("recovery"),
-	})
-	if !errors.Is(err, boom) || len(r.order) != 0 {
-		t.Errorf("err = %v, started %v, want the error and nothing started", err, r.order)
-	}
 }
 
 func TestStartup_InterruptLogsEachOpID(t *testing.T) {

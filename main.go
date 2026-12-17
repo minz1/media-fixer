@@ -323,33 +323,24 @@ func build(ctx context.Context, cfg *config.Config, database *db.DB, log *slog.L
 func (a *app) serve(ctx context.Context, stop context.CancelFunc) error {
 	handlers := map[string]card.Handler{"inc": a.svc.CardHandler()}
 	renderers := map[string]card.Renderer{"inc": a.svc.CardRenderer()}
-	var maintenance []step
-	var unsub func()
 	outboxDone := make(chan struct{})
 	signalled := make(chan time.Time, 1)
 	context.AfterFunc(ctx, func() { signalled <- time.Now() })
-	startErr := startup(startSteps{
-		interrupt: func() error { return interruptOperations(ctx, a.database, a.log) },
-		maintenance: func() {
-			maintenance = startMaintenance(
-				ctx, a.cfg, a.bundle, a.database, a.bot, a.srv, a.log, handlers, renderers, a.sr, a.outbox,
-				a.svc.LLMHealth())
-			maintenance = append(maintenance, startJellyfinEvents(ctx, a.jws)...)
-		},
-		cards: func() { unsub = startCards(ctx, a.bot, a.database, a.jrnl, handlers, renderers) },
-		bot: func() {
-			a.bot.Start(ctx)
-			go func() { a.outbox.Run(ctx); close(outboxDone) }()
-		},
-		intake:   func() { context.AfterFunc(ctx, a.bot.StopIntake) },
-		service:  a.svc.Start,
-		recovery: a.svc.StartRecovery,
-	})
-	if startErr != nil {
+	if err := interruptOperations(ctx, a.database, a.log); err != nil {
 		stop()
 		_ = a.database.Close()
-		return startErr
+		return err
 	}
+	maintenance := startMaintenance(
+		ctx, a.cfg, a.bundle, a.database, a.bot, a.srv, a.log, handlers, renderers, a.sr, a.outbox,
+		a.svc.LLMHealth())
+	maintenance = append(maintenance, startJellyfinEvents(ctx, a.jws)...)
+	unsub := startCards(ctx, a.bot, a.database, a.jrnl, handlers, renderers)
+	a.bot.Start(ctx)
+	go func() { a.outbox.Run(ctx); close(outboxDone) }()
+	context.AfterFunc(ctx, a.bot.StopIntake)
+	a.svc.Start()
+	a.svc.StartRecovery()
 
 	a.log.InfoContext(ctx, "media-fixer started")
 	httpErr := a.srv.Start(ctx)

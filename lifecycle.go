@@ -17,29 +17,6 @@ type step struct {
 	run  func(ctx context.Context) error
 }
 
-type startSteps struct {
-	interrupt   func() error
-	maintenance func()
-	cards       func()
-	bot         func()
-	intake      func()
-	service     func()
-	recovery    func()
-}
-
-func startup(st startSteps) error {
-	if err := st.interrupt(); err != nil {
-		return err
-	}
-	st.maintenance()
-	st.cards()
-	st.bot()
-	st.intake()
-	st.service()
-	st.recovery()
-	return nil
-}
-
 type shutdownPlan struct {
 	intake  func()
 	cancel  func()
