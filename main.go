@@ -146,10 +146,12 @@ func startMaintenance(
 	sweepSch := startSweep(ctx, clients.Sonarr, database, bot, srv, log, renderers)
 	stuckSch := startStuckQueue(ctx, clients, database, bot, srv, log, handlers, renderers, ob)
 	if sweepSch != nil && stuckSch != nil {
-		srv.SetBabysit(&babysit.Service{
+		bs := &babysit.Service{
 			DB: database, Sonarr: clients.Sonarr, Radarr: clients.Radarr, State: stuckSch.State, LLM: bundle.summary,
 			Model: cfg.LLM.Model, Now: time.Now, Log: log,
-		})
+		}
+		srv.SetBabysit(bs)
+		stuckSch.SetDiscordHelper(babysit.NewDiscordHelper(bs, stuckSch))
 	}
 	var waits []step
 	if sr != nil {

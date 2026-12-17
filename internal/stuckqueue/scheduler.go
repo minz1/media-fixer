@@ -26,10 +26,12 @@ type Scheduler struct {
 	d    *db.DB
 	base context.Context
 
-	mu    sync.Mutex
-	wg    sync.WaitGroup
-	slot  slot
-	store opexec.Store
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	slot    slot
+	store   opexec.Store
+	helper  DiscordHelper
+	pending map[string]pendingConfirm
 }
 
 const lastResultKey = "stuckqueue_last_result"

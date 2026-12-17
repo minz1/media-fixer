@@ -69,11 +69,11 @@ func subjectOf(d Download) string {
 	return card.StuckSubject(appCode(d.App), d.DownloadID)
 }
 
-func itemButtons(d Download, actions []Action) []card.Button {
-	return buttonsFor(Key{App: d.App, DownloadID: d.DownloadID}, d.TargetsFP(), actions)
+func itemButtons(d Download, actions []Action, withHelper bool) []card.Button {
+	return buttonsFor(Key{App: d.App, DownloadID: d.DownloadID}, d.TargetsFP(), actions, withHelper)
 }
 
-func buttonsFor(key Key, fp string, actions []Action) []card.Button {
+func buttonsFor(key Key, fp string, actions []Action, withHelper bool) []card.Button {
 	var out []card.Button
 	for _, a := range actions {
 		id, ok := card.Encode(card.Action{
@@ -85,7 +85,7 @@ func buttonsFor(key Key, fp string, actions []Action) []card.Button {
 		label, style := buttonLook(a)
 		out = append(out, card.Button{Label: label, Style: style, ID: id})
 	}
-	return out
+	return appendHelperButtons(out, key, fp, actions, withHelper)
 }
 
 func buttonLook(a Action) (string, card.Style) {
@@ -108,6 +108,9 @@ func (s *Scheduler) CardHandler() card.Handler {
 		app, ok := appOf(a.Args[0])
 		if !ok {
 			return card.Result{}, fmt.Errorf("%w: app %q", card.ErrUnknownID, a.Args[0])
+		}
+		if res, handled := s.handleHelperVerb(ctx, a.Verb, app, a.Args[1], a.Args[2]); handled {
+			return res, nil
 		}
 		var notice string
 		var err error
@@ -178,17 +181,20 @@ func (s *Scheduler) renderRow(ctx context.Context, snap Snapshot) (card.Renderin
 		if err != nil {
 			return card.Rendering{}, err
 		}
-		return card.Rendered(storedUpdate(snap, waitLine(snap, s.r.Now(), set.MinAge()), s.r.Now(), set.MinAge())), nil
+		up := storedUpdate(
+			snap, waitLine(snap, s.r.Now(), set.MinAge()), s.r.Now(), set.MinAge(), s.discordHelper() != nil,
+		)
+		return card.Rendered(up), nil
 	case StateDue, StateHeld, StateNotified:
-		return card.Rendered(storedUpdate(snap, noteLine(snap.Acted), s.r.Now(), 0)), nil
+		return card.Rendered(storedUpdate(snap, noteLine(snap.Acted), s.r.Now(), 0, s.discordHelper() != nil)), nil
 	}
 	return card.Rendering{Outcome: card.Gone}, nil
 }
 
-func storedUpdate(snap Snapshot, status string, now time.Time, minAge time.Duration) card.Update {
+func storedUpdate(snap Snapshot, status string, now time.Time, minAge time.Duration, withHelper bool) card.Update {
 	return card.Update{
 		Status:  status,
-		Buttons: buttonsFor(snap.Key, snap.TargetsFP, Actions(snap, now, minAge)),
+		Buttons: buttonsFor(snap.Key, snap.TargetsFP, Actions(snap, now, minAge), withHelper),
 	}
 }
 

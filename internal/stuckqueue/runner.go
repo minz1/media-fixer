@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/client"
@@ -65,12 +66,13 @@ type Result struct {
 }
 
 type Runner struct {
-	Sonarr *client.ArrClient
-	Radarr *client.ArrClient
-	DB     *db.DB
-	Wake   func()
-	Now    func() time.Time
-	Log    *slog.Logger
+	Sonarr    *client.ArrClient
+	Radarr    *client.ArrClient
+	DB        *db.DB
+	Wake      func()
+	Now       func() time.Time
+	Log       *slog.Logger
+	hasHelper atomic.Bool
 }
 
 type sweepRun struct {
@@ -362,7 +364,8 @@ func (r *Runner) notify(ctx context.Context, due []Item, capHit bool) {
 		return
 	}
 	slices.SortStableFunc(due, func(a, b Item) int { return cmp.Compare(b.Age, a.Age) })
-	c, shown := stuckCard(due, capHit)
+	withHelper := r.hasHelper.Load()
+	c, shown := stuckCardWithHelper(due, capHit, withHelper)
 	claimAt := r.Now()
 	items := due[:shown]
 	won := map[Key]bool{}
@@ -377,7 +380,7 @@ func (r *Runner) notify(ctx context.Context, due []Item, capHit bool) {
 		}
 		if len(claimed) < shown {
 			var fit int
-			c, fit = stuckCard(claimed, capHit)
+			c, fit = stuckCardWithHelper(claimed, capHit, withHelper)
 			overflow = claimed[fit:]
 		}
 		first := ""

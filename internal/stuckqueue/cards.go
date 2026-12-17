@@ -10,6 +10,10 @@ import (
 const maintenancePath = "/maintenance"
 
 func stuckCard(items []Item, capHit bool) (card.Card, int) {
+	return stuckCardWithHelper(items, capHit, false)
+}
+
+func stuckCardWithHelper(items []Item, capHit, withHelper bool) (card.Card, int) {
 	capLine := fmt.Sprintf("Stopped after clearing %d this run.", maxAutoClears)
 	c := card.Card{Tone: card.Warn, Path: maintenancePath}
 	if len(items) == 0 {
@@ -25,7 +29,7 @@ func stuckCard(items []Item, capHit bool) (card.Card, int) {
 		c.Items = append(c.Items, card.Item{
 			Subject: subjectOf(it.Download),
 			Text:    it.App.Name() + " — " + it.Title + " — " + reason(it),
-			Buttons: itemButtons(it.Download, it.Actions),
+			Buttons: itemButtons(it.Download, it.Actions, withHelper),
 		})
 		c.Footer = fmt.Sprintf("…and %d more", len(items)-i) + tail
 		if len(c.Plain()) > card.MaxPlain || c.Components() > card.MaxBuilt {
