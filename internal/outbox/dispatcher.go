@@ -40,9 +40,28 @@ type Dispatcher struct {
 	log    *slog.Logger
 	wake   chan struct{}
 	now    func() time.Time
-	mu     sync.Mutex
-	failed func(ctx context.Context, r db.OutboxRow, now time.Time, err error) bool
-	gaveUp func(ctx context.Context, r db.OutboxRow, now time.Time)
+	mu        sync.Mutex
+	failed    func(ctx context.Context, r db.OutboxRow, now time.Time, err error) bool
+	gaveUp    func(ctx context.Context, r db.OutboxRow, now time.Time)
+	connected func() bool
+	publicURL string
+}
+
+func (d *Dispatcher) EnableOwnerDigest(connected func() bool, publicURL string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.connected = connected
+	d.publicURL = strings.TrimRight(publicURL, "/")
+}
+
+func (d *Dispatcher) OnDiscordConnected(ctx context.Context) {
+	n, err := d.db.ResetPendingDiscordOutbox(context.WithoutCancel(ctx), d.now())
+	if err != nil {
+		d.log.WarnContext(ctx, "outbox reset pending discord rows", "error", err)
+	} else if n > 0 {
+		d.log.InfoContext(ctx, "outbox woke pending discord rows on reconnect", "rows", n)
+	}
+	d.Wake()
 }
 
 func (d *Dispatcher) OnFailed(f func(ctx context.Context, r db.OutboxRow, now time.Time, err error) bool) {
@@ -60,9 +79,10 @@ func (d *Dispatcher) Flush(ctx context.Context, now time.Time) {
 	defer d.mu.Unlock()
 	for range 3 {
 		if !d.drainAt(ctx, now) {
-			return
+			break
 		}
 	}
+	d.flushOwnerDigest(ctx)
 }
 
 func New(d *db.DB, s Sender, log *slog.Logger) *Dispatcher {

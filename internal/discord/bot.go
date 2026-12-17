@@ -57,6 +57,7 @@ type Bot struct {
 	confirmFor     time.Duration
 	onPass         func()
 	onTimer        func()
+	onConnected    func(context.Context)
 	dropped        func() bool
 	resyncEvery    time.Duration
 	conn           Conn
@@ -106,6 +107,16 @@ func (b *Bot) Conn() Conn {
 	return b.conn
 }
 
+func (b *Bot) IsConnected() bool {
+	return b.Conn().State == ConnConnected
+}
+
+func (b *Bot) SetOnConnected(fn func(context.Context)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.onConnected = fn
+}
+
 func (b *Bot) onConnect(_ *discordgo.Session, _ *discordgo.Connect) {
 	b.stepConn(context.Background(), connEvent{Kind: connGatewayUp})
 }
@@ -119,8 +130,12 @@ func (b *Bot) stepConn(ctx context.Context, ev connEvent) {
 	b.mu.Lock()
 	prev := b.conn
 	next, err := nextConn(prev, ev)
+	var onConn func(context.Context)
 	if err == nil {
 		b.conn = next
+		if next.State == ConnConnected && prev.State != ConnConnected {
+			onConn = b.onConnected
+		}
 	}
 	b.mu.Unlock()
 	if err != nil {
@@ -129,6 +144,9 @@ func (b *Bot) stepConn(ctx context.Context, ev connEvent) {
 	}
 	if next.State != prev.State || next.Attempt != prev.Attempt {
 		b.log.InfoContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
+	}
+	if onConn != nil {
+		onConn(ctx)
 	}
 }
 

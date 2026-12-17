@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
@@ -109,6 +111,54 @@ func (d *DB) PruneOutbox(ctx context.Context, now time.Time) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+const ownerDigestCursorKey = "outbox_owner_digest_id"
+
+func (d *DB) ResetPendingDiscordOutbox(ctx context.Context, now time.Time) (int64, error) {
+	res, err := d.write.ExecContext(ctx, `UPDATE notify_outbox SET next_at = ?
+		WHERE sent_at IS NULL AND gave_up_at IS NULL AND next_at > ?
+		  AND (target = 'owner' OR target LIKE 'discord:%')`, now, now)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (d *DB) GivenUpOwnerOutboxAfter(ctx context.Context, afterID int64, limit int) ([]OutboxRow, error) {
+	rows, err := d.read.QueryContext(ctx, `SELECT id, key, COALESCE(incident_id, ''), target, kind, body,
+		created_at, next_at, attempts FROM notify_outbox
+		WHERE target = 'owner' AND gave_up_at IS NOT NULL AND id > ?
+		ORDER BY id LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OutboxRow
+	for rows.Next() {
+		var r OutboxRow
+		if err = rows.Scan(&r.ID, &r.Key, &r.IncidentID, &r.Target, &r.Kind, &r.Body,
+			&r.CreatedAt, &r.NextAt, &r.Attempts); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) OwnerDigestCursor(ctx context.Context) (int64, error) {
+	raw, err := d.GetSetting(ctx, ownerDigestCursorKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(raw, 10, 64)
+}
+
+func (d *DB) SetOwnerDigestCursor(ctx context.Context, id int64) error {
+	return d.SetSetting(ctx, ownerDigestCursorKey, strconv.FormatInt(id, 10))
 }
 
 func (d *DB) execOutbox(ctx context.Context, q string, args ...any) error {

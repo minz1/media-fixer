@@ -283,6 +283,8 @@ func build(ctx context.Context, cfg *config.Config, database *db.DB, log *slog.L
 
 	a.svc = incident.NewService(ctx, database, a.jrnl, bundle.ag, bundle.ctrl, bundle.summary, a.bot, log)
 	a.outbox = a.svc.Outbox()
+	a.outbox.EnableOwnerDigest(a.bot.IsConnected, cfg.Server.PublicURL)
+	a.bot.SetOnConnected(a.outbox.OnDiscordConnected)
 	llmHealth := a.svc.LLMHealth()
 	bundle.ag.SetLLMHealth(llmHealth)
 	bundle.summary.SetLLMHealth(llmHealth)
