@@ -78,8 +78,11 @@ var (
 
 	reDiscordMention = regexp.MustCompile(`<@!?([0-9]{15,22})>`)
 	reEmail          = regexp.MustCompile(`\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b`)
-	reIPv4           = regexp.MustCompile(`\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b`)
-	reIPv6           = regexp.MustCompile(
+	reVersionPrefix  = regexp.MustCompile(
+		`(?i)(?:\b(?:version|ver|jellyfin|sonarr|radarr|bazarr|ffmpeg|v)\s*[:=/]?\s*\\?"?)$`,
+	)
+	reIPv4 = regexp.MustCompile(`\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b`)
+	reIPv6 = regexp.MustCompile(
 		`(?i)(?:^|[^0-9a-f:])([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:\.[0-9]{1,3}){0,3})(?:[^0-9a-f:]|$)`,
 	)
 )
@@ -437,12 +440,7 @@ func (p *Pseudonymizer) tokenizeFreeText(text string) string {
 }
 
 func (p *Pseudonymizer) tokenizeIPs(text string) string {
-	out := reIPv4.ReplaceAllStringFunc(text, func(m string) string {
-		if _, err := netip.ParseAddr(m); err != nil {
-			return m
-		}
-		return p.TokenForIP(m)
-	})
+	out := p.tokenizeIPv4(text)
 	out = reIPv6.ReplaceAllStringFunc(out, func(m string) string {
 		sub := reIPv6.FindStringSubmatchIndex(m)
 		if len(sub) < ipv6MatchCoords {
@@ -459,6 +457,43 @@ func (p *Pseudonymizer) tokenizeIPs(text string) string {
 		return m[:sub[2]] + p.TokenForIP(cand) + m[sub[3]:]
 	})
 	return out
+}
+
+func (p *Pseudonymizer) tokenizeIPv4(text string) string {
+	matches := reIPv4.FindAllStringIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var sb strings.Builder
+	sb.Grow(len(text))
+	pos := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		sb.WriteString(text[pos:start])
+		cand := text[start:end]
+		if shouldSkipIPv4(text, start, end) {
+			sb.WriteString(cand)
+		} else if _, err := netip.ParseAddr(cand); err != nil {
+			sb.WriteString(cand)
+		} else {
+			sb.WriteString(p.TokenForIP(cand))
+		}
+		pos = end
+	}
+	sb.WriteString(text[pos:])
+	return sb.String()
+}
+
+func shouldSkipIPv4(text string, start, end int) bool {
+	if start > 0 && text[start-1] == '.' {
+		return true
+	}
+	if end < len(text) && text[end] == '.' {
+		return true
+	}
+	const prefixLookback = 24
+	from := max(0, start-prefixLookback)
+	return reVersionPrefix.MatchString(text[from:start])
 }
 
 func (p *Pseudonymizer) Detokenize(text string) string {

@@ -36,6 +36,7 @@ func TestPseudonymizer_TokenizeDetokenizeAndIPClasses(t *testing.T) {
 		`[INF] User Dave started playback DeviceName: Dave Pixel 9, Hostname: media-box.lan`,
 		`cgnat=100.64.0.1 cgnat2=100.127.255.254 priv=10.10.0.2 pub=203.0.113.42 pub2=100.63.255.255 v6=::1`,
 		`contact alice@example.com or <@987654321098765432>`,
+		`Jellyfin 10.11.3.0 version: "10.11.3.0" v 10.11.3.0 dotted=1.2.3.4.5`,
 		`ffmpeg time=00:01:40.00 bitrate=89144535 1920x1080 speed=18.9x 2026-12-17T21:00:00Z`,
 	}, "\n")
 
@@ -63,6 +64,7 @@ func TestPseudonymizer_TokenizeDetokenizeAndIPClasses(t *testing.T) {
 		"device-1",
 		"email-1",
 		"host-1",
+		`Jellyfin 10.11.3.0 version: "10.11.3.0" v 10.11.3.0 dotted=1.2.3.4.5`,
 		"ffmpeg time=00:01:40.00 bitrate=89144535 1920x1080 speed=18.9x 2026-12-17T21:00:00Z",
 	} {
 		if !strings.Contains(tok, want) {
