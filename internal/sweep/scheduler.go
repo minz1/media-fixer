@@ -198,15 +198,19 @@ func (s *Scheduler) RunSeries(ctx context.Context, series client.Series, pass Pa
 	})
 }
 
+func (s *Scheduler) cancelLiveLocked() context.CancelCauseFunc {
+	if s.active && !s.dry {
+		return s.cancel
+	}
+	return nil
+}
+
 func (s *Scheduler) CancelLive(ctx context.Context, cause error) (bool, error) {
 	if err := s.ready(ctx); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
-	var cancel context.CancelCauseFunc
-	if s.active && !s.dry {
-		cancel = s.cancel
-	}
+	cancel := s.cancelLiveLocked()
 	s.mu.Unlock()
 	if cancel == nil {
 		return false, nil
@@ -226,17 +230,21 @@ func (s *Scheduler) Status(ctx context.Context) (SlotView, error) {
 }
 
 func (s *Scheduler) Save(ctx context.Context, set Settings, now time.Time) error {
-	if err := SaveSettings(ctx, s.d, set, now); err != nil {
-		return err
+	s.mu.Lock()
+	err := SaveSettings(ctx, s.d, set, now)
+	var cancel context.CancelCauseFunc
+	if err == nil && !set.Enabled {
+		if rerr := s.ready(context.WithoutCancel(ctx)); rerr == nil {
+			cancel = s.cancelLiveLocked()
+		} else if !errors.Is(rerr, card.ErrRestarting) {
+			err = rerr
+		}
 	}
-	if set.Enabled {
-		return nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel(ErrDisabled)
 	}
-	_, err := s.CancelLive(context.WithoutCancel(ctx), ErrDisabled)
-	if err != nil && !errors.Is(err, card.ErrRestarting) {
-		return err
-	}
-	return nil
+	return err
 }
 
 func (s *Scheduler) reconcile() error {
@@ -317,6 +325,17 @@ func (s *Scheduler) startRun(q startReq) error {
 	if s.stopped || s.base.Err() != nil {
 		s.mu.Unlock()
 		return card.ErrRestarting
+	}
+	if !q.dry {
+		latest, lerr := LoadSettings(s.base, s.d)
+		if lerr != nil {
+			s.mu.Unlock()
+			return lerr
+		}
+		if !latest.Enabled {
+			s.mu.Unlock()
+			return ErrDisabled
+		}
 	}
 	if s.active {
 		s.mu.Unlock()

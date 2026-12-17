@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/stuckqueue"
 )
 
@@ -317,41 +318,253 @@ func TestCheck_C10OneWay(t *testing.T) {
 	}
 }
 
-func TestAllowedAndActions(t *testing.T) {
+func smAllSamples() []stuckqueue.Snapshot {
+	miss := func(s stuckqueue.Snapshot) stuckqueue.Snapshot { s.Misses = 1; return s }
+	noted := func(res stuckqueue.ActResult, f stuckqueue.Files) stuckqueue.Snapshot {
+		s := smNotified()
+		s.Acted = &stuckqueue.Acted{Action: stuckqueue.ActionImport, At: smAt(8 * time.Hour), Result: res, Files: f}
+		return s
+	}
+	return []stuckqueue.Snapshot{
+		smUntracked(),
+		smWaiting(), miss(smWaiting()),
+		smDue(), miss(smDue()),
+		smHeld(), miss(smHeld()),
+		smNotified(), miss(smNotified()),
+		noted(stuckqueue.ResultImportFailed, stuckqueue.Files{N: 2, M: 2}),
+		noted(stuckqueue.ResultPartial, stuckqueue.Files{N: 1, M: 2}),
+		smInflight(),
+		smActedRemove(), smActedImport(2, 2), smActedImport(1, 2),
+		smActedRegrab(stuckqueue.ResultOK, 1), smActedRegrab(stuckqueue.ResultUnfinished, 1),
+		smCleared(), miss(smCleared()),
+	}
+}
+
+func smResultEvents(s stuckqueue.Snapshot, a stuckqueue.OwnerAction, at time.Time) []stuckqueue.Event {
+	files := stuckqueue.Files{N: 2, M: 2}
+	switch a {
+	case stuckqueue.OwnerRemove:
+		return []stuckqueue.Event{{Kind: stuckqueue.EvActed, At: at, MinAge: smMinAge, Action: stuckqueue.ActionRemove}}
+	case stuckqueue.OwnerRegrab:
+		return []stuckqueue.Event{{
+			Kind: stuckqueue.EvActed, At: at, MinAge: smMinAge, Action: stuckqueue.ActionRegrab, OpID: 3,
+		}}
+	case stuckqueue.OwnerImport:
+		return []stuckqueue.Event{
+			{Kind: stuckqueue.EvImportPosted, At: at, MinAge: smMinAge, CommandID: 7, Files: files},
+			{Kind: stuckqueue.EvActed, At: at, MinAge: smMinAge, Action: stuckqueue.ActionImport, Files: files},
+		}
+	case stuckqueue.OwnerMappedImport:
+		return []stuckqueue.Event{{
+			Kind: stuckqueue.EvImportPosted, At: at, MinAge: smMinAge, CommandID: 7, Mapped: true, Files: files,
+		}}
+	case stuckqueue.OwnerResume:
+		op := int64(1)
+		if s.Acted != nil && s.Acted.OpID > 0 {
+			op = s.Acted.OpID
+		}
+		return []stuckqueue.Event{
+			{Kind: stuckqueue.EvResumed, At: at, MinAge: smMinAge, OpID: op, Done: true},
+			{Kind: stuckqueue.EvResumed, At: at, MinAge: smMinAge, OpID: op, Done: false},
+		}
+	}
+	return nil
+}
+
+func TestAllowed_MatchesNext(t *testing.T) {
 	t.Parallel()
-	inside := smAt(time.Hour)
-	past := smAt(7 * time.Hour)
-	if err := stuckqueue.Allowed(smUntracked(), stuckqueue.OwnerRemove, past, smMinAge); err != nil {
-		t.Errorf("untracked remove refused: %v", err)
+	owners := []stuckqueue.OwnerAction{
+		stuckqueue.OwnerRemove, stuckqueue.OwnerRegrab, stuckqueue.OwnerImport,
+		stuckqueue.OwnerMappedImport, stuckqueue.OwnerResume,
 	}
-	if err := stuckqueue.Allowed(smUntracked(), stuckqueue.OwnerImport, past, smMinAge); err == nil {
-		t.Error("untracked import allowed")
+	nows := []time.Time{smAt(0), smAt(3 * time.Hour), smAt(7 * time.Hour), smAt(17 * 24 * time.Hour)}
+	for _, s := range smAllSamples() {
+		for _, now := range nows {
+			for _, a := range owners {
+				allowed := stuckqueue.Allowed(s, a, now, smMinAge) == nil
+				for _, e := range smResultEvents(s, a, now) {
+					_, _, err := stuckqueue.Next(s, e)
+					if (err == nil) != allowed {
+						t.Errorf("%s now %s %s: Allowed = %v, Next(%s) = %v", s.State, now, a, allowed, e.Kind, err)
+					}
+				}
+			}
+			for _, act := range stuckqueue.Actions(s, now, smMinAge) {
+				if err := stuckqueue.Allowed(s, stuckqueue.OwnerAction(act), now, smMinAge); err != nil {
+					t.Errorf("%s now %s: Actions offered %s but Allowed refused: %v", s.State, now, act, err)
+				}
+			}
+		}
 	}
-	if err := stuckqueue.Allowed(smWaiting(), stuckqueue.OwnerImport, inside, smMinAge); err == nil {
-		t.Error("inside-wait import allowed")
+}
+
+func TestAllowed_Texts(t *testing.T) {
+	t.Parallel()
+	const changed = "this changed, look again"
+	const actedStamp = "2026-11-01 08:00 UTC"
+	cases := []struct {
+		name string
+		s    stuckqueue.Snapshot
+		a    stuckqueue.OwnerAction
+		now  time.Time
+		want string
+	}{
+		{
+			"untracked regrab", smUntracked(), stuckqueue.OwnerRegrab, smAt(0),
+			"no run has checked this download yet; only Remove is allowed until one does",
+		},
+		{
+			"untracked mapped", smUntracked(), stuckqueue.OwnerMappedImport, smAt(0),
+			"no run has checked this download yet; only Remove is allowed until one does",
+		},
+		{"untracked resume", smUntracked(), stuckqueue.OwnerResume, smAt(0), changed},
+		{
+			"in wait import", smWaiting(), stuckqueue.OwnerImport, smAt(30 * time.Minute),
+			"this download is inside the 6 h wait until 2026-11-01 06:00 UTC; only Remove is allowed",
+		},
+		{"in wait resume", smWaiting(), stuckqueue.OwnerResume, smAt(0), changed},
+		{"open resume", smNotified(), stuckqueue.OwnerResume, smAt(7 * time.Hour), changed},
+		{"inflight remove", smInflight(), stuckqueue.OwnerRemove, smAt(0), "an import for this download is running"},
+		{
+			"inflight mapped", smInflight(), stuckqueue.OwnerMappedImport, smAt(0),
+			"an import for this download is running",
+		},
+		{"inflight resume", smInflight(), stuckqueue.OwnerResume, smAt(0), changed},
+		{
+			"unfinished remove", smActedRegrab(stuckqueue.ResultUnfinished, 1), stuckqueue.OwnerRemove, smAt(0),
+			"already re-grabbed at " + actedStamp,
+		},
+		{
+			"unfinished mapped", smActedRegrab(stuckqueue.ResultUnfinished, 1), stuckqueue.OwnerMappedImport, smAt(0),
+			"already re-grabbed at " + actedStamp,
+		},
+		{
+			"removed regrab", smActedRemove(), stuckqueue.OwnerRegrab, smAt(7 * time.Hour),
+			"already removed at " + actedStamp,
+		},
+		{
+			"imported import", smActedImport(2, 2), stuckqueue.OwnerImport, smAt(7 * time.Hour),
+			"already imported at " + actedStamp,
+		},
+		{"regrab ok resume", smActedRegrab(stuckqueue.ResultOK, 1), stuckqueue.OwnerResume, smAt(0), changed},
 	}
-	if err := stuckqueue.Allowed(smWaiting(), stuckqueue.OwnerImport, past, smMinAge); err != nil {
-		t.Errorf("past-wait import refused: %v", err)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			err := stuckqueue.Allowed(c.s, c.a, c.now, smMinAge)
+			if !errors.Is(err, stuckqueue.ErrRefused) || !strings.HasSuffix(err.Error(), c.want) {
+				t.Errorf("err = %v, want refusal %q", err, c.want)
+			}
+		})
 	}
-	if err := stuckqueue.Allowed(smInflight(), stuckqueue.OwnerRemove, past, smMinAge); err == nil {
-		t.Error("inflight remove allowed")
+	ok := []struct {
+		s stuckqueue.Snapshot
+		a stuckqueue.OwnerAction
+		n time.Time
+	}{
+		{smUntracked(), stuckqueue.OwnerRemove, smAt(0)},
+		{smWaiting(), stuckqueue.OwnerRemove, smAt(0)},
+		{smWaiting(), stuckqueue.OwnerImport, smAt(7 * time.Hour)},
+		{smActedImport(1, 2), stuckqueue.OwnerMappedImport, smAt(7 * time.Hour)},
+		{smActedRegrab(stuckqueue.ResultUnfinished, 1), stuckqueue.OwnerResume, smAt(7 * time.Hour)},
+		{smNotified(), stuckqueue.OwnerRegrab, smAt(7 * time.Hour)},
 	}
-	if err := stuckqueue.Allowed(smActedImport(1, 3), stuckqueue.OwnerMappedImport, past, smMinAge); err != nil {
-		t.Errorf("acted import mapped_import refused: %v", err)
+	for _, c := range ok {
+		if err := stuckqueue.Allowed(c.s, c.a, c.n, smMinAge); err != nil {
+			t.Errorf("%s %s: %v", c.s.State, c.a, err)
+		}
 	}
-	unfin := smActedRegrab(stuckqueue.ResultUnfinished, 4)
-	if err := stuckqueue.Allowed(unfin, stuckqueue.OwnerResume, past, smMinAge); err != nil {
-		t.Errorf("unfinished regrab resume refused: %v", err)
+}
+
+func TestActions_PerState(t *testing.T) {
+	t.Parallel()
+	now := smAt(7 * time.Hour)
+	remove := []stuckqueue.Action{stuckqueue.ActionRemove}
+	cases := []struct {
+		name string
+		s    stuckqueue.Snapshot
+		now  time.Time
+		want []stuckqueue.Action
+	}{
+		{"untracked", smUntracked(), now, remove},
+		{"in wait", smWaiting(), smAt(0), remove},
+		{"waiting past the wait", smWaiting(), now, remove},
+		{"due", smDue(), now, stuckqueue.OfferAll.Actions()},
+		{"held", smHeld(), now, remove},
+		{"notified", smNotified(), now, stuckqueue.OfferAll.Actions()},
+		{"cleared", smCleared(), now, remove},
+		{"inflight", smInflight(), now, nil},
+		{"remove", smActedRemove(), now, nil},
+		{"import", smActedImport(2, 2), now, nil},
+		{"regrab ok", smActedRegrab(stuckqueue.ResultOK, 1), now, nil},
+		{"unfinished", smActedRegrab(stuckqueue.ResultUnfinished, 1), now, []stuckqueue.Action{"resume"}},
 	}
-	wantRemove := []stuckqueue.Action{stuckqueue.ActionRemove}
-	if got := stuckqueue.Actions(smWaiting(), inside, smMinAge); !slices.Equal(got, wantRemove) {
-		t.Errorf("waiting actions = %v", got)
+	for _, c := range cases {
+		if got := stuckqueue.Actions(c.s, c.now, smMinAge); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
-	wantResume := []stuckqueue.Action{stuckqueue.Action(stuckqueue.OwnerResume)}
-	if got := stuckqueue.Actions(unfin, past, smMinAge); !slices.Equal(got, wantResume) {
-		t.Errorf("unfinished actions = %v", got)
+	if got := stuckqueue.OfferAll.Actions(); !slices.Equal(got, []stuckqueue.Action{"import", "regrab", "remove"}) {
+		t.Errorf("OfferAll = %v", got)
 	}
-	if m := stuckqueue.Meta(unfin); m.Label != "Unfinished" || m.Tone != stuckqueue.ToneWarn {
-		t.Errorf("unfinished meta = %+v", m)
+	if got := stuckqueue.OfferNone.Actions(); len(got) != 0 {
+		t.Errorf("OfferNone = %v", got)
+	}
+}
+
+func TestStuckMeta_EveryState(t *testing.T) {
+	t.Parallel()
+	for _, st := range stuckqueue.States() {
+		m := stuckqueue.Meta(stuckqueue.Snapshot{State: st})
+		if m.Label == "" && st != stuckqueue.StateUntracked && st != stuckqueue.StateActed {
+			t.Errorf("%s: no label", st)
+		}
+		if m.Stored != (st != stuckqueue.StateUntracked) || m.Terminal != (st == stuckqueue.StateUntracked) {
+			t.Errorf("%s: stored %v terminal %v", st, m.Stored, m.Terminal)
+		}
+		if m.Tone == "" || len(m.Drivers) == 0 {
+			t.Errorf("%s: tone %q drivers %v", st, m.Tone, m.Drivers)
+		}
+	}
+	labels := map[string]stuckqueue.Snapshot{
+		"Waiting": smWaiting(), "New": smDue(), "Held": smHeld(), "Stuck": smNotified(), "Importing": smInflight(),
+		"Cleared": smCleared(), "Imported": smActedImport(2, 2), "Re-grabbed": smActedRegrab(stuckqueue.ResultOK, 1),
+		"Removed": smActedRemove(), "Unfinished": smActedRegrab(stuckqueue.ResultUnfinished, 1),
+	}
+	for want, s := range labels {
+		if got := stuckqueue.Meta(s); got.Label != want {
+			t.Errorf("%s: label %q, want %q", s.State, got.Label, want)
+		}
+	}
+	if got := stuckqueue.Meta(labels["Unfinished"]); got.Tone != stuckqueue.ToneWarn ||
+		!slices.Contains(got.Drivers, stuckqueue.DriverOwner) {
+		t.Errorf("unfinished meta = %+v", got)
+	}
+	if got := stuckqueue.Meta(smInflight()).Drivers; !slices.Equal(
+		got, []stuckqueue.Driver{stuckqueue.DriverHousekeeping},
+	) {
+		t.Errorf("inflight drivers = %v", got)
+	}
+	if got := stuckqueue.Meta(smActedRemove()).Drivers; !slices.Equal(
+		got, []stuckqueue.Driver{stuckqueue.DriverRun, stuckqueue.DriverHousekeeping},
+	) {
+		t.Errorf("acted drivers = %v", got)
+	}
+	if got := stuckqueue.Meta(smHeld()).Drivers; !slices.Equal(got, []stuckqueue.Driver{stuckqueue.DriverRun}) {
+		t.Errorf("held drivers = %v", got)
+	}
+}
+
+func TestStates_StoredMatchesDB(t *testing.T) {
+	t.Parallel()
+	var stored []string
+	for _, s := range stuckqueue.States() {
+		if stuckqueue.Meta(stuckqueue.Snapshot{State: s}).Stored {
+			stored = append(stored, string(s))
+		}
+	}
+	got, want := slices.Sorted(slices.Values(stored)), slices.Sorted(slices.Values(db.StuckStates()))
+	if !slices.Equal(got, want) {
+		t.Errorf("stored states %v, db.StuckStates() %v", got, want)
 	}
 }

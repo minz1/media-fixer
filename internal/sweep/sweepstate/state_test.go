@@ -88,3 +88,128 @@ func TestItemMoveAndInsert(t *testing.T) {
 		t.Errorf("CheckInsert(grabbing) = %v", err)
 	}
 }
+
+func TestCheckRun_Table(t *testing.T) {
+	t.Parallel()
+	full := func(s sweepstate.RunStatus, reason string) sweepstate.RunSnap {
+		return sweepstate.RunSnap{Status: s, HasCounts: true, HasFinished: true, Reason: reason}
+	}
+	cases := []struct {
+		name string
+		snap sweepstate.RunSnap
+		ok   bool
+	}{
+		{"running", sweepstate.RunSnap{Status: sweepstate.Running}, true},
+		{"running with counts", sweepstate.RunSnap{Status: sweepstate.Running, HasCounts: true}, false},
+		{"running with reason", sweepstate.RunSnap{Status: sweepstate.Running, Reason: "x"}, false},
+		{"done", full(sweepstate.Done, ""), true},
+		{"done with reason", full(sweepstate.Done, "x"), false},
+		{"paused without finish", sweepstate.RunSnap{Status: sweepstate.Paused, HasCounts: true}, false},
+		{"failed", full(sweepstate.Failed, "x"), true},
+		{"failed without reason", full(sweepstate.Failed, ""), false},
+		{"refused without reason", full(sweepstate.Refused, ""), false},
+		{"interrupted", full(sweepstate.Interrupted, "x"), true},
+		{
+			"interrupted without counts",
+			sweepstate.RunSnap{Status: sweepstate.Interrupted, HasFinished: true, Reason: "x"},
+			false,
+		},
+		{"crashed", sweepstate.RunSnap{Status: sweepstate.Crashed}, true},
+		{"crashed with counts", sweepstate.RunSnap{Status: sweepstate.Crashed, HasCounts: true}, false},
+		{"crashed with finish", sweepstate.RunSnap{Status: sweepstate.Crashed, HasFinished: true}, false},
+		{"unknown", sweepstate.RunSnap{Status: "bogus"}, false},
+	}
+	for _, c := range cases {
+		if err := sweepstate.CheckRun(c.snap); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok = %v", c.name, err, c.ok)
+		}
+	}
+}
+
+func TestS1_Copies_MetaCoversEveryStatus(t *testing.T) {
+	t.Parallel()
+	for _, s := range sweepstate.RunStatuses() {
+		m := sweepstate.Meta(s)
+		if m.Tone == "" || m.Label == "" {
+			t.Errorf("%s: tone %q, label %q", s, m.Tone, m.Label)
+		}
+		if s != sweepstate.Crashed && (m.Label != string(s) || m.Info != "") {
+			t.Errorf("%s: label %q, info %q", s, m.Label, m.Info)
+		}
+	}
+	stored := slices.Clone(sweepstate.StatusesWhere(func(m sweepstate.RunMeta) bool { return m.Stored }))
+	slices.Sort(stored)
+	want := []sweepstate.RunStatus{"running", "done", "paused", "refused", "failed", "interrupted"}
+	slices.Sort(want)
+	if !slices.Equal(stored, want) {
+		t.Errorf("stored = %v, want %v", stored, want)
+	}
+	c := sweepstate.Meta(sweepstate.Crashed)
+	if c.Stored || c.Label != "interrupted" || c.Info == "" {
+		t.Errorf("crashed meta = %+v", c)
+	}
+}
+
+func TestS3_Copies_GrabSetUnchanged(t *testing.T) {
+	t.Parallel()
+	got := slices.Clone(sweepstate.ItemsWhere(func(m sweepstate.ItemMeta) bool { return m.Grab }))
+	slices.Sort(got)
+	want := []sweepstate.ItemResult{"grabbing", "imported", "failed", "refused", "archive", "downloading"}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("Grab = %v, want %v", got, want)
+	}
+	if n := len(sweepstate.ItemResults()); n != 10 {
+		t.Errorf("%d stored results, want 10", n)
+	}
+	for _, r := range sweepstate.ItemResults() {
+		if r == sweepstate.ItemNone {
+			t.Error("ItemNone listed as stored")
+		}
+	}
+}
+
+func TestCheckItem_Table(t *testing.T) {
+	t.Parallel()
+	type c struct {
+		r        sweepstate.ItemResult
+		dry      bool
+		rel, eps string
+		ok       bool
+	}
+	cases := []c{
+		{sweepstate.Grabbing, false, "r", "", true},
+		{sweepstate.Grabbing, false, "", "", false},
+		{sweepstate.Grabbing, true, "r", "", false},
+		{sweepstate.Imported, false, "r", "e", true},
+		{sweepstate.Imported, false, "", "", false},
+		{sweepstate.Downloading, false, "r", "", true},
+		{sweepstate.Archive, true, "r", "", false},
+		{sweepstate.ItemRefused, false, "r", "", true},
+		{sweepstate.ItemRefused, false, "", "", false},
+		{sweepstate.ItemFailed, false, "", "", true},
+		{sweepstate.ItemFailed, true, "", "", true},
+		{sweepstate.ItemFailed, false, "r", "", true},
+		{sweepstate.NoPack, false, "", "", true},
+		{sweepstate.NoPack, true, "", "", true},
+		{sweepstate.NoPack, false, "r", "", false},
+		{sweepstate.WouldGrab, true, "r", "", true},
+		{sweepstate.WouldGrab, false, "r", "", false},
+		{sweepstate.WouldGrab, true, "", "", false},
+		{sweepstate.Searched, false, "", "e", true},
+		{sweepstate.Searched, false, "", "", false},
+		{sweepstate.Searched, true, "", "e", false},
+		{sweepstate.Searched, false, "r", "e", false},
+		{sweepstate.WouldSearch, true, "", "e", true},
+		{sweepstate.WouldSearch, true, "", "", false},
+		{sweepstate.WouldSearch, false, "", "e", false},
+		{sweepstate.WouldSearch, true, "r", "e", false},
+		{sweepstate.ItemNone, false, "", "", false},
+		{"bogus", false, "", "", false},
+	}
+	for _, x := range cases {
+		if err := sweepstate.CheckItem(x.r, x.dry, x.rel, x.eps); (err == nil) != x.ok {
+			t.Errorf("CheckItem(%q, dry=%v, %q, %q) = %v, want ok = %v", x.r, x.dry, x.rel, x.eps, err, x.ok)
+		}
+	}
+}

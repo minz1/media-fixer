@@ -2,6 +2,7 @@ package sweep_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -164,6 +165,78 @@ func TestS6_2_to_6_4_EnabledAtTable(t *testing.T) {
 		got := sweep.EnabledAtForTest(tc.prev, tc.next, now)
 		if (got == nil) != (tc.want == nil) || got != nil && !got.Equal(*tc.want) {
 			t.Errorf("%s: enabledAt = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestS6_5_DisableDuringRunNowStartRefusesLiveRun(t *testing.T) {
+	t.Parallel()
+	h, sch := scheduledAt(t, t0(), settings())
+	h.fake.addSeries(1, "Show", missingEps(1, 1, 11, 12)...)
+	h.fake.setReleases(seasonKey(1, 1), seasonRel("g1", "Show S01", "Comet", 10))
+	h.fake.plan("g1", grabPlan{grabbed: true, outcome: "downloadFolderImported", after: 1})
+	var saveErr error
+	var once sync.Once
+	origNow := h.runner.Now
+	h.runner.Now = func() time.Time {
+		now := origNow()
+		once.Do(func() {
+			saveErr = sch.Save(context.Background(), disabled(), now)
+		})
+		return now
+	}
+	err := sch.RunNow(t.Context(), "manual", false)
+	sweep.WaitRunsForTest(sch)
+	if saveErr != nil {
+		t.Fatalf("Save: %v", saveErr)
+	}
+	if !errors.Is(err, sweep.ErrDisabled) {
+		t.Fatalf("RunNow = %v, want ErrDisabled", err)
+	}
+	if runs := h.runs(t); len(runs) != 0 {
+		t.Errorf("runs = %+v, want none after concurrent disable", runs)
+	}
+	if n := h.fake.countWrites("POST /release"); n != 0 {
+		t.Errorf("POST /release = %d, want 0", n)
+	}
+}
+
+func TestS6_5_ConcurrentSaveDisableAndRunNowNeverFinishesLive(t *testing.T) {
+	t.Parallel()
+	for i := range 16 {
+		h, sch := scheduledAt(t, t0(), settings())
+		h.fake.addSeries(1, "Show", missingEps(1, 1, 11, 12)...)
+		h.fake.setReleases(seasonKey(1, 1), seasonRel("g1", "Show S01", "Comet", 10))
+		h.fake.plan("g1", grabPlan{grabbed: true, outcome: "downloadFolderImported", after: 1})
+		ready := make(chan struct{})
+		var wg sync.WaitGroup
+		var runErr, saveErr error
+		wg.Go(func() {
+			<-ready
+			runErr = sch.RunNow(t.Context(), "manual", false)
+		})
+		wg.Go(func() {
+			<-ready
+			saveErr = sch.Save(context.Background(), disabled(), h.clock.Now())
+		})
+		close(ready)
+		wg.Wait()
+		sweep.WaitRunsForTest(sch)
+		if saveErr != nil {
+			t.Fatalf("round %d: Save: %v", i, saveErr)
+		}
+		runs := h.runs(t)
+		switch {
+		case errors.Is(runErr, sweep.ErrDisabled):
+			if len(runs) != 0 {
+				t.Fatalf("round %d: refused RunNow left runs %+v", i, runs)
+			}
+		case runErr == nil:
+			if len(runs) > 0 && runs[0].Status != sweepstate.Interrupted {
+				t.Fatalf("round %d: run status = %s, want interrupted or none", i, runs[0].Status)
+			}
+		default:
+			t.Fatalf("round %d: unexpected RunNow err = %v", i, runErr)
 		}
 	}
 }

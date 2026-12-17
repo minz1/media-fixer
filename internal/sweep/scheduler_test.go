@@ -846,3 +846,66 @@ func TestScheduler_CorruptEnabledRowNeverFires(t *testing.T) {
 		t.Errorf("NextRun = %v, want nil", next)
 	}
 }
+
+func TestS2_6_RefusalOrderMatchesToday(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		dry     bool
+		enabled bool
+		active  bool
+		paused  bool
+		want    error
+	}{
+		{"live disabled", false, false, false, false, sweep.ErrDisabled},
+		{"live disabled and active", false, false, true, false, sweep.ErrDisabled},
+		{"live disabled and paused", false, false, false, true, sweep.ErrDisabled},
+		{"live disabled active paused", false, false, true, true, sweep.ErrDisabled},
+		{"live active", false, true, true, false, sweep.ErrRunActive},
+		{"live active and paused", false, true, true, true, sweep.ErrRunActive},
+		{"live paused", false, true, false, true, sweep.ErrPaused},
+		{"live free", false, true, false, false, nil},
+		{"dry disabled free", true, false, false, false, nil},
+		{"dry disabled active", true, false, true, false, sweep.ErrRunActive},
+		{"dry disabled paused", true, false, false, true, sweep.ErrPaused},
+		{"dry disabled active paused", true, false, true, true, sweep.ErrRunActive},
+		{"dry active", true, true, true, false, sweep.ErrRunActive},
+		{"dry paused", true, true, false, true, sweep.ErrPaused},
+		{"dry free", true, true, false, false, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := settings()
+			s.Enabled = c.enabled
+			h, sch := scheduledAt(t, t0(), s)
+			if c.active {
+				h.fake.addSeries(1, "Show", missingEps(1, 1, 11, 12)...)
+				h.fake.setReleases(seasonKey(1, 1), seasonRel("g1", "Show S01", "Comet", 10))
+				entered, release := make(chan struct{}), make(chan struct{})
+				h.fake.beforeLookup = func() {
+					close(entered)
+					<-release
+				}
+				if err := sch.RunNow(t.Context(), "manual", true); err != nil {
+					t.Fatalf("start active dry run: %v", err)
+				}
+				<-entered
+				defer func() {
+					close(release)
+					sweep.WaitRunsForTest(sch)
+				}()
+			}
+			if c.paused {
+				h.setPaused(t, true)
+			}
+			err := sch.RunNow(t.Context(), "manual", c.dry)
+			if !errors.Is(err, c.want) || (err == nil) != (c.want == nil) {
+				t.Errorf("%s: RunNow = %v, want %v", c.name, err, c.want)
+			}
+			if !c.active {
+				sweep.WaitRunsForTest(sch)
+			}
+		})
+	}
+}
