@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -71,6 +72,7 @@ func buildAgentComponents(
 	if cfg.LLM.BaseURL != "" {
 		llmCfg.BaseURL = cfg.LLM.BaseURL
 	}
+	llmCfg.HTTPClient = &http.Client{Transport: agent.NewReasoningTransport(nil)}
 	llmClient := openai.NewClientWithConfig(llmCfg)
 
 	b := &agentBundle{

@@ -83,13 +83,15 @@ type (
 )
 
 const (
-	MaxRoundsForTest = maxRounds
+	MaxRoundsForTest       = maxRounds
+	MaxEmptyRepliesForTest = maxEmptyReplies
 
 	EvClaimed       = evClaimed
 	EvClaimRefused  = evClaimRefused
 	EvClaimFailed   = evClaimFailed
 	EvToolCalls     = evToolCalls
 	EvTextOnly      = evTextOnly
+	EvEmptyReply    = evEmptyReply
 	EvLLMFailed     = evLLMFailed
 	EvConcluded     = evConcluded
 	EvBudgetTripped = evBudgetTripped

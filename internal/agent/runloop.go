@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	openai "github.com/sashabaranov/go-openai"
@@ -12,7 +13,11 @@ import (
 	"github.com/minz1/mediafixer/internal/journal"
 )
 
-const journalWriteTimeout = 5 * time.Second
+const (
+	journalWriteTimeout = 5 * time.Second
+	toolChoiceRequired  = "required"
+	emptyReplyNudge     = "Continue: call a tool, or call complete_diagnosis with what you have."
+)
 
 type runLoop struct {
 	a         *Agent
@@ -23,6 +28,7 @@ type runLoop struct {
 	assistant openai.ChatCompletionMessage
 	toolStart int
 	gate      Gate
+	wire      *turnWire
 	journal   *db.Event
 	result    *DiagnosticResult
 	finding   *DiagnosticResult
@@ -34,6 +40,7 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (l *runLoop) run(ctx context.Context, seed []openai.ChatCompletionMessage) RunExit {
+	l.wire = newTurnWire()
 	l.claim(ctx, seed)
 	for !RunMeta(l.snap.State).Terminal {
 		if l.snap.State == RunInBatch {
@@ -45,26 +52,54 @@ func (l *runLoop) run(ctx context.Context, seed []openai.ChatCompletionMessage) 
 	return l.exit()
 }
 
+func isEmptyReply(msg openai.ChatCompletionMessage) bool {
+	return len(msg.ToolCalls) == 0 && strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.Refusal) == ""
+}
+
 func (l *runLoop) reply(ctx context.Context) {
 	if kind, stop := gateStop(l.gate.Live(ctx)); stop {
 		l.fire(ctx, runEvent{kind: kind})
 		return
 	}
 	round := l.snap.Round
-	resp, err := l.a.llmCall(ctx, openai.ChatCompletionRequest{
-		Model:    l.a.model,
-		Messages: l.messages,
-		Tools:    toolDefs(),
+	resp, err := l.a.llmCall(withTurnWire(ctx, l.wire), openai.ChatCompletionRequest{
+		Model:      l.a.model,
+		Messages:   l.messages,
+		Tools:      toolDefs(),
+		ToolChoice: toolChoiceRequired,
 	})
 	if err != nil {
 		l.fire(ctx, runEvent{kind: evLLMFailed, err: fmt.Errorf("llm round %d: %w", round, err)})
 		return
 	}
-	msg := resp.Choices[0].Message
+	choice := resp.Choices[0]
+	msg := choice.Message
+	nativeFinish, reasoningDetails := l.wire.take()
+	l.a.logTurn(ctx, l.inc.ID, round, msg, turnMeta{
+		FinishReason:        string(choice.FinishReason),
+		NativeFinishReason:  nativeFinish,
+		Usage:               resp.Usage,
+		HasReasoningDetails: len(reasoningDetails) > 0,
+	})
+	if isEmptyReply(msg) {
+		l.assistant = msg
+		l.toolStart = len(l.messages)
+		l.fire(ctx, runEvent{kind: evEmptyReply})
+		if l.snap.State == RunAwaitingReply {
+			l.messages = append(l.messages, openai.ChatCompletionMessage{
+				Role:    openai.ChatMessageRoleUser,
+				Content: emptyReplyNudge,
+			})
+		}
+		return
+	}
+	msgIdx := len(l.messages)
 	l.messages = append(l.messages, msg)
+	if len(reasoningDetails) > 0 {
+		l.wire.saveReasoningDetails(msgIdx, reasoningDetails)
+	}
 	l.assistant = msg
 	l.toolStart = len(l.messages)
-	l.a.logTurn(ctx, l.inc.ID, round, msg)
 	if len(msg.ToolCalls) == 0 {
 		l.fire(ctx, runEvent{kind: evTextOnly})
 		return
@@ -119,6 +154,9 @@ func (l *runLoop) finish(ctx context.Context) {
 	if state == RunExhausted && runErr == nil {
 		runErr = errLoopExhausted
 	}
+	if state == RunEmptyReplies && runErr == nil {
+		runErr = errEmptyReplies
+	}
 	if l.snap.Started {
 		l.journal = journal.RunFinishedEvent(l.inc.ID, l.snap.Replies, string(state), runErr)
 	}
@@ -161,6 +199,9 @@ func manualFinding(s RunState, err error) *DiagnosticResult {
 	}
 	if s == RunExhausted {
 		reason = "agent did not reach a conclusion within iteration limit"
+	}
+	if s == RunEmptyReplies {
+		reason = "model returned 3 consecutive empty replies without calling a tool"
 	}
 	return &DiagnosticResult{
 		RootCause:        root,

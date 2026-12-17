@@ -10,7 +10,10 @@ import (
 	"github.com/minz1/mediafixer/internal/machinetest"
 )
 
-const maxR = agent.MaxRoundsForTest
+const (
+	maxR = agent.MaxRoundsForTest
+	maxE = agent.MaxEmptyRepliesForTest
+)
 
 func runSamples(s agent.RunState) []agent.RunSnapshot {
 	switch s {
@@ -20,7 +23,10 @@ func runSamples(s agent.RunState) []agent.RunSnapshot {
 		return []agent.RunSnapshot{
 			{State: s, Started: true},
 			{State: s, Started: true, Round: 7, Replies: 7},
+			{State: s, Started: true, Round: 2, Replies: 2, EmptyStreak: 1},
+			{State: s, Started: true, Round: 2, Replies: 2, EmptyStreak: maxE - 1},
 			{State: s, Started: true, Round: maxR - 1, Replies: maxR - 1},
+			{State: s, Started: true, Round: maxR - 1, Replies: maxR - 1, EmptyStreak: 1},
 		}
 	case agent.RunInBatch:
 		return []agent.RunSnapshot{
@@ -30,6 +36,11 @@ func runSamples(s agent.RunState) []agent.RunSnapshot {
 		}
 	case agent.RunExhausted:
 		return []agent.RunSnapshot{{State: s, Started: true, Round: maxR - 1, Replies: maxR}}
+	case agent.RunEmptyReplies:
+		return []agent.RunSnapshot{
+			{State: s, Started: true, Round: 2, Replies: maxE, EmptyStreak: maxE},
+			{State: s, Started: true, Round: 5, Replies: 6, EmptyStreak: maxE},
+		}
 	case agent.RunLLMFailed:
 		return []agent.RunSnapshot{{State: s, Started: true}, {State: s, Started: true, Round: 3, Replies: 3}}
 	case agent.RunSuperseded:
@@ -150,9 +161,11 @@ func TestRunMachine_CheckRejectsBrokenSnapshots(t *testing.T) {
 		{State: agent.RunClaiming, Started: true},
 		{State: agent.RunAwaitingReply, Started: true, Round: 1, Replies: 2},
 		{State: agent.RunAwaitingReply, Started: true, Round: maxR, Replies: maxR},
+		{State: agent.RunAwaitingReply, Started: true, Round: 3, Replies: 3, EmptyStreak: maxE},
 		{State: agent.RunInBatch, Started: true, Round: 1, Replies: 1},
 		{State: agent.RunNotClaimed, Started: true},
 		{State: agent.RunExhausted, Started: true, Round: 3, Replies: 4},
+		{State: agent.RunEmptyReplies, Started: true, Round: 2, Replies: 3, EmptyStreak: maxE - 1},
 		{State: agent.RunStoppedNoTools, Started: true},
 		{State: agent.RunLLMFailed},
 		{State: agent.RunSuperseded, Round: 3, Replies: 2},
@@ -194,6 +207,8 @@ func FuzzRunMachine(f *testing.F) {
 	f.Add(path(agent.EvClaimRefused))
 	f.Add(path(agent.EvClaimFailed))
 	f.Add(path(agent.EvClaimed, agent.EvTextOnly))
+	f.Add(path(agent.EvClaimed, agent.EvEmptyReply, agent.EvEmptyReply, agent.EvEmptyReply))
+	f.Add(path(agent.EvClaimed, agent.EvEmptyReply, agent.EvToolCalls, agent.EvConcluded))
 	f.Add(path(agent.EvClaimed, agent.EvLLMFailed))
 	f.Add(path(agent.EvClaimed, agent.EvToolCalls, agent.EvBudgetTripped))
 	f.Add(path(agent.EvClaimed, agent.EvToolCalls, agent.EvBatchFailed))
@@ -229,9 +244,16 @@ func ended(s agent.RunState, round, replies int) agent.RunSnapshot {
 func rowCases() []rowCase {
 	claiming := agent.RunSnapshot{State: agent.RunClaiming}
 	waiting := agent.RunSnapshot{State: agent.RunAwaitingReply, Started: true, Round: 2, Replies: 2}
+	waitingEmpty := agent.RunSnapshot{
+		State: agent.RunAwaitingReply, Started: true, Round: 2, Replies: 2, EmptyStreak: maxE - 1,
+	}
+	waitingLastEmpty := agent.RunSnapshot{
+		State: agent.RunAwaitingReply, Started: true, Round: maxR - 1, Replies: maxR - 1, EmptyStreak: 1,
+	}
 	ap := []agent.RunEffect{agent.EffAnswerPending, agent.EffRecordRound}
 	apf := []agent.RunEffect{agent.EffAnswerPending, agent.EffRecordRound, agent.EffFinish}
 	fin := []agent.RunEffect{agent.EffFinish}
+	rr := []agent.RunEffect{agent.EffRecordRound}
 	rrf := []agent.RunEffect{agent.EffRecordRound, agent.EffFinish}
 	return []rowCase{
 		{
@@ -247,6 +269,30 @@ func rowCases() []rowCase {
 		{waiting, agent.EvToolCalls, false, batch(2), nil},
 		{waiting, agent.EvTextOnly, false, ended(agent.RunStoppedNoTools, 2, 3), rrf},
 		{waiting, agent.EvTextOnly, true, ended(agent.RunSuperseded, 2, 3), rrf},
+		{
+			waiting, agent.EvEmptyReply, false,
+			agent.RunSnapshot{
+				State: agent.RunAwaitingReply, Started: true, Round: 3, Replies: 3, EmptyStreak: 1,
+			}, rr,
+		},
+		{
+			waitingEmpty, agent.EvEmptyReply, false,
+			agent.RunSnapshot{
+				State: agent.RunEmptyReplies, Started: true, Round: 2, Replies: 3, EmptyStreak: maxE,
+			}, rrf,
+		},
+		{
+			waitingLastEmpty, agent.EvEmptyReply, false,
+			agent.RunSnapshot{
+				State: agent.RunExhausted, Started: true, Round: maxR - 1, Replies: maxR, EmptyStreak: 2,
+			}, rrf,
+		},
+		{
+			waiting, agent.EvEmptyReply, true,
+			agent.RunSnapshot{
+				State: agent.RunSuperseded, Started: true, Round: 2, Replies: 3, EmptyStreak: 1,
+			}, rrf,
+		},
 		{waiting, agent.EvLLMFailed, false, ended(agent.RunLLMFailed, 2, 2), fin},
 		{waiting, agent.EvLLMFailed, true, ended(agent.RunSuperseded, 2, 2), fin},
 		{batch(2), agent.EvConcluded, false, ended(agent.RunConcluded, 2, 3), apf},
@@ -364,11 +410,11 @@ func TestRunMeta_EveryStateHasMeta(t *testing.T) {
 	t.Parallel()
 	live := []agent.RunState{agent.RunClaiming, agent.RunAwaitingReply, agent.RunInBatch}
 	writes := []agent.RunState{
-		agent.RunBudgetTripped, agent.RunStoppedNoTools, agent.RunExhausted,
+		agent.RunBudgetTripped, agent.RunStoppedNoTools, agent.RunEmptyReplies, agent.RunExhausted,
 		agent.RunLLMFailed, agent.RunBatchFailed, agent.RunClaimFailed,
 	}
-	if len(agent.RunStates()) != 13 {
-		t.Fatalf("%d states, want 13", len(agent.RunStates()))
+	if len(agent.RunStates()) != 14 {
+		t.Fatalf("%d states, want 14", len(agent.RunStates()))
 	}
 	for _, s := range agent.RunStates() {
 		m := agent.RunMeta(s)

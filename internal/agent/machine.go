@@ -18,6 +18,7 @@ const (
 	RunConcluded      RunState = "concluded"
 	RunBudgetTripped  RunState = "budget_tripped"
 	RunStoppedNoTools RunState = "stopped_no_tools"
+	RunEmptyReplies   RunState = "empty_replies"
 	RunExhausted      RunState = "exhausted"
 	RunLLMFailed      RunState = "llm_failed"
 	RunBatchFailed    RunState = "batch_failed"
@@ -52,7 +53,8 @@ func RunMeta(s RunState) RunStateMeta {
 func runStates() []RunState {
 	return []RunState{
 		RunClaiming, RunAwaitingReply, RunInBatch, RunConcluded, RunBudgetTripped, RunStoppedNoTools,
-		RunExhausted, RunLLMFailed, RunBatchFailed, RunSuperseded, RunNotClaimed, RunClaimFailed, RunPaused,
+		RunEmptyReplies, RunExhausted, RunLLMFailed, RunBatchFailed, RunSuperseded, RunNotClaimed,
+		RunClaimFailed, RunPaused,
 	}
 }
 
@@ -69,6 +71,10 @@ func runMetas() map[RunState]RunStateMeta {
 		RunStoppedNoTools: {
 			Terminal: true, WritesFinding: true, Label: "stopped without a diagnosis",
 			Reason: "the agent stopped without calling complete_diagnosis",
+		},
+		RunEmptyReplies: {
+			Terminal: true, WritesFinding: true, Label: "empty model replies",
+			Reason: "the model returned empty replies",
 		},
 		RunExhausted: {
 			Terminal: true, WritesFinding: true, Label: "round limit reached",
@@ -96,6 +102,7 @@ const (
 	evClaimFailed   runEventKind = "claim_failed"
 	evToolCalls     runEventKind = "tool_calls"
 	evTextOnly      runEventKind = "text_only"
+	evEmptyReply    runEventKind = "empty_reply"
 	evLLMFailed     runEventKind = "llm_failed"
 	evConcluded     runEventKind = "concluded"
 	evBudgetTripped runEventKind = "budget_tripped"
@@ -107,14 +114,16 @@ const (
 
 func runEventKinds() []runEventKind {
 	return []runEventKind{
-		evClaimed, evClaimRefused, evClaimFailed, evToolCalls, evTextOnly,
+		evClaimed, evClaimRefused, evClaimFailed, evToolCalls, evTextOnly, evEmptyReply,
 		evLLMFailed, evConcluded, evBudgetTripped, evBatchFailed, evBatchDone, evPaused, evStale,
 	}
 }
 
 func claimKinds() []runEventKind { return []runEventKind{evClaimed, evClaimRefused, evClaimFailed} }
 
-func replyKinds() []runEventKind { return []runEventKind{evToolCalls, evTextOnly, evLLMFailed} }
+func replyKinds() []runEventKind {
+	return []runEventKind{evToolCalls, evTextOnly, evEmptyReply, evLLMFailed}
+}
 
 func batchKinds() []runEventKind {
 	return []runEventKind{evConcluded, evBudgetTripped, evBatchFailed, evBatchDone}
@@ -128,11 +137,14 @@ type runEvent struct {
 	err       error
 }
 
+const maxEmptyReplies = 3
+
 type runSnapshot struct {
-	State   RunState
-	Round   int
-	Replies int
-	Started bool
+	State       RunState
+	Round       int
+	Replies     int
+	EmptyStreak int
+	Started     bool
 }
 
 type runEffect string
@@ -147,11 +159,14 @@ const (
 type runGuard string
 
 const (
-	guardAny       runGuard = "any"
-	guardLive      runGuard = "live"
-	guardCancelled runGuard = "cancelled"
-	guardMore      runGuard = "live, rounds left"
-	guardLast      runGuard = "live, last round"
+	guardAny            runGuard = "any"
+	guardLive           runGuard = "live"
+	guardCancelled      runGuard = "cancelled"
+	guardMore           runGuard = "live, rounds left"
+	guardLast           runGuard = "live, last round"
+	guardEmptyRetry     runGuard = "live, empty retries left"
+	guardEmptyStop      runGuard = "live, empty limit reached"
+	guardEmptyExhausted runGuard = "live, empty retries left, last round"
 )
 
 func (g runGuard) holds(s runSnapshot, ev runEvent) bool {
@@ -166,6 +181,12 @@ func (g runGuard) holds(s runSnapshot, ev runEvent) bool {
 		return !ev.cancelled && s.Round+1 < maxRounds
 	case guardLast:
 		return !ev.cancelled && s.Round+1 >= maxRounds
+	case guardEmptyRetry:
+		return !ev.cancelled && s.EmptyStreak+1 < maxEmptyReplies && s.Round+1 < maxRounds
+	case guardEmptyStop:
+		return !ev.cancelled && s.EmptyStreak+1 >= maxEmptyReplies
+	case guardEmptyExhausted:
+		return !ev.cancelled && s.EmptyStreak+1 < maxEmptyReplies && s.Round+1 >= maxRounds
 	}
 	return false
 }
@@ -192,6 +213,10 @@ func runAllowedRows() []runRow {
 		{RunAwaitingReply, evToolCalls, guardAny, RunInBatch, "", nil},
 		{RunAwaitingReply, evTextOnly, guardLive, RunStoppedNoTools, "", rrf},
 		{RunAwaitingReply, evTextOnly, guardCancelled, RunSuperseded, "", rrf},
+		{RunAwaitingReply, evEmptyReply, guardEmptyRetry, RunAwaitingReply, "", []runEffect{effRecordRound}},
+		{RunAwaitingReply, evEmptyReply, guardEmptyStop, RunEmptyReplies, "", rrf},
+		{RunAwaitingReply, evEmptyReply, guardEmptyExhausted, RunExhausted, "", rrf},
+		{RunAwaitingReply, evEmptyReply, guardCancelled, RunSuperseded, "", rrf},
 		{RunAwaitingReply, evLLMFailed, guardLive, RunLLMFailed, "", fin},
 		{RunAwaitingReply, evLLMFailed, guardCancelled, RunSuperseded, "", fin},
 		{RunInBatch, evConcluded, guardAny, RunConcluded, "", apf},
@@ -263,6 +288,14 @@ func nextRun(cur runSnapshot, ev runEvent) (runSnapshot, []runEffect, error) {
 		}
 		if ev.kind == evToolCalls || ev.kind == evTextOnly {
 			next.Replies++
+			next.EmptyStreak = 0
+		}
+		if ev.kind == evEmptyReply {
+			next.Replies++
+			next.EmptyStreak++
+			if r.to == RunAwaitingReply {
+				next.Round++
+			}
 		}
 		if cur.State == RunInBatch && r.to == RunAwaitingReply {
 			next.Round++
@@ -289,7 +322,7 @@ func failState(cur runSnapshot, ev runEvent) RunState {
 		return RunLLMFailed
 	case RunInBatch:
 		return RunBatchFailed
-	case RunConcluded, RunBudgetTripped, RunStoppedNoTools, RunExhausted, RunLLMFailed,
+	case RunConcluded, RunBudgetTripped, RunStoppedNoTools, RunEmptyReplies, RunExhausted, RunLLMFailed,
 		RunBatchFailed, RunSuperseded, RunNotClaimed, RunClaimFailed, RunPaused:
 	}
 	return cur.State
@@ -314,8 +347,12 @@ func checkRun(s runSnapshot) error {
 	if _, ok := runMetas()[s.State]; !ok {
 		return fmt.Errorf("unknown run state %q", s.State)
 	}
-	if s.Round < 0 || s.Round > s.Replies || s.Replies > maxRounds {
+	if s.Round < 0 || s.Round > s.Replies || s.Replies > maxRounds ||
+		s.EmptyStreak < 0 || s.EmptyStreak > maxEmptyReplies || s.EmptyStreak > s.Replies {
 		return fmt.Errorf("R8: %w: %+v", errBadRunCounters, s)
+	}
+	if err := checkRunEmptyStreak(s); err != nil {
+		return fmt.Errorf("%w: %+v", err, s)
 	}
 	if err := checkRunState(s); err != nil {
 		return fmt.Errorf("%w: %+v", err, s)
@@ -345,6 +382,8 @@ func checkRunState(s runSnapshot) error {
 		if s.Replies != maxRounds {
 			return errors.New("R5: exhausted before the round limit")
 		}
+	case RunEmptyReplies:
+		return checkEmptyRepliesState(s)
 	case RunStoppedNoTools, RunConcluded, RunBudgetTripped, RunBatchFailed:
 		if !s.Started || s.Replies < 1 {
 			return errors.New("R6: ended a batch without a reply")
@@ -352,6 +391,33 @@ func checkRunState(s runSnapshot) error {
 	case RunLLMFailed, RunPaused:
 		return requireStarted(s)
 	case RunSuperseded:
+	}
+	return nil
+}
+
+func checkEmptyRepliesState(s runSnapshot) error {
+	if !s.Started || s.Replies < maxEmptyReplies {
+		return errors.New("R10: empty replies out of step")
+	}
+	return nil
+}
+
+func checkRunEmptyStreak(s runSnapshot) error {
+	switch s.State {
+	case RunEmptyReplies:
+		if s.EmptyStreak != maxEmptyReplies {
+			return errors.New("R10: empty replies out of step")
+		}
+	case RunAwaitingReply, RunExhausted:
+		if s.EmptyStreak >= maxEmptyReplies {
+			return errors.New("R10: empty streak at limit outside empty_replies")
+		}
+	case RunClaiming, RunInBatch, RunNotClaimed, RunClaimFailed,
+		RunStoppedNoTools, RunConcluded, RunBudgetTripped, RunBatchFailed:
+		if s.EmptyStreak != 0 {
+			return errors.New("R10: unexpected non-zero empty streak")
+		}
+	case RunLLMFailed, RunPaused, RunSuperseded:
 	}
 	return nil
 }

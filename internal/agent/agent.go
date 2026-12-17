@@ -579,6 +579,8 @@ func (l *runLoop) effect(ctx context.Context, eff runEffect, before runSnapshot)
 // it wasn't a clean exit.
 var errLoopExhausted = errors.New("diagnostic loop exhausted without conclusion")
 
+var errEmptyReplies = errors.New("model returned empty replies")
+
 // errNoChoices is a completion that returned HTTP 200 with an empty choices
 // array — see llmCall, where it is retried like any other transient failure.
 var errNoChoices = errors.New("llm returned no choices")
@@ -1591,20 +1593,41 @@ func (a *Agent) actionAlreadyApplied(ctx context.Context, incidentID string, gen
 	return false
 }
 
-// logTurn is process-wide operational visibility (journalctl/Loki), separate
-// from the durable per-incident transcript recordRound writes to the event
-// log — the two serve different audiences and neither replaces the other.
-// The "run that's still making progress" signal lifecycle.Reconcile's
-// sweeper needs no longer lives here: any event append (recordRound above,
-// via a.journal) already updates the incident's most recent activity, so a
-// dedicated heartbeat write is no longer necessary.
-func (a *Agent) logTurn(ctx context.Context, incidentID string, round int, msg openai.ChatCompletionMessage) {
+type turnMeta struct {
+	FinishReason        string
+	NativeFinishReason  string
+	Usage               openai.Usage
+	HasReasoningDetails bool
+}
+
+func (a *Agent) logTurn(
+	ctx context.Context, incidentID string, round int, msg openai.ChatCompletionMessage, meta turnMeta,
+) {
 	b, _ := json.Marshal(msg)
-	a.log.InfoContext(ctx, "agent_turn",
-		"incident_id", incidentID,
-		"round", round,
-		"message", json.RawMessage(b),
-	)
+	attrs := []slog.Attr{
+		slog.String("incident_id", incidentID),
+		slog.Int("round", round),
+		slog.String("finish_reason", meta.FinishReason),
+		slog.Any("message", json.RawMessage(b)),
+	}
+	if meta.NativeFinishReason != "" {
+		attrs = append(attrs, slog.String("native_finish_reason", meta.NativeFinishReason))
+	}
+	if meta.HasReasoningDetails {
+		attrs = append(attrs, slog.Bool("has_reasoning_details", true))
+	}
+	if meta.Usage.TotalTokens > 0 || meta.Usage.PromptTokens > 0 || meta.Usage.CompletionTokens > 0 {
+		usageArgs := []any{
+			slog.Int("prompt_tokens", meta.Usage.PromptTokens),
+			slog.Int("completion_tokens", meta.Usage.CompletionTokens),
+			slog.Int("total_tokens", meta.Usage.TotalTokens),
+		}
+		if d := meta.Usage.CompletionTokensDetails; d != nil && d.ReasoningTokens > 0 {
+			usageArgs = append(usageArgs, slog.Int("reasoning_tokens", d.ReasoningTokens))
+		}
+		attrs = append(attrs, slog.Group("usage", usageArgs...))
+	}
+	a.log.LogAttrs(ctx, slog.LevelInfo, "agent_turn", attrs...)
 }
 
 func (a *Agent) llmCall(ctx context.Context, req openai.ChatCompletionRequest) (openai.ChatCompletionResponse, error) {

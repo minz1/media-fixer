@@ -59,8 +59,8 @@ func (a *fixedExitAgent) Run(context.Context, *db.Incident, []openai.ChatComplet
 func allRunStates() []agent.RunState {
 	return []agent.RunState{
 		agent.RunClaiming, agent.RunAwaitingReply, agent.RunInBatch, agent.RunConcluded, agent.RunBudgetTripped,
-		agent.RunStoppedNoTools, agent.RunExhausted, agent.RunLLMFailed, agent.RunBatchFailed, agent.RunSuperseded,
-		agent.RunNotClaimed, agent.RunClaimFailed, agent.RunPaused,
+		agent.RunStoppedNoTools, agent.RunEmptyReplies, agent.RunExhausted, agent.RunLLMFailed,
+		agent.RunBatchFailed, agent.RunSuperseded, agent.RunNotClaimed, agent.RunClaimFailed, agent.RunPaused,
 	}
 }
 

@@ -67,7 +67,7 @@ func (s *Service) routeExit(
 	ctx context.Context, inc *db.Incident, gen int64, exit agent.RunExit, attempt, maxAttempts int,
 ) diagnosisOutcome {
 	switch exit.State {
-	case agent.RunConcluded, agent.RunStoppedNoTools, agent.RunExhausted:
+	case agent.RunConcluded, agent.RunStoppedNoTools, agent.RunEmptyReplies, agent.RunExhausted:
 		if exit.Finding != nil {
 			return s.evaluateDiagnosis(ctx, inc, gen, exit.Finding, exit.Conversation, attempt, maxAttempts)
 		}
