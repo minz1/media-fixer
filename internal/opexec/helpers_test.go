@@ -150,9 +150,17 @@ func (a *fakeArr) GetSeries(_ context.Context, id int) (client.Series, error) {
 	return client.Series{ID: id}, a.seriesErr
 }
 
-func (a *fakeArr) ListMovies(context.Context) ([]client.Movie, error) {
+func (a *fakeArr) GetMovie(_ context.Context, id int) (client.Movie, error) {
 	a.j.add("read:movies")
-	return a.movies, a.moviesErr
+	if a.moviesErr != nil {
+		return client.Movie{}, a.moviesErr
+	}
+	for _, m := range a.movies {
+		if m.ID == id {
+			return m, nil
+		}
+	}
+	return client.Movie{}, client.ErrNotFound
 }
 
 func (a *fakeArr) QueueEntries(context.Context) ([]client.QueueEntry, error) {

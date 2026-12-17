@@ -195,19 +195,22 @@ func queueNote(ctx context.Context, tx *sql.Tx, id string, claimAt, now time.Tim
 	if n.Seerr {
 		col, scheme, kind, list = "last_seerr_note_at", "seerr:", "seerr_comment", seerrIssuesQuery
 	}
-	if n.Resolve {
-		kind = "seerr_resolve"
-	} else {
-		claimed, err := rowChanged(tx.ExecContext(ctx, `UPDATE incidents SET `+col+` = ?
-			WHERE id = ? AND (`+col+` IS NULL OR `+col+` <= ?)`, claimAt, id, claimAt.Add(-n.MinGap)))
-		if err != nil || !claimed {
-			return err
-		}
-	}
 	to := []string{n.To}
 	if n.To == "" {
 		var err error
 		if to, err = listStrings(ctx, tx, list, id); err != nil {
+			return err
+		}
+		if len(to) == 0 {
+			return nil
+		}
+	}
+	if n.Resolve {
+		kind = "seerr_resolve"
+	} else if n.To == "" {
+		claimed, err := rowChanged(tx.ExecContext(ctx, `UPDATE incidents SET `+col+` = ?
+			WHERE id = ? AND (`+col+` IS NULL OR `+col+` <= ?)`, claimAt, id, claimAt.Add(-n.MinGap)))
+		if err != nil || !claimed {
 			return err
 		}
 	}

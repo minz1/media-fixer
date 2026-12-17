@@ -491,10 +491,13 @@ func TestRedactCredentialsGaps(t *testing.T) {
 		"js secret":      "{ clientSecret: 'JQ1' }",
 		"quoted auth":    `auth: "AQ1"`,
 		"spaced colon":   "secret :SK1",
+		"bare jwt":       "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqd3QxIn0.c2lnbmF0dXJlMTIzNDU",
+		"url passkey":    "https://tracker.example/passkey/0123456789abcdef0123456789abcdef/download.torrent",
+		"announce key":   "https://tracker.example/announce/abcdef0123456789abcdef0123456789",
 	}
 	for name, in := range cases {
 		out := client.RedactCredentials(in)
-		for _, secret := range []string{"NL1", "TB1", "dXNlcjpCQTE", "SC1", "AU1", "SG1", "SD1", "CK1", "CK2", "DE1", "QS1", "QS2", "SQ1", "PW1", "PW2", "EU1", "TK1", "AP1", "UP1", "CQ1", "JT1", "DG1", "DG2", "QT1", "CS1", "HS1", "JQ1", "AQ1", "SK1"} {
+		for _, secret := range []string{"NL1", "TB1", "dXNlcjpCQTE", "SC1", "AU1", "SG1", "SD1", "CK1", "CK2", "DE1", "QS1", "QS2", "SQ1", "PW1", "PW2", "EU1", "TK1", "AP1", "UP1", "CQ1", "JT1", "DG1", "DG2", "QT1", "CS1", "HS1", "JQ1", "AQ1", "SK1", "eyJhbGciOiJIUzI1NiJ9", "0123456789abcdef0123456789abcdef", "abcdef0123456789abcdef0123456789"} {
 			if strings.Contains(out, secret) {
 				t.Errorf("%s: %q leaked %s: %q", name, in, secret, out)
 			}
@@ -504,6 +507,7 @@ func TestRedactCredentialsGaps(t *testing.T) {
 		"Indexer returned 401 Unauthorized: invalid api key", "Authentication: failed", "Author: John",
 		"Basic authentication failed for indexer", "http://sonarr:8989?email=me@x.com",
 		"Import of Secrets: The Movie failed", "sid: 5 episodes", "Digest authentication failed",
+		"Token: expired", "Token: invalid", "Key: missing",
 	} {
 		if got := client.RedactCredentials(plain); got != plain {
 			t.Errorf("plain message changed: %q -> %q", plain, got)

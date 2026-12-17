@@ -113,16 +113,11 @@ func mediaExists(ctx context.Context, a Arr, st operation.Step) (bool, error) {
 		}
 		return err == nil, err
 	}
-	movies, err := a.ListMovies(ctx)
-	if err != nil {
-		return false, err
+	_, err := a.GetMovie(ctx, st.MediaID)
+	if errors.Is(err, client.ErrNotFound) {
+		return false, nil
 	}
-	for _, m := range movies {
-		if m.ID == st.MediaID {
-			return true, nil
-		}
-	}
-	return false, nil
+	return err == nil, err
 }
 
 func probeQueue(ctx context.Context, a Arr, op operation.Op, st operation.Step) (operation.Probe, error) {

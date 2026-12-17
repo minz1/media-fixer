@@ -14,6 +14,7 @@ const (
 
 	writeTimeout       = 5 * time.Second
 	defaultStepTimeout = 2 * time.Minute
+	defaultOpTimeout   = 10 * time.Minute
 )
 
 type Store interface {
@@ -33,7 +34,7 @@ type Arr interface {
 	GetEpisodeFiles(ctx context.Context, seriesID int) ([]client.EpisodeFile, error)
 	GetMovieFiles(ctx context.Context, movieID int) ([]client.MovieFile, error)
 	GetSeries(ctx context.Context, id int) (client.Series, error)
-	ListMovies(ctx context.Context) ([]client.Movie, error)
+	GetMovie(ctx context.Context, id int) (client.Movie, error)
 	QueueEntries(ctx context.Context) ([]client.QueueEntry, error)
 	FailedForDownload(
 		ctx context.Context,
@@ -53,11 +54,18 @@ type Executor struct {
 	Ports       Ports
 	Now         func() time.Time
 	StepTimeout time.Duration
+	OpTimeout   time.Duration
 }
 
 func (x *Executor) Run(ctx context.Context, op operation.Op) operation.Op {
+	opTimeout := x.OpTimeout
+	if opTimeout <= 0 {
+		opTimeout = defaultOpTimeout
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+	defer cancel()
 	for op.Status == operation.Running {
-		next, ok := x.runStep(ctx, op)
+		next, ok := x.runStep(rctx, op)
 		op = next
 		if !ok {
 			break
@@ -102,6 +110,11 @@ func (x *Executor) stepContext(ctx context.Context) (context.Context, context.Ca
 	timeout := x.StepTimeout
 	if timeout <= 0 {
 		timeout = defaultStepTimeout
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem < timeout {
+			timeout = max(rem, 0)
+		}
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }

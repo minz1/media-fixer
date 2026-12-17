@@ -122,9 +122,12 @@ func (a *resumeArr) GetSeries(_ context.Context, id int) (client.Series, error) 
 	return client.Series{ID: id}, a.probeErr
 }
 
-func (a *resumeArr) ListMovies(context.Context) ([]client.Movie, error) {
+func (a *resumeArr) GetMovie(_ context.Context, id int) (client.Movie, error) {
 	a.note("read:movies")
-	return []client.Movie{{ID: 5}}, nil
+	if id == 5 {
+		return client.Movie{ID: 5}, nil
+	}
+	return client.Movie{}, client.ErrNotFound
 }
 
 func (a *resumeArr) QueueEntries(context.Context) ([]client.QueueEntry, error) { return nil, nil }

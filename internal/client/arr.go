@@ -395,18 +395,46 @@ var (
 		`(?i)([a-z]*secret[a-z]*|\b(?:auth|sig|sid))(?:["'] ?: ?(?:"[^"]*"?|'[^']*'?|[^&\s"]*)|["']? ?(?:=|%3D|%253D) ?(?:"[^"]*"?|'[^']*'?|[^&\s"]*)| ?: ?(?:"[^"]*"?|'[^']*'?)| ?:[^&\s"]+)`,
 	)
 	arrURLUserinfoRE = regexp.MustCompile(`://([^/\s:]*):[^/?#\s]+@`)
+	arrJWTRE         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	arrPathPasskeyRE = regexp.MustCompile(
+		`(?i)(/(?:passkey|announce|rss|dl|download|torrent)/)([A-Fa-f0-9]{24,}|[A-Za-z0-9_-]{32,})`,
+	)
 )
 
-// RedactCredentials collapses whitespace, then replaces every authorization header, bearer token, cookie, key, token,
-// pass, secret or auth parameter or header value and URL password in s.
+func isProseStatusWord(val string) bool {
+	switch strings.ToLower(strings.TrimRight(val, ".,;:!?)")) {
+	case "expired", "invalid", "missing", "required", "none", "empty", "revoked", "failed", "denied", "rejected":
+		return true
+	}
+	return false
+}
+
+func redactCredentialParam(match string) string {
+	const keySubmatch = 2
+	sub := arrCredentialParamRE.FindStringSubmatch(match)
+	if len(sub) < keySubmatch {
+		return match
+	}
+	key := sub[1]
+	rest := match[len(key):]
+	if trimmed, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), ": "); ok {
+		if !strings.HasPrefix(trimmed, `"`) && !strings.HasPrefix(trimmed, `'`) && isProseStatusWord(trimmed) {
+			return match
+		}
+	}
+	return key + "=REDACTED"
+}
+
 func RedactCredentials(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	s = arrDigestRE.ReplaceAllString(s, "Digest REDACTED")
 	s = arrAuthHeaderRE.ReplaceAllString(s, "${1}: REDACTED")
 	s = arrBearerRE.ReplaceAllString(s, "Bearer REDACTED")
 	s = arrCookieRE.ReplaceAllString(s, "${1}: REDACTED")
-	s = arrCredentialParamRE.ReplaceAllString(s, "${1}=REDACTED")
+	s = arrCredentialParamRE.ReplaceAllStringFunc(s, redactCredentialParam)
 	s = arrBareCredentialRE.ReplaceAllString(s, "${1}=REDACTED")
+	s = arrJWTRE.ReplaceAllString(s, "REDACTED")
+	s = arrPathPasskeyRE.ReplaceAllString(s, "${1}REDACTED")
 	return arrURLUserinfoRE.ReplaceAllString(s, "://${1}:REDACTED@")
 }
 

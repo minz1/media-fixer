@@ -365,6 +365,9 @@ func TestActionRerun_SurvivesCancelledRequest(t *testing.T) {
 		Status: db.StatusAgentFixed, Source: "discord", ReportedBy: "x", What: "cant_play", Title: "Dropped",
 	}
 	lifecycletest.Incident(t, database, inc)
+	if err := database.AddReporter(ctx, inc.ID, "alice", "discord", "u1"); err != nil {
+		t.Fatal(err)
+	}
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -418,6 +421,9 @@ func TestActionResolve_SurvivesCancelledRequest(t *testing.T) {
 		Status: db.StatusManualTestNeeded, Source: "discord", ReportedBy: "x", What: "cant_play", Title: "Dropped",
 	}
 	lifecycletest.Incident(t, database, inc)
+	if err := database.AddReporter(ctx, inc.ID, "alice", "discord", "u1"); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := serveCancelled(t, srv, "/media/incidents/"+inc.ID+"/resolve")
 
