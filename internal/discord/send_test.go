@@ -135,6 +135,20 @@ func TestSend_5xxNoResend(t *testing.T) {
 	}
 }
 
+func TestSend_429NoPlainFallback(t *testing.T) {
+	t.Parallel()
+	api := &fakeSender{
+		complErr: &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusTooManyRequests}},
+	}
+	b, _ := sendBot(api)
+	if _, plain, err := discord.SendForTest(t.Context(), b, "u", card.Card{Title: "T"}); err == nil || plain {
+		t.Errorf("429 plain=%v err=%v, want error without plain fallback", plain, err)
+	}
+	if len(api.plain) != 0 {
+		t.Errorf("429 fell back to plain sends = %q", api.plain)
+	}
+}
+
 func TestSend_PlainFallbackFails(t *testing.T) {
 	t.Parallel()
 	dmClosed := errors.New("dm closed")

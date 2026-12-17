@@ -230,10 +230,7 @@ func (s *Service) askMapping(
 }
 
 func parseMapping(answer string, n int) (map[int]entry, string, error) {
-	answer = strings.TrimSpace(answer)
-	answer = strings.TrimSpace(
-		strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(answer, "```json"), "```"), "```"),
-	)
+	answer = extractMappingJSON(answer)
 	if answer == "" {
 		return nil, "", errors.New("empty answer")
 	}
@@ -260,6 +257,27 @@ func parseMapping(answer string, n int) (map[int]entry, string, error) {
 		notice = fmt.Sprintf("Ignored %d entries for files that aren't in this download.", dropped)
 	}
 	return out, notice, nil
+}
+
+func extractMappingJSON(content string) string {
+	trimmed := strings.TrimSpace(content)
+	const fence = "```"
+	if fenced := strings.Index(trimmed, fence); fenced >= 0 {
+		rest := trimmed[fenced+len(fence):]
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			rest = rest[nl+1:]
+		}
+		if end := strings.Index(rest, fence); end >= 0 {
+			rest = rest[:end]
+		}
+		trimmed = strings.TrimSpace(rest)
+	}
+	start := strings.IndexByte(trimmed, '{')
+	end := strings.LastIndexByte(trimmed, '}')
+	if start < 0 || end <= start {
+		return trimmed
+	}
+	return trimmed[start : end+1]
 }
 
 func cutBytes(s string, n int) string {

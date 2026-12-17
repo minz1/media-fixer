@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -48,6 +49,7 @@ const (
 	refreshUndecodable
 	refreshAllGone
 	refreshFailed
+	refreshRateDeferred
 )
 
 type cardRetryState struct {
@@ -145,10 +147,11 @@ func (b *Bot) cardStore() *db.DB {
 func (b *Bot) cardLoop(ctx context.Context, d *db.DB, events <-chan *db.Event) {
 	defer close(b.cardsDone)
 	msgs := map[string]cardRetryState{}
+	chRate := map[string]time.Time{}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
-	b.cardPass(ctx, d, msgs, b.startupTriggers(ctx, d), timer)
+	b.cardPass(ctx, d, msgs, chRate, b.startupTriggers(ctx, d), timer)
 	prune := time.NewTicker(pruneEvery)
 	defer prune.Stop()
 	resync := time.NewTicker(b.resyncEvery)
@@ -182,7 +185,7 @@ func (b *Bot) cardLoop(ctx context.Context, d *db.DB, events <-chan *db.Event) {
 			b.Refresh(card.IncidentSubject(""))
 		}
 		b.collect(ctx, d, trig)
-		b.cardPass(ctx, d, msgs, trig, timer)
+		b.cardPass(ctx, d, msgs, chRate, trig, timer)
 	}
 }
 
@@ -218,9 +221,15 @@ func (b *Bot) collect(ctx context.Context, d *db.DB, trig map[string]cardTrigger
 }
 
 func (b *Bot) cardPass(
-	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, trig map[string]cardTrigger, timer *time.Timer,
+	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, chRate map[string]time.Time,
+	trig map[string]cardTrigger, timer *time.Timer,
 ) {
 	now := b.now()
+	for ch, until := range chRate {
+		if !until.After(now) {
+			delete(chRate, ch)
+		}
+	}
 	for id, entry := range msgs {
 		if !entry.nextRetry.After(now) {
 			addTrigger(trig, id, triggerRetryDue)
@@ -233,7 +242,7 @@ func (b *Bot) cardPass(
 		if ctx.Err() != nil {
 			break
 		}
-		b.cardStep(ctx, d, msgs, id, trig[id])
+		b.cardStep(ctx, d, msgs, chRate, id, trig[id])
 	}
 	b.armTimer(msgs, timer)
 	if b.onPass != nil {
@@ -292,21 +301,23 @@ func (b *Bot) nextConfirmExpiry() time.Time {
 }
 
 func (b *Bot) cardStep(
-	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, id string, trig cardTrigger,
+	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, chRate map[string]time.Time,
+	id string, trig cardTrigger,
 ) {
 	entry, failing := msgs[id]
 	if failing && entry.shouldDefer(trig, b.now()) {
 		return
 	}
-	res := b.refreshMessage(ctx, d, id)
+	res := b.refreshMessage(ctx, d, id, chRate)
 	if res.outcome == refreshFailed && ctx.Err() != nil {
 		return
 	}
-	b.recordCardResult(ctx, d, msgs, id, entry.failures, res)
+	b.recordCardResult(ctx, d, msgs, chRate, id, entry.failures, res)
 }
 
 func (b *Bot) recordCardResult(
-	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, id string, prevFailures int, res attemptResult,
+	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, chRate map[string]time.Time,
+	id string, prevFailures int, res attemptResult,
 ) {
 	switch res.outcome {
 	case refreshShown, refreshHeld:
@@ -324,6 +335,8 @@ func (b *Bot) recordCardResult(
 		b.log.WarnContext(ctx, "discord card undecodable, dropped", "message", id, "error", res.err)
 		delete(msgs, id)
 		b.forget(id)
+	case refreshRateDeferred:
+		msgs[id] = cardRetryState{failures: prevFailures, nextRetry: res.retryAt, rateUntil: res.retryAt}
 	case refreshFailed:
 		now := b.now()
 		failures := prevFailures + 1
@@ -331,7 +344,11 @@ func (b *Bot) recordCardResult(
 		wait := max(cardBackoff(failures, b.cardRetryFirst, b.cardRetryCap), retryAfter)
 		next := cardRetryState{failures: failures, nextRetry: now.Add(wait)}
 		if retryAfter > 0 {
-			next.rateUntil = now.Add(retryAfter)
+			until := now.Add(retryAfter)
+			next.rateUntil = until
+			if res.channelID != "" && until.After(chRate[res.channelID]) {
+				chRate[res.channelID] = until
+			}
 		}
 		msgs[id] = next
 		if failures == 1 {
@@ -346,6 +363,28 @@ func rateLimitRetryAfter(err error) time.Duration {
 	if limited, ok := errors.AsType[*discordgo.RateLimitError](err); ok &&
 		limited.RateLimit != nil && limited.TooManyRequests != nil {
 		return limited.RetryAfter
+	}
+	if rest, ok := errors.AsType[*discordgo.RESTError](err); ok &&
+		rest.Response != nil && rest.Response.StatusCode == http.StatusTooManyRequests {
+		if d := parseRetryAfterREST(rest); d > 0 {
+			return d
+		}
+		return time.Second
+	}
+	return 0
+}
+
+func parseRetryAfterREST(rest *discordgo.RESTError) time.Duration {
+	if hdr := strings.TrimSpace(rest.Response.Header.Get("Retry-After")); hdr != "" {
+		if secs, err := strconv.ParseFloat(hdr, 64); err == nil && secs > 0 {
+			return time.Duration(secs * float64(time.Second))
+		}
+	}
+	var body struct {
+		RetryAfter float64 `json:"retry_after"`
+	}
+	if json.Unmarshal(rest.ResponseBody, &body) == nil && body.RetryAfter > 0 {
+		return time.Duration(body.RetryAfter * float64(time.Second))
 	}
 	return 0
 }
@@ -398,8 +437,10 @@ func messageIDs(rows []db.DiscordCard) []string {
 }
 
 type attemptResult struct {
-	outcome refreshOutcome
-	err     error
+	outcome   refreshOutcome
+	err       error
+	channelID string
+	retryAt   time.Time
 }
 
 type subjectPlan struct {
@@ -410,7 +451,9 @@ type subjectPlan struct {
 	store json.RawMessage
 }
 
-func (b *Bot) refreshMessage(ctx context.Context, d *db.DB, id string) attemptResult {
+func (b *Bot) refreshMessage(
+	ctx context.Context, d *db.DB, id string, chRate map[string]time.Time,
+) attemptResult {
 	rows, c, res, ok := b.loadMessage(ctx, d, id)
 	if !ok {
 		return res
@@ -430,7 +473,7 @@ func (b *Bot) refreshMessage(ctx context.Context, d *db.DB, id string) attemptRe
 	if err != nil {
 		return attemptResult{outcome: refreshFailed, err: err}
 	}
-	return b.sendAndStore(ctx, d, rows[0], hash, comps, storedUpdates(plans))
+	return b.sendAndStore(ctx, d, rows[0], hash, comps, storedUpdates(plans), chRate)
 }
 
 func (b *Bot) loadMessage(
@@ -555,10 +598,13 @@ func (b *Bot) renderPlans(id string, c card.Card, plans []subjectPlan) ([]discor
 
 func (b *Bot) sendAndStore(
 	ctx context.Context, d *db.DB, first db.DiscordCard, hash string, comps []discordgo.MessageComponent,
-	updates map[string]json.RawMessage,
+	updates map[string]json.RawMessage, chRate map[string]time.Time,
 ) attemptResult {
 	id := first.MessageID
 	if hash != first.Hash {
+		if until, limited := chRate[first.ChannelID]; limited && b.now().Before(until) {
+			return attemptResult{outcome: refreshRateDeferred, channelID: first.ChannelID, retryAt: until}
+		}
 		_, err := b.api.ChannelMessageEditComplex(
 			&discordgo.MessageEdit{
 				ID: id, Channel: first.ChannelID, Components: &comps, Flags: discordgo.MessageFlagsIsComponentsV2,
@@ -574,7 +620,7 @@ func (b *Bot) sendAndStore(
 			b.forget(id)
 			return attemptResult{outcome: refreshMissing}
 		case err != nil:
-			return attemptResult{outcome: refreshFailed, err: err}
+			return attemptResult{outcome: refreshFailed, err: err, channelID: first.ChannelID}
 		}
 	} else if len(updates) == 0 {
 		return attemptResult{outcome: refreshShown}

@@ -207,8 +207,23 @@ func (s *Service) ownerNotice(
 			inc.Title, inc.ShortID(), n.Minutes), "")
 		c.Verbs = []string{verbResolve}
 	case lifecycle.NoticePlanInterrupted:
-		c = ownerCard(inc, card.Warn, fmt.Sprintf(
-			"⚠️ **%s** (#%s): the approved plan was interrupted by a restart.", inc.Title, inc.ShortID()), "")
+		title := fmt.Sprintf(
+			"⚠️ **%s** (#%s): the approved plan was interrupted by a restart.", inc.Title, inc.ShortID(),
+		)
+		switch snap.Reason {
+		case lifecycle.ReasonPlanFailed:
+			title = fmt.Sprintf("⚠️ **%s** (#%s): the approved plan failed.", inc.Title, inc.ShortID())
+		case lifecycle.ReasonPlanPartial:
+			title = fmt.Sprintf("⚠️ **%s** (#%s): the approved plan stopped partway through.", inc.Title, inc.ShortID())
+		case lifecycle.ReasonNone, lifecycle.ReasonNeedsOwner, lifecycle.ReasonNoRelease,
+			lifecycle.ReasonDownloadProblem, lifecycle.ReasonNotVerified, lifecycle.ReasonBudgetSpent,
+			lifecycle.ReasonAgentError, lifecycle.ReasonPlanInterrupted:
+		}
+		var fields []card.Field
+		if n.Err != "" {
+			fields = append(fields, card.Field{Name: "Error", Value: n.Err})
+		}
+		c = ownerCard(inc, card.Warn, title, n.Body, fields...)
 		c.Verbs = escalationVerbs()
 	case lifecycle.NoticeDownload:
 		c = downloadCard(inc, n, t)

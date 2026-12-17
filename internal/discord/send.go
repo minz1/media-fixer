@@ -45,7 +45,9 @@ func (b *Bot) send(ctx context.Context, userID string, c card.Card) (*discordgo.
 	}
 	var rest *discordgo.RESTError
 	if !errors.As(err, &rest) || rest.Response == nil ||
-		rest.Response.StatusCode < http.StatusBadRequest || rest.Response.StatusCode >= http.StatusInternalServerError {
+		rest.Response.StatusCode < http.StatusBadRequest ||
+		rest.Response.StatusCode >= http.StatusInternalServerError ||
+		rest.Response.StatusCode == http.StatusTooManyRequests {
 		return nil, false, fmt.Errorf("send card: %w", err)
 	}
 	m, err = b.api.ChannelMessageSend(ch.ID, plainText(c))
