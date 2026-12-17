@@ -380,20 +380,25 @@ func TestAllowed_MatchesNext(t *testing.T) {
 	nows := []time.Time{smAt(0), smAt(3 * time.Hour), smAt(7 * time.Hour), smAt(17 * 24 * time.Hour)}
 	for _, s := range smAllSamples() {
 		for _, now := range nows {
-			for _, a := range owners {
-				allowed := stuckqueue.Allowed(s, a, now, smMinAge) == nil
-				for _, e := range smResultEvents(s, a, now) {
-					_, _, err := stuckqueue.Next(s, e)
-					if (err == nil) != allowed {
-						t.Errorf("%s now %s %s: Allowed = %v, Next(%s) = %v", s.State, now, a, allowed, e.Kind, err)
-					}
-				}
+			checkAllowedMatchesNext(t, s, now, owners)
+		}
+	}
+}
+
+func checkAllowedMatchesNext(t *testing.T, s stuckqueue.Snapshot, now time.Time, owners []stuckqueue.OwnerAction) {
+	t.Helper()
+	for _, a := range owners {
+		allowed := stuckqueue.Allowed(s, a, now, smMinAge) == nil
+		for _, e := range smResultEvents(s, a, now) {
+			_, _, err := stuckqueue.Next(s, e)
+			if (err == nil) != allowed {
+				t.Errorf("%s now %s %s: Allowed = %v, Next(%s) = %v", s.State, now, a, allowed, e.Kind, err)
 			}
-			for _, act := range stuckqueue.Actions(s, now, smMinAge) {
-				if err := stuckqueue.Allowed(s, stuckqueue.OwnerAction(act), now, smMinAge); err != nil {
-					t.Errorf("%s now %s: Actions offered %s but Allowed refused: %v", s.State, now, act, err)
-				}
-			}
+		}
+	}
+	for _, act := range stuckqueue.Actions(s, now, smMinAge) {
+		if err := stuckqueue.Allowed(s, stuckqueue.OwnerAction(act), now, smMinAge); err != nil {
+			t.Errorf("%s now %s: Actions offered %s but Allowed refused: %v", s.State, now, act, err)
 		}
 	}
 }
