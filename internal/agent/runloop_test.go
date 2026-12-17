@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -434,5 +435,119 @@ func TestA3_8_ConcludedExitKeepsItsFinding(t *testing.T) {
 	}
 	if f := storedFinding(t, database, inc.ID); f.RootCause != "x" || f.PrimaryAction != "decypharr_recheck" {
 		t.Errorf("stored finding after run_finished = %+v, want the concluded diagnosis", f)
+	}
+}
+
+func TestRunMeta_EveryStateHasMeta(t *testing.T) {
+	t.Parallel()
+	live := []agent.RunState{agent.RunClaiming, agent.RunAwaitingReply, agent.RunInBatch}
+	writes := []agent.RunState{
+		agent.RunBudgetTripped, agent.RunStoppedNoTools, agent.RunEmptyReplies, agent.RunExhausted,
+		agent.RunLLMFailed, agent.RunBatchFailed, agent.RunClaimFailed,
+	}
+	if len(agent.RunStates()) != 14 {
+		t.Fatalf("%d states, want 14", len(agent.RunStates()))
+	}
+	for _, s := range agent.RunStates() {
+		m := agent.RunMeta(s)
+		if m.Label == "" {
+			t.Errorf("%v has no label", s)
+		}
+		if m.Terminal == slices.Contains(live, s) {
+			t.Errorf("%v terminal = %v", s, m.Terminal)
+		}
+		if m.WritesFinding != slices.Contains(writes, s) {
+			t.Errorf("%v writes finding = %v", s, m.WritesFinding)
+		}
+		if m.WritesFinding && m.Reason == "" {
+			t.Errorf("%v writes a finding with no reason", s)
+		}
+	}
+	for _, s := range []agent.RunState{
+		agent.RunConcluded, agent.RunBudgetTripped, agent.RunBatchFailed,
+		agent.RunSuperseded, agent.RunExhausted, agent.RunAwaitingReply, agent.RunPaused,
+	} {
+		if agent.RunMeta(s).NotRun == "" {
+			t.Errorf("%v has no not-run reason", s)
+		}
+	}
+}
+
+func TestRun_PausedMidBatchAnswersPendingCalls(t *testing.T) {
+	t.Parallel()
+	llm := &scriptedLLM{responses: []string{
+		batchResponse(call{"get_disk_info", `{}`}, call{"list_directory", `{"path":"/mnt"}`}),
+	}}
+	var g *recGate
+	stub := &mediaAgentStub{onHit: func() { g.paused.Store(true) }}
+	ag, database := newRunTestAgent(t, llm, withMediaAgent(t, stub))
+	inc := seedRunIncident(t, database)
+	seedOldFinding(t, database, inc.ID)
+	g = newRecGate(database, inc)
+
+	exit := runGated(context.Background(), t, ag, database, inc, g)
+	if exit.State != agent.RunPaused || exit.Finding != nil || !exit.Started {
+		t.Fatalf("exit %s finding %+v started %v", exit.State, exit.Finding, exit.Started)
+	}
+	if hits := stub.hits(); len(hits) != 1 {
+		t.Errorf("media agent got %v, want only the first call", hits)
+	}
+	if missing := unpaired(exit.Conversation); len(missing) != 0 {
+		t.Errorf("returned conversation leaves %v unanswered", missing)
+	}
+	if got := toolReply(exit.Conversation, "call_xlist_directory"); !strings.Contains(
+		got, "not run: autonomous actions paused",
+	) {
+		t.Errorf("list_directory reply = %q, want paused not-run reason", got)
+	}
+	tr := traceRuns(t, database, inc.ID)
+	checkJ1J2(t, tr)
+	if tr.last.Exit != "paused" || tr.last.Rounds != 1 {
+		t.Errorf("run_finished = %+v, want paused after 1 round", tr.last)
+	}
+	checkJ5(t, database, inc.ID)
+}
+
+type failingClaimGate struct {
+	*recGate
+
+	claimErr error
+}
+
+func (g failingClaimGate) Claim(context.Context) error { return g.claimErr }
+
+func TestRun_ClaimErrorAndCancel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		cancel      bool
+		wantState   agent.RunState
+		wantFinding bool
+	}{
+		{"live db error", false, agent.RunClaimFailed, true},
+		{"cancelled db error", true, agent.RunSuperseded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ag, database := newRunTestAgent(t, &scriptedLLM{responses: []string{textResponse("x")}})
+			inc := seedRunIncident(t, database)
+			ctx, cancel := context.WithCancel(context.Background())
+			if tc.cancel {
+				cancel()
+			} else {
+				defer cancel()
+			}
+			claimErr := errors.New("database is locked")
+			exit := ag.Run(ctx, inc, nil, failingClaimGate{recGate: newRecGate(database, inc), claimErr: claimErr})
+			if exit.State != tc.wantState || exit.Started || exit.Journal != nil {
+				t.Fatalf("exit = %+v, want state %s unclaimed with no journal", exit, tc.wantState)
+			}
+			if !errors.Is(exit.Err, claimErr) {
+				t.Errorf("err = %v, want %v", exit.Err, claimErr)
+			}
+			if (exit.Finding != nil) != tc.wantFinding {
+				t.Errorf("finding = %+v, want present=%v", exit.Finding, tc.wantFinding)
+			}
+		})
 	}
 }

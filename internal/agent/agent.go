@@ -797,50 +797,8 @@ func (a *Agent) Run(
 	seed []openai.ChatCompletionMessage,
 	gate Gate,
 ) RunExit {
-	l := &runLoop{a: a, inc: inc, snap: runSnapshot{State: RunClaiming}, gate: gate}
+	l := &runLoop{a: a, inc: inc, gate: gate}
 	return l.run(ctx, seed)
-}
-
-func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage) {
-	a, inc := l.a, l.inc
-	a.log.InfoContext(ctx, "starting diagnostic", "incident", inc.ID, "title", inc.Title)
-
-	if claimErr := l.gate.Claim(ctx); claimErr != nil {
-		if errors.Is(claimErr, ErrIncidentNotInvestigatable) {
-			a.log.WarnContext(ctx, "run could not claim incident; status changed before start", "incident", inc.ID)
-		}
-		l.fire(ctx, claimEvent(claimErr))
-		return
-	}
-
-	var obs *baselineObs
-	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title)
-	l.tools = a.toolDefsFor(inc.What)
-	l.messages = a.initMessages(ctx, inc, seed, obs)
-	if len(seed) > 0 {
-		l.obs.hydrateFromSeed(seed)
-	}
-
-	l.fire(ctx, runEvent{kind: evClaimed})
-}
-
-func (l *runLoop) effect(ctx context.Context, eff runEffect, before runSnapshot) {
-	switch eff {
-	case effRecordStarted:
-		l.a.recordRunStarted(ctx, l.inc.ID, l.messages)
-	case effAnswerPending:
-		l.messages = answerPending(l.messages, l.assistant.ToolCalls, RunMeta(l.snap.State).NotRun)
-	case effRecordRound:
-		// Recorded once per round, AFTER tool calls are processed — not, as the
-		// old per-round SaveConversation did, right after the assistant message
-		// and before this. That ordering was the reason the final round's tool
-		// results (the ones complete_diagnosis itself triggers no further round
-		// to re-save) were never persisted at all, and every other round's
-		// landed one round late.
-		l.a.recordRound(ctx, l.inc.ID, before.Round, l.assistant, l.messages[l.toolStart:])
-	case effFinish:
-		l.finish(ctx)
-	}
 }
 
 // errLoopExhausted labels a run_finished event whose loop ran out of rounds
@@ -914,26 +872,26 @@ func (a *Agent) processToolCalls(
 	calls []openai.ToolCall,
 	gate Gate,
 	messages *[]openai.ChatCompletionMessage,
-) (runEvent, *DiagnosticResult) {
+) batchOutcome {
 	for _, call := range calls {
 		if ctx.Err() != nil {
-			return runEvent{kind: evBatchDone}, nil
+			return batchOutcome{}
 		}
 		fn := call.Function.Name
 
 		if fn == toolCompleteDiagnosis {
-			if ev, result := a.conclude(ctx, inc, preFix, obs, call, gate, messages); ev.kind != "" {
-				return ev, result
+			if out := a.conclude(ctx, inc, preFix, obs, call, gate, messages); out.state != "" {
+				return out
 			}
 			continue
 		}
-		if kind, stop := gateStop(gate.Live(ctx)); stop {
-			return runEvent{kind: kind}, nil
+		if state, stop := gateStop(gate.Live(ctx)); stop {
+			return batchOutcome{state: state}
 		}
 
 		if isAutonomousAction(fn) {
-			if ev := a.invoke(ctx, inc, obs, call, gate, messages); ev.kind != "" {
-				return ev, nil
+			if state := a.executeAction(ctx, inc, obs, call, gate, messages); state != "" {
+				return batchOutcome{state: state}
 			}
 			continue
 		}
@@ -945,7 +903,7 @@ func (a *Agent) processToolCalls(
 			ToolCallID: call.ID,
 		})
 	}
-	return runEvent{kind: evBatchDone}, nil
+	return batchOutcome{}
 }
 
 func (a *Agent) handleCompleteDiagnosis(
@@ -1066,65 +1024,26 @@ func (a *Agent) executeRead(ctx context.Context, inc *db.Incident, obs *runObser
 	return resultJSON
 }
 
-func (a *Agent) invoke(
+func (a *Agent) executeAction(
 	ctx context.Context,
 	inc *db.Incident,
 	obs *runObservations,
 	call openai.ToolCall,
 	gate Gate,
 	messages *[]openai.ChatCompletionMessage,
-) runEvent {
+) RunState {
 	fn := call.Function.Name
 	spec, _ := a.cachedSpec(fn)
-	v := &invocation{
-		a:    a,
-		ctx:  ctx,
-		obs:  obs,
-		fn:   fn,
-		snap: callSnap{State: callProposed, Impact: spec.Impact},
-		c: &toolCall{
-			scope: Scope{
-				IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt, Desync: IsDesyncReport(inc.Details),
-			},
-			callID:        uuid.NewString(),
-			gate:          gate,
-			journal:       a.journal,
-			readyTimeout:  a.readyTimeout,
-			readyInterval: a.readyInterval,
-			sideBound:     a.sideBound,
-		},
-	}
 	var args map[string]any
 	_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
-	v.drive(call.Function.Arguments, args)
-	if v.reply == "" {
-		a.log.ErrorContext(ctx, "tool call ended without a reply", "tool", fn, "state", v.snap.State)
-		v.reply = errorReply("not run: internal error")
-	}
+
+	reply, stopState := a.runAction(ctx, inc, obs, fn, spec, call.Function.Arguments, args, gate)
 	*messages = append(*messages, openai.ChatCompletionMessage{
 		Role:       openai.ChatMessageRoleTool,
-		Content:    v.reply,
+		Content:    reply,
 		ToolCallID: call.ID,
 	})
-	return v.ev
-}
-
-type invocation struct {
-	a     *Agent
-	ctx   context.Context
-	obs   *runObservations
-	fn    string
-	snap  callSnap
-	c     *toolCall
-	reply string
-	ev    runEvent
-}
-
-type stepInfo struct {
-	reply   string
-	verdict Verdict
-	errText string
-	params  map[string]any
+	return stopState
 }
 
 func errorReply(text string) string {
@@ -1144,106 +1063,87 @@ func notRunReply(v Verdict) string {
 	return errorReply(notRunDiagnosisOnly)
 }
 
-func verdictEvent(v Verdict) runEvent {
-	if v == GateTripped {
-		return runEvent{kind: evBudgetTripped}
+func (a *Agent) runAction(
+	ctx context.Context,
+	inc *db.Incident,
+	obs *runObservations,
+	fn string,
+	spec toolSpec,
+	argsJSON string,
+	args map[string]any,
+	gate Gate,
+) (string, RunState) {
+	if reply, stopState, blocked := a.screenAction(ctx, inc.ID, fn, spec, argsJSON, args, gate); blocked {
+		return reply, stopState
 	}
-	kind, _ := gateStop(v)
-	return runEvent{kind: kind}
-}
-
-func (v *invocation) step(kind callKind, in stepInfo) {
-	next, effects, err := nextCall(v.snap, kind)
-	if err != nil {
-		v.a.log.ErrorContext(v.ctx, "tool call step rejected", "tool", v.fn, "event", kind, "error", err)
-		return
+	c := &toolCall{
+		scope: Scope{
+			IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt, Desync: IsDesyncReport(inc.Details),
+		},
+		callID:        uuid.NewString(),
+		gate:          gate,
+		journal:       a.journal,
+		readyTimeout:  a.readyTimeout,
+		readyInterval: a.readyInterval,
+		sideBound:     a.sideBound,
 	}
-	v.snap = next
-	for _, e := range effects {
-		switch e {
-		case effReply:
-			v.reply = in.reply
-		case effVerdict:
-			v.ev = verdictEvent(in.verdict)
-		case effLog:
-			v.a.recordCall(v.ctx, v.c.scope.IncidentID, v.fn, in.params,
-				db.ActionStatus(callMeta(next.State).LogStatus), in.errText, next.Disruptive,
-				v.c.gate.Gen(), v.c.callID)
-			if db.ActionStatus(callMeta(next.State).LogStatus) == db.ActionApplied {
-				v.c.gate.ActionLogged(v.ctx)
-			}
-		case effRemember:
-			v.c.gate.Record(CallRecord{
-				Tool:    v.fn,
-				Params:  in.params,
-				Status:  callMeta(next.State).Outcome,
-				Err:     client.RedactCredentials(in.errText),
-				Counted: next.Counted,
-			})
-		}
-	}
-}
-
-func (v *invocation) drive(argsJSON string, args map[string]any) {
-	if live := v.c.gate.Live(v.ctx); live != GateAllowed {
-		if _, stop := gateStop(live); stop {
-			v.step(evLiveDenied, stepInfo{reply: notRunReply(live), verdict: live})
-			return
-		}
-	}
-	if v.a.actionAlreadyApplied(v.ctx, v.c.scope.IncidentID, v.c.gate.Gen(), v.fn, argsJSON) {
-		v.a.log.WarnContext(v.ctx, "duplicate action blocked, already applied on this incident", "tool", v.fn)
-		v.step(evAppliedBefore, stepInfo{reply: errorReply(fmt.Sprintf(
-			"%s (with these parameters) was already applied on this incident and did not "+
-				"resolve it. Do not repeat it — choose a different action, or set "+
-				"escalate_action and call complete_diagnosis.", v.fn))})
-		return
-	}
-	if reply, blocked := v.unknownBlock(args); blocked {
-		v.step(evUnknownBefore, stepInfo{reply: reply})
-		return
-	}
-	if rec, ok := v.earlierCall(args); ok {
-		v.a.log.WarnContext(v.ctx, "duplicate action blocked", "tool", v.fn)
-		v.step(evSeenInRun, stepInfo{reply: errorReply(repeatMessage(v.fn, rec))})
-		return
-	}
-	v.step(evCleared, stepInfo{})
-
-	result, err := v.a.disp.call(v.ctx, v.c, v.fn, args)
-	v.a.log.DebugContext(v.ctx, "tool call", "tool", v.fn, "result", jsonResult(result))
-	if !v.c.acted {
-		v.beforeAct(args, err)
-		return
+	result, err := a.disp.call(ctx, c, fn, args)
+	a.log.DebugContext(ctx, "tool call", "tool", fn, "result", jsonResult(result))
+	if !c.acted {
+		return a.handleUnactedAction(ctx, inc.ID, fn, args, err, gate, c.callID), ""
 	}
 	switch {
-	case v.c.gateErr != nil:
-		v.a.log.ErrorContext(v.ctx, "record autonomous action", "tool", v.fn, "error", v.c.gateErr)
-		v.step(evGateFailed, stepInfo{reply: errorReply(notRunUnrecorded)})
-	case v.c.verdict != GateAllowed:
-		v.step(evGateDenied, stepInfo{reply: notRunReply(v.c.verdict), verdict: v.c.verdict})
-	default:
-		v.step(evGateAllowed, stepInfo{})
-		v.afterAct(result, err)
+	case c.gateErr != nil:
+		a.log.ErrorContext(ctx, "record autonomous action", "tool", fn, "error", c.gateErr)
+		return errorReply(notRunUnrecorded), ""
+	case c.verdict != GateAllowed:
+		return notRunReply(c.verdict), verdictStop(c.verdict)
 	}
+	return a.finishActedAction(ctx, inc.ID, obs, fn, spec.disruptive(), c, result, err), ""
 }
 
-func (v *invocation) unknownBlock(args map[string]any) (string, bool) {
-	spec, _ := v.a.cachedSpec(v.fn)
-	if !spec.disruptive() || v.a.journal == nil {
+func (a *Agent) screenAction(
+	ctx context.Context, incidentID, fn string, spec toolSpec, argsJSON string, args map[string]any, gate Gate,
+) (string, RunState, bool) {
+	if live := gate.Live(ctx); live != GateAllowed {
+		if stopState, stop := gateStop(live); stop {
+			return notRunReply(live), stopState, true
+		}
+	}
+	if a.actionAlreadyApplied(ctx, incidentID, gate.Gen(), fn, argsJSON) {
+		a.log.WarnContext(ctx, "duplicate action blocked, already applied on this incident", "tool", fn)
+		return errorReply(fmt.Sprintf(
+			"%s (with these parameters) was already applied on this incident and did not "+
+				"resolve it. Do not repeat it — choose a different action, or set "+
+				"escalate_action and call complete_diagnosis.", fn)), "", true
+	}
+	if reply, blocked := a.unknownBlock(ctx, incidentID, fn, spec, args); blocked {
+		return reply, "", true
+	}
+	if rec, ok := earlierCall(gate, fn, args); ok {
+		a.log.WarnContext(ctx, "duplicate action blocked", "tool", fn)
+		return errorReply(repeatMessage(fn, rec)), "", true
+	}
+	return "", "", false
+}
+
+func (a *Agent) unknownBlock(
+	ctx context.Context, incidentID, fn string, spec toolSpec, args map[string]any,
+) (string, bool) {
+	if !spec.disruptive() || a.journal == nil {
 		return "", false
 	}
-	unknown, err := v.a.unknownAttempts(v.ctx, v.c.scope.IncidentID)
+	unknown, err := a.unknownAttempts(ctx, incidentID)
 	if err != nil {
-		v.a.log.ErrorContext(v.ctx, "read attempt history", "tool", v.fn, "error", err)
+		a.log.ErrorContext(ctx, "read attempt history", "tool", fn, "error", err)
 		return errorReply("not run: the incident's attempt history could not be read; check the service or escalate"),
 			true
 	}
 	for _, u := range unknown {
-		if !u.lifted && u.Tool == v.fn && identityParamsMatch(args, u.Params) {
+		if !u.lifted && u.Tool == fn && identityParamsMatch(args, u.Params) {
 			msg := "not run: an earlier %s attempt was interrupted and its outcome is unknown; " +
 				"check the service or escalate"
-			return errorReply(fmt.Sprintf(msg, v.fn)), true
+			return errorReply(fmt.Sprintf(msg, fn)), true
 		}
 	}
 	return "", false
@@ -1285,39 +1185,82 @@ func (a *Agent) unknownAttempts(ctx context.Context, incidentID string) ([]unkno
 	return out, nil
 }
 
-func (v *invocation) beforeAct(args map[string]any, err error) {
+func (a *Agent) handleUnactedAction(
+	ctx context.Context, incidentID, fn string, args map[string]any, err error, gate Gate, callID string,
+) string {
 	var ref *refusal
 	switch {
 	case errors.As(err, &ref):
-		reply := errorReply(ref.reason)
-		if ref.reply != nil {
-			reply = jsonResult(ref.reply)
-		}
-		v.step(evRefusal, stepInfo{reply: reply, errText: ref.reason, params: identitySubset(args)})
+		return a.recordRefusal(ctx, incidentID, fn, args, ref, gate, callID)
 	case err != nil:
-		v.step(evPreconditionFailed, stepInfo{reply: errorReply("not run: " + err.Error())})
+		return errorReply("not run: " + err.Error())
 	default:
-		v.a.log.ErrorContext(v.ctx, "write handler returned without act", "tool", v.fn)
-		v.step(evPreconditionFailed, stepInfo{reply: errorReply("not run: handler did not reach act")})
+		a.log.ErrorContext(ctx, "write handler returned without act", "tool", fn)
+		return errorReply("not run: handler did not reach act")
 	}
 }
 
-func (v *invocation) afterAct(result any, err error) {
+func (a *Agent) recordRefusal(
+	ctx context.Context, incidentID, fn string, args map[string]any, ref *refusal, gate Gate, callID string,
+) string {
+	params := identitySubset(args)
+	a.recordCall(ctx, incidentID, fn, params, db.ActionRefused, ref.reason, false, gate.Gen(), callID)
+	gate.Record(CallRecord{
+		Tool:   fn,
+		Params: params,
+		Status: outcomeRefused,
+		Err:    client.RedactCredentials(ref.reason),
+	})
+	if ref.reply != nil {
+		return jsonResult(ref.reply)
+	}
+	return errorReply(ref.reason)
+}
+
+func (a *Agent) finishActedAction(
+	ctx context.Context,
+	incidentID string,
+	obs *runObservations,
+	fn string,
+	disruptive bool,
+	c *toolCall,
+	result any,
+	err error,
+) string {
 	switch {
 	case err == nil:
-		v.obs.recordWrite(v.fn, result)
-		v.step(evSucceeded, stepInfo{reply: jsonResult(result), params: v.c.params})
+		obs.recordWrite(fn, result)
+		a.recordCall(ctx, incidentID, fn, c.params, db.ActionApplied, "", disruptive, c.gate.Gen(), c.callID)
+		c.gate.ActionLogged(ctx)
+		c.gate.Record(CallRecord{Tool: fn, Params: c.params, Status: outcomeApplied, Counted: true})
+		return jsonResult(result)
 	case errors.Is(err, errAppliedNotReady):
-		v.step(evNotReady, stepInfo{reply: errorReply(err.Error()), errText: err.Error(), params: v.c.params})
-	case v.c.cut:
-		v.a.log.WarnContext(v.ctx, "action outcome unknown", "tool", v.fn, "error",
-			client.RedactCredentials(err.Error()))
-		v.step(evCut, stepInfo{reply: errorReply(fmt.Sprintf(
+		errText := err.Error()
+		a.recordCall(ctx, incidentID, fn, c.params, db.ActionApplied, errText, disruptive, c.gate.Gen(), c.callID)
+		c.gate.ActionLogged(ctx)
+		c.gate.Record(CallRecord{
+			Tool: fn, Params: c.params, Status: outcomeApplied,
+			Err: client.RedactCredentials(errText), Counted: true,
+		})
+		return errorReply(errText)
+	case c.cut:
+		errText := err.Error()
+		a.log.WarnContext(ctx, "action outcome unknown", "tool", fn, "error", client.RedactCredentials(errText))
+		c.gate.Record(CallRecord{
+			Tool: fn, Params: c.params, Status: outcomeInterrupted,
+			Err: client.RedactCredentials(errText), Counted: true,
+		})
+		return errorReply(fmt.Sprintf(
 			"%s was interrupted and its outcome is unknown (interrupted). Check the service before repeating it, "+
-				"or call complete_diagnosis with your current findings.", v.fn)),
-			errText: err.Error(), params: v.c.params})
+				"or call complete_diagnosis with your current findings.", fn))
 	default:
-		v.step(evErrored, stepInfo{reply: errorReply(err.Error()), errText: err.Error(), params: v.c.params})
+		errText := err.Error()
+		a.recordCall(ctx, incidentID, fn, c.params, db.ActionFailed, errText, disruptive, c.gate.Gen(), c.callID)
+		c.gate.Record(CallRecord{
+			Tool: fn, Params: c.params, Status: outcomeFailed,
+			Err: client.RedactCredentials(errText), Counted: true,
+		})
+		return errorReply(errText)
 	}
 }
 
@@ -2105,13 +2048,13 @@ func resolveSearchScope(args map[string]any) map[string]any {
 	return resolved
 }
 
-func (v *invocation) earlierCall(args map[string]any) (CallRecord, bool) {
-	if v.fn == toolArrSearchMissing {
+func earlierCall(gate Gate, fn string, args map[string]any) (CallRecord, bool) {
+	if fn == toolArrSearchMissing {
 		args = resolveSearchScope(args)
 	}
-	calls := v.c.gate.Calls()
+	calls := gate.Calls()
 	for _, rec := range slices.Backward(calls) {
-		if rec.Tool == v.fn && identityParamsMatch(args, rec.Params) {
+		if rec.Tool == fn && identityParamsMatch(args, rec.Params) {
 			return rec, true
 		}
 	}

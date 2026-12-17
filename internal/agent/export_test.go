@@ -89,66 +89,9 @@ func (a *Agent) DisruptionNoteForTest(ctx context.Context, incidentID string) st
 	return a.disruptionNote(ctx, incidentID)
 }
 
-type (
-	RunSnapshot  = runSnapshot
-	RunEvent     = runEvent
-	RunEventKind = runEventKind
-	RunEffect    = runEffect
-)
-
-const (
-	MaxRoundsForTest       = maxRounds
-	MaxEmptyRepliesForTest = maxEmptyReplies
-
-	EvClaimed       = evClaimed
-	EvClaimRefused  = evClaimRefused
-	EvClaimFailed   = evClaimFailed
-	EvToolCalls     = evToolCalls
-	EvTextOnly      = evTextOnly
-	EvEmptyReply    = evEmptyReply
-	EvLLMFailed     = evLLMFailed
-	EvConcluded     = evConcluded
-	EvBudgetTripped = evBudgetTripped
-	EvBatchFailed   = evBatchFailed
-	EvBatchDone     = evBatchDone
-	EvPaused        = evPaused
-	EvStale         = evStale
-
-	EffRecordStarted = effRecordStarted
-	EffAnswerPending = effAnswerPending
-	EffRecordRound   = effRecordRound
-	EffFinish        = effFinish
-)
-
-func NewRunEvent(kind RunEventKind, cancelled bool) RunEvent {
-	return runEvent{kind: kind, cancelled: cancelled}
-}
-
-func (e runEvent) Kind() RunEventKind { return e.kind }
-
-func (e runEvent) Cancelled() bool { return e.cancelled }
+const MaxRoundsForTest = maxRounds
 
 func RunStates() []RunState { return runStates() }
-
-func RunEventKinds() []RunEventKind { return runEventKinds() }
-
-func NextRun(cur RunSnapshot, ev RunEvent) (RunSnapshot, []RunEffect, error) { return nextRun(cur, ev) }
-
-func CheckRun(s RunSnapshot) error { return checkRun(s) }
-
-func RunMatches(s RunSnapshot, ev RunEvent) int { return runMatches(s, ev) }
-
-func FailRun(cur RunSnapshot, ev RunEvent) (RunSnapshot, []RunEffect) { return failRun(cur, ev) }
-
-func RunRowCountsForTest() (int, int) { return len(runAllowedRows()), len(runRejectRows()) }
-
-func RejectReasonsForTest() []string {
-	out := make([]string, 0, len(runRejectRows()))
-	for _, r := range runRejectRows() {
-		out = append(out, r.reject)
-	}
-	return out
-}
 
 func AnswerPendingForTest(
 	messages []openai.ChatCompletionMessage, calls []openai.ToolCall, reason string,
@@ -158,78 +101,19 @@ func AnswerPendingForTest(
 
 func (a *Agent) DBForTest() *db.DB { return a.db }
 
-const (
-	ImpactNone   = impactNone
-	ImpactItem   = impactItem
-	ImpactShared = impactShared
-	ImpactHeavy  = impactHeavy
-)
+const ImpactNone = impactNone
 
 func DisruptiveForTest(s ToolSpec) bool { return s.disruptive() }
 
-type (
-	CallState   = callState
-	CallKind    = callKind
-	CallEffect  = callEffect
-	CallSnap    = callSnap
-	CallOutcome = callOutcome
-)
+type CallOutcome = callOutcome
 
 const (
-	CallProposed       = callProposed
-	CallScreened       = callScreened
-	CallActed          = callActed
-	CallBlockedApplied = callBlockedApplied
-	CallBlockedUnknown = callBlockedUnknown
-	CallBlockedRepeat  = callBlockedRepeat
-	CallNotRun         = callNotRun
-	CallRefused        = callRefused
-	CallApplied        = callApplied
-	CallFailed         = callFailed
-	CallInterrupted    = callInterrupted
-
 	OutcomeApplied     = outcomeApplied
 	OutcomeFailed      = outcomeFailed
 	OutcomeRefused     = outcomeRefused
 	OutcomeInterrupted = outcomeInterrupted
 	OutcomeInvalid     = outcomeInvalid
-
-	EvLiveDenied         = evLiveDenied
-	EvAppliedBefore      = evAppliedBefore
-	EvUnknownBefore      = evUnknownBefore
-	EvSeenInRun          = evSeenInRun
-	EvCleared            = evCleared
-	EvRefusal            = evRefusal
-	EvPreconditionFailed = evPreconditionFailed
-	EvGateDenied         = evGateDenied
-	EvGateFailed         = evGateFailed
-	EvGateAllowed        = evGateAllowed
-	EvSucceeded          = evSucceeded
-	EvNotReady           = evNotReady
-	EvErrored            = evErrored
-	EvCut                = evCut
-
-	EffReply    = effReply
-	EffLog      = effLog
-	EffRemember = effRemember
-	EffVerdict  = effVerdict
 )
-
-func CallStates() []CallState { return callStates() }
-
-func CallKinds() []CallKind { return callKinds() }
-
-func CallOutcomes() []CallOutcome { return callOutcomes() }
-
-func CallMeta(s CallState) callStateMeta { return callMeta(s) }
-
-func NextCall(cur CallSnap, k CallKind) (CallSnap, []CallEffect, error) { return nextCall(cur, k) }
-
-func CheckCall(s CallSnap) error { return checkCall(s) }
-
-func CallMatches(s CallSnap, k CallKind) int { return callMatches(s, k) }
-
-type ToolImpactForTest = toolImpact
 
 func (d *Dispatcher) CallScoped(ctx context.Context, s Scope, name string, args map[string]any) (any, error) {
 	return d.call(ctx, &toolCall{scope: s}, name, args)
@@ -252,15 +136,7 @@ func BoundForTest(s ToolSpec) time.Duration { return s.bound() }
 const JournalWriteTimeoutForTest = journalWriteTimeout
 
 func (a *Agent) RefuseForTest(ctx context.Context, inc *db.Incident, tool, reason string, g Gate) string {
-	spec, _ := specByName(tool)
-	v := &invocation{
-		a: a, ctx: ctx, fn: tool,
-		snap: callSnap{State: callProposed, Impact: spec.Impact},
-		c:    &toolCall{scope: Scope{IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt}, gate: g},
-	}
-	v.step(evCleared, stepInfo{})
-	v.beforeAct(nil, refuse(reason))
-	return v.reply
+	return a.recordRefusal(ctx, inc.ID, tool, nil, refuse(reason), g, "")
 }
 
 func ManualFindingForTest(s RunState, err error) *DiagnosticResult { return manualFinding(s, err) }
@@ -285,8 +161,8 @@ func (a *Agent) ConcludeForTest(
 	ctx context.Context, inc *db.Incident, obs *RunObservations, call openai.ToolCall, gate Gate,
 	messages *[]openai.ChatCompletionMessage,
 ) (*DiagnosticResult, error) {
-	ev, result := a.conclude(ctx, inc, nil, obs, call, gate, messages)
-	return result, ev.err
+	out := a.conclude(ctx, inc, nil, obs, call, gate, messages)
+	return out.result, out.err
 }
 
 func AlternativesForTest(events []client.SeriesEvent, season, episode int, cached map[string]bool) []Alternative {

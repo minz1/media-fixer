@@ -141,21 +141,17 @@ func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
 }
 
 type runLoop struct {
-	a         *Agent
-	inc       *db.Incident
-	snap      runSnapshot
-	preFix    *FixSignature
-	obs       runObservations
-	tools     []openai.Tool
-	messages  []openai.ChatCompletionMessage
-	assistant openai.ChatCompletionMessage
-	toolStart int
-	gate      Gate
-	wire      *turnWire
-	journal   *db.Event
-	result    *DiagnosticResult
-	finding   *DiagnosticResult
-	err       error
+	a           *Agent
+	inc         *db.Incident
+	started     bool
+	replies     int
+	emptyStreak int
+	preFix      *FixSignature
+	obs         runObservations
+	tools       []openai.Tool
+	messages    []openai.ChatCompletionMessage
+	gate        Gate
+	wire        *turnWire
 }
 
 func detached(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -164,27 +160,52 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func (l *runLoop) run(ctx context.Context, seed []openai.ChatCompletionMessage) RunExit {
 	l.wire = newTurnWire()
-	l.claim(ctx, seed)
-	for !RunMeta(l.snap.State).Terminal {
-		if l.snap.State == RunInBatch {
-			l.batch(ctx)
-			continue
-		}
-		l.reply(ctx)
+	if state, claimErr := l.claim(ctx, seed); state != "" {
+		return l.finish(ctx, state, nil, claimErr)
 	}
-	return l.exit()
+	for round := range maxRounds {
+		if exit, done := l.runRound(ctx, round); done {
+			return exit
+		}
+	}
+	return l.finish(ctx, RunExhausted, nil, nil)
+}
+
+func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage) (RunState, error) {
+	a, inc := l.a, l.inc
+	a.log.InfoContext(ctx, "starting diagnostic", "incident", inc.ID, "title", inc.Title)
+
+	if claimErr := l.gate.Claim(ctx); claimErr != nil {
+		if errors.Is(claimErr, ErrIncidentNotInvestigatable) {
+			a.log.WarnContext(ctx, "run could not claim incident; status changed before start", "incident", inc.ID)
+			return RunNotClaimed, claimErr
+		}
+		if ctx.Err() != nil {
+			return RunSuperseded, claimErr
+		}
+		return RunClaimFailed, claimErr
+	}
+
+	var obs *baselineObs
+	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title)
+	l.tools = a.toolDefsFor(inc.What)
+	l.messages = a.initMessages(ctx, inc, seed, obs)
+	if len(seed) > 0 {
+		l.obs.hydrateFromSeed(seed)
+	}
+	l.started = true
+	a.recordRunStarted(ctx, inc.ID, l.messages)
+	return "", nil
 }
 
 func isEmptyReply(msg openai.ChatCompletionMessage) bool {
 	return len(msg.ToolCalls) == 0 && strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.Refusal) == ""
 }
 
-func (l *runLoop) reply(ctx context.Context) {
-	if kind, stop := gateStop(l.gate.Live(ctx)); stop {
-		l.fire(ctx, runEvent{kind: kind})
-		return
+func (l *runLoop) runRound(ctx context.Context, round int) (RunExit, bool) {
+	if state, stop := gateStop(l.gate.Live(ctx)); stop {
+		return l.finish(ctx, state, nil, nil), true
 	}
-	round := l.snap.Round
 	tools := l.tools
 	if tools == nil {
 		tools = l.a.toolDefsFor(l.inc.What)
@@ -196,8 +217,11 @@ func (l *runLoop) reply(ctx context.Context) {
 		ToolChoice: toolChoiceRequired,
 	})
 	if err != nil {
-		l.fire(ctx, runEvent{kind: evLLMFailed, err: fmt.Errorf("llm round %d: %w", round, err)})
-		return
+		llmErr := fmt.Errorf("llm round %d: %w", round, err)
+		if ctx.Err() != nil {
+			return l.finish(ctx, RunSuperseded, nil, llmErr), true
+		}
+		return l.finish(ctx, RunLLMFailed, nil, llmErr), true
 	}
 	choice := resp.Choices[0]
 	msg := choice.Message
@@ -209,95 +233,112 @@ func (l *runLoop) reply(ctx context.Context) {
 		HasReasoningDetails: len(reasoningDetails) > 0,
 	})
 	if isEmptyReply(msg) {
-		l.assistant = msg
-		l.toolStart = len(l.messages)
-		l.fire(ctx, runEvent{kind: evEmptyReply})
-		if l.snap.State == RunAwaitingReply {
-			l.messages = append(l.messages, openai.ChatCompletionMessage{
-				Role:    openai.ChatMessageRoleUser,
-				Content: emptyReplyNudge,
-			})
-		}
-		return
+		return l.handleEmptyReply(ctx, round, msg)
 	}
+	return l.handleReply(ctx, round, msg, reasoningDetails)
+}
+
+func (l *runLoop) handleEmptyReply(
+	ctx context.Context, round int, msg openai.ChatCompletionMessage,
+) (RunExit, bool) {
+	l.replies++
+	l.emptyStreak++
+	l.a.recordRound(ctx, l.inc.ID, round, msg, nil)
+	switch {
+	case ctx.Err() != nil:
+		return l.finish(ctx, RunSuperseded, nil, nil), true
+	case l.emptyStreak >= maxEmptyReplies:
+		return l.finish(ctx, RunEmptyReplies, nil, nil), true
+	case round+1 >= maxRounds:
+		return l.finish(ctx, RunExhausted, nil, nil), true
+	}
+	l.messages = append(l.messages, openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleUser,
+		Content: emptyReplyNudge,
+	})
+	return RunExit{}, false
+}
+
+func (l *runLoop) handleReply(
+	ctx context.Context, round int, msg openai.ChatCompletionMessage, reasoningDetails json.RawMessage,
+) (RunExit, bool) {
 	msgIdx := len(l.messages)
 	l.messages = append(l.messages, msg)
 	if len(reasoningDetails) > 0 {
 		l.wire.saveReasoningDetails(msgIdx, reasoningDetails)
 	}
-	l.assistant = msg
-	l.toolStart = len(l.messages)
+	toolStart := len(l.messages)
+	l.replies++
+	l.emptyStreak = 0
 	if len(msg.ToolCalls) == 0 {
-		l.fire(ctx, runEvent{kind: evTextOnly})
-		return
+		l.a.recordRound(ctx, l.inc.ID, round, msg, l.messages[toolStart:])
+		if ctx.Err() != nil {
+			return l.finish(ctx, RunSuperseded, nil, nil), true
+		}
+		return l.finish(ctx, RunStoppedNoTools, nil, nil), true
 	}
-	l.fire(ctx, runEvent{kind: evToolCalls})
+	out := l.a.processToolCalls(ctx, l.inc, l.preFix, &l.obs, msg.ToolCalls, l.gate, &l.messages)
+	nextState := resolveBatchState(out.state, round, ctx.Err() != nil)
+	l.messages = answerPending(l.messages, msg.ToolCalls, RunMeta(nextState).NotRun)
+	l.a.recordRound(ctx, l.inc.ID, round, msg, l.messages[toolStart:])
+	if nextState == RunAwaitingReply {
+		return RunExit{}, false
+	}
+	return l.finish(ctx, nextState, out.result, out.err), true
 }
 
-func (l *runLoop) batch(ctx context.Context) {
-	ev, result := l.a.processToolCalls(
-		ctx, l.inc, l.preFix, &l.obs, l.assistant.ToolCalls, l.gate, &l.messages,
-	)
-	l.result = result
-	l.fire(ctx, ev)
+func resolveBatchState(state RunState, round int, cancelled bool) RunState {
+	switch state {
+	case RunConcluded, RunPaused, RunSuperseded:
+		return state
+	case RunBudgetTripped, RunBatchFailed:
+		if cancelled {
+			return RunSuperseded
+		}
+		return state
+	case RunClaiming, RunAwaitingReply, RunInBatch, RunStoppedNoTools, RunEmptyReplies,
+		RunExhausted, RunLLMFailed, RunNotClaimed, RunClaimFailed:
+		return state
+	}
+	if cancelled {
+		return RunSuperseded
+	}
+	if round+1 >= maxRounds {
+		return RunExhausted
+	}
+	return RunAwaitingReply
 }
 
-func (l *runLoop) fire(ctx context.Context, ev runEvent) {
-	ev.cancelled = ctx.Err() != nil
-	before := l.snap
-	next, effs, err := nextRun(before, ev)
-	if err == nil {
-		err = checkRun(next)
+func (l *runLoop) finish(ctx context.Context, state RunState, result *DiagnosticResult, err error) RunExit {
+	if state == RunSuperseded && err == nil {
+		err = ctx.Err()
 	}
-	if err != nil {
-		l.a.log.ErrorContext(ctx, "agent run machine refused a step",
-			"incident", l.inc.ID, "state", string(before.State), "event", string(ev.kind), "error", err)
-		ev.err = errors.Join(ev.err, err)
-		next, effs = failRun(before, ev)
+	var finding *DiagnosticResult
+	switch {
+	case state == RunConcluded:
+		finding = result
+	case RunMeta(state).WritesFinding:
+		finding = manualFinding(state, err)
 	}
-	if ev.err != nil {
-		l.err = ev.err
-	}
-	l.snap = next
-	for _, eff := range effs {
-		l.effect(ctx, eff, before)
-	}
-}
-
-func (l *runLoop) finish(ctx context.Context) {
-	state := l.snap.State
-	meta := RunMeta(state)
-	if state == RunSuperseded && l.err == nil {
-		l.err = ctx.Err()
-	}
-	l.finding = nil
-	if state == RunConcluded {
-		l.finding = l.result
-	}
-	if meta.WritesFinding {
-		l.finding = manualFinding(state, l.err)
-	}
-	runErr := l.err
+	runErr := err
 	if state == RunExhausted && runErr == nil {
 		runErr = errLoopExhausted
 	}
 	if state == RunEmptyReplies && runErr == nil {
 		runErr = errEmptyReplies
 	}
-	if l.snap.Started {
-		l.journal = journal.RunFinishedEvent(l.inc.ID, l.snap.Replies, string(state), runErr)
+	var jrnl *db.Event
+	if l.started {
+		jrnl = journal.RunFinishedEvent(l.inc.ID, l.replies, string(state), runErr)
 	}
-}
-
-func (l *runLoop) exit() RunExit {
 	return RunExit{
-		State:        l.snap.State,
-		Rounds:       l.snap.Replies,
-		Finding:      l.finding,
+		State:        state,
+		Rounds:       l.replies,
+		Finding:      finding,
 		Conversation: l.messages,
-		Err:          l.err,
-		Started:      l.snap.Started,
-		Journal:      l.journal,
+		Err:          err,
+		Started:      l.started,
+		Journal:      jrnl,
 	}
 }
 

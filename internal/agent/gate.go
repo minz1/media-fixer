@@ -19,6 +19,16 @@ const (
 	GateSuperseded    Verdict = "superseded"
 )
 
+type callOutcome string
+
+const (
+	outcomeApplied     callOutcome = "applied"
+	outcomeFailed      callOutcome = "failed"
+	outcomeRefused     callOutcome = "refused"
+	outcomeInterrupted callOutcome = "interrupted"
+	outcomeInvalid     callOutcome = "invalid"
+)
+
 type Gate interface {
 	Claim(ctx context.Context) error
 	Act(ctx context.Context, tool string, params map[string]any) (Verdict, error)
@@ -46,35 +56,42 @@ const (
 	notRunSuperseded    = "not run: the run was stopped"
 )
 
-func gateStop(v Verdict) (runEventKind, bool) {
+func gateStop(v Verdict) (RunState, bool) {
 	switch v {
 	case GatePaused:
-		return evPaused, true
+		return RunPaused, true
 	case GateSuperseded:
-		return evStale, true
+		return RunSuperseded, true
 	case GateAllowed, GateTripped, GateDiagnosisOnly:
 	}
 	return "", false
 }
 
-func claimEvent(err error) runEvent {
-	if errors.Is(err, ErrIncidentNotInvestigatable) {
-		return runEvent{kind: evClaimRefused, err: err}
+func verdictStop(v Verdict) RunState {
+	if v == GateTripped {
+		return RunBudgetTripped
 	}
-	return runEvent{kind: evClaimFailed, err: err}
+	state, _ := gateStop(v)
+	return state
+}
+
+type batchOutcome struct {
+	state  RunState
+	result *DiagnosticResult
+	err    error
 }
 
 func (a *Agent) conclude(
 	ctx context.Context, inc *db.Incident, preFix *FixSignature, obs *runObservations, call openai.ToolCall, gate Gate,
 	messages *[]openai.ChatCompletionMessage,
-) (runEvent, *DiagnosticResult) {
+) batchOutcome {
 	if gate.Live(ctx) == GateSuperseded {
-		return runEvent{kind: evStale}, nil
+		return batchOutcome{state: RunSuperseded}
 	}
 	result, err := a.handleCompleteDiagnosis(ctx, inc, preFix, call.Function.Arguments, gate, obs)
 	var rejected *diagnosisRejectedError
 	if err != nil && !errors.As(err, &rejected) {
-		return runEvent{kind: evBatchFailed, err: err}, nil
+		return batchOutcome{state: RunBatchFailed, err: err}
 	}
 	reply := jsonResult(map[string]any{keyStatus: "recorded"})
 	if rejected != nil {
@@ -86,7 +103,7 @@ func (a *Agent) conclude(
 		ToolCallID: call.ID,
 	})
 	if rejected != nil {
-		return runEvent{}, nil
+		return batchOutcome{}
 	}
-	return runEvent{kind: evConcluded}, result
+	return batchOutcome{state: RunConcluded, result: result}
 }
