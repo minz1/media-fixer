@@ -9,11 +9,13 @@ import (
 )
 
 type Scope struct {
-	IncidentID string
-	What       string
-	ReportedAt time.Time
-	Generation int64
-	Desync     bool
+	IncidentID    string
+	What          string
+	ReportedAt    time.Time
+	Generation    int64
+	Desync        bool
+	Reporters     []string
+	Pseudonymizer *Pseudonymizer
 }
 
 type toolCall struct {

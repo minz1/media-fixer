@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -449,9 +447,10 @@ func jellyfinReadToolSpecs() []toolSpec {
 			Name: toolJellyfinSessions,
 			Def: &openai.FunctionDefinition{
 				Name: toolJellyfinSessions,
-				Description: "Inspect active Jellyfin playback sessions (endpoint_class, PlayState, NowPlayingItem, " +
-					"and TranscodingInfo including TranscodeReasons, Bitrate, Framerate, CompletionPercentage, " +
-					"IsVideoDirect, IsAudioDirect). Useful during live buffering or quality-drop reports.",
+				Description: "Inspect active Jellyfin playback sessions (pseudonymized user, is_reporter, client, " +
+					"device, remote_endpoint with IP class [loopback/private/cgnat/public], PlayState, " +
+					"NowPlayingItem, and TranscodingInfo including TranscodeReasons, Bitrate, Framerate, " +
+					"CompletionPercentage, IsVideoDirect, IsAudioDirect). Useful during live buffering or quality-drop reports.",
 				Parameters: jsonSchema(map[string]any{
 					"include_idle": param("boolean", "Include idle sessions without a playing item (default false)"),
 				}, []string{}),
@@ -1381,50 +1380,37 @@ var (
 )
 
 type redactedSession struct {
+	User            string                         `json:"user,omitempty"`
+	IsReporter      bool                           `json:"is_reporter,omitempty"`
 	Client          string                         `json:"client,omitempty"`
-	EndpointClass   string                         `json:"endpoint_class,omitempty"`
+	Device          string                         `json:"device,omitempty"`
+	RemoteEndPoint  string                         `json:"remote_endpoint,omitempty"`
 	NowPlayingItem  *client.SessionItem            `json:"now_playing_item,omitempty"`
 	PlayState       *client.SessionPlayState       `json:"play_state,omitempty"`
 	TranscodingInfo *client.SessionTranscodingInfo `json:"transcoding_info,omitempty"`
 }
 
-func classifyEndpoint(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(s); err == nil {
-		s = host
-	}
-	addr, err := netip.ParseAddr(strings.Trim(s, "[]"))
-	if err != nil {
-		return ""
-	}
-	addr = addr.Unmap()
-	switch {
-	case addr.IsLoopback():
-		return "loopback"
-	case addr.IsPrivate() || addr.IsLinkLocalUnicast():
-		return "private"
-	default:
-		return "public"
-	}
-}
-
-func (d *Dispatcher) readJellyfinSessions(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
+func (d *Dispatcher) readJellyfinSessions(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
 	sessions, err := d.Jellyfin.Sessions(ctx)
 	if err != nil {
 		return nil, err
 	}
 	includeIdle, _ := args["include_idle"].(bool)
+	p := c.scope.Pseudonymizer
+	if p == nil {
+		p = NewPseudonymizer(c.scope.Reporters...)
+	}
 	filtered := make([]redactedSession, 0, len(sessions))
 	for _, s := range sessions {
 		if !includeIdle && s.NowPlayingItem == nil {
 			continue
 		}
 		filtered = append(filtered, redactedSession{
+			User:            p.TokenForUser(s.UserName),
+			IsReporter:      matchesAnyReporter(s.UserName, c.scope.Reporters),
 			Client:          s.Client,
-			EndpointClass:   classifyEndpoint(s.RemoteEndPoint),
+			Device:          p.TokenForDevice(s.DeviceName),
+			RemoteEndPoint:  p.TokenForIP(s.RemoteEndPoint),
 			NowPlayingItem:  s.NowPlayingItem,
 			PlayState:       s.PlayState,
 			TranscodingInfo: s.TranscodingInfo,

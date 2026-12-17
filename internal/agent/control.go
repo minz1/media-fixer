@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
+
+	"github.com/minz1/mendarr/internal/db"
 )
 
 const (
@@ -53,6 +55,8 @@ type ControlReviewInput struct {
 	RiskReason      string
 	ActionHistory   []string
 	Conversation    []openai.ChatCompletionMessage
+	Reporters       []string
+	Pseudonyms      []db.PseudonymEntry
 }
 
 type ControlToolFinding struct {
@@ -404,13 +408,18 @@ func (r *ControlReviewer) Review(
 		},
 	)
 
-	resp, err := r.llm.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
+	p := LoadPseudonymizer(input.Pseudonyms)
+	for _, rep := range input.Reporters {
+		p.TokenForUser(rep)
+	}
+	req := p.TokenizeRequest(openai.ChatCompletionRequest{
 		Model:    r.model,
 		Messages: messages,
 		ResponseFormat: &openai.ChatCompletionResponseFormat{
 			Type: openai.ChatCompletionResponseFormatTypeJSONObject,
 		},
 	})
+	resp, err := r.llm.CreateChatCompletion(ctx, req)
 	if err != nil {
 		if _, cfgErr, status, msg := classifyLLMError(err); cfgErr {
 			ce := &LLMConfigError{
@@ -426,7 +435,7 @@ func (r *ControlReviewer) Review(
 		return nil, errNoChoices
 	}
 	r.health.RecordSuccess(LLMRoleControl, r.model)
-	raw := extractJSONObject(resp.Choices[0].Message.Content)
+	raw := extractJSONObject(p.Detokenize(resp.Choices[0].Message.Content))
 	var verdict ControlVerdict
 	if decodeErr := json.Unmarshal([]byte(raw), &verdict); decodeErr != nil {
 		r.log.WarnContext(ctx, "control reviewer returned non-JSON", "raw", raw, "error", decodeErr)

@@ -224,10 +224,18 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 	}
 	actions, _ := s.db.ListActions(ctx, id)
 
+	var p *agent.Pseudonymizer
+	if rows, mapErr := s.db.ListIncidentPseudonyms(ctx, id); mapErr == nil && len(rows) > 0 {
+		p = agent.LoadPseudonymizer(rows)
+	}
+
 	var turns []transcriptTurn
 	var run int64
 	if s.journal != nil {
 		if conv, seq, convErr := s.journal.ConversationRun(ctx, id); convErr == nil {
+			if p != nil {
+				conv = p.DetokenizeMessages(conv)
+			}
 			turns, run = buildTranscriptTurns(conv, incidentLive(inc.Status)), seq
 		}
 	}
@@ -243,6 +251,10 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 	availableActions := s.svc.Actions(ctx, snap)
 	siblings, _ := s.db.FindSiblingIncidents(ctx, inc)
 	foldedReports, _ := s.db.ListFoldedReports(ctx, id)
+	finding := diagnosticResultOrNil(inc.Finding)
+	if p != nil {
+		p.DetokenizeFinding(finding)
+	}
 
 	return map[string]any{
 		"Owner":             s.ownerView(ctx, snap, availableActions),
@@ -253,7 +265,7 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 		"Siblings":          siblings,
 		"FoldedReports":     foldedReports,
 		"PendingOutcome":    snap.Download,
-		"Finding":           diagnosticResultOrNil(inc.Finding),
+		"Finding":           finding,
 		"Transcript":        shown,
 		"EarlierSteps":      hidden,
 		"Turns":             len(turns),

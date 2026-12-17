@@ -22,13 +22,15 @@ func (s *Summarizer) SetLLMHealth(h *LLMHealth) {
 }
 
 func (s *Summarizer) Complete(ctx context.Context, system, user string) (string, error) {
-	resp, err := s.llm.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
+	p := NewPseudonymizer()
+	req := p.TokenizeRequest(openai.ChatCompletionRequest{
 		Model: s.model,
 		Messages: []openai.ChatCompletionMessage{
 			{Role: openai.ChatMessageRoleSystem, Content: system},
 			{Role: openai.ChatMessageRoleUser, Content: user},
 		},
 	})
+	resp, err := s.llm.CreateChatCompletion(ctx, req)
 	if err != nil {
 		if _, cfgErr, status, msg := classifyLLMError(err); cfgErr {
 			ce := &LLMConfigError{
@@ -43,5 +45,5 @@ func (s *Summarizer) Complete(ctx context.Context, system, user string) (string,
 		return "", errNoChoices
 	}
 	s.health.RecordSuccess(LLMRoleSummarizer, s.model)
-	return resp.Choices[0].Message.Content, nil
+	return p.Detokenize(resp.Choices[0].Message.Content), nil
 }

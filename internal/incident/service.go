@@ -439,6 +439,14 @@ func (s *Service) buildControlReviewInput(
 ) agent.ControlReviewInput {
 	proposal := controlProposal(result, riskReason, s.actionHistorySummary(ctx, inc.ID))
 	mediaType, _ := result.EscalateParams["media_type"].(string)
+	reporters := []string{inc.ReportedBy}
+	if reps, err := s.db.ListReporters(ctx, inc.ID); err == nil {
+		reporters = append(reporters, reps...)
+	}
+	if ids, err := s.db.ListDiscordReporterIDs(ctx, inc.ID); err == nil {
+		reporters = append(reporters, ids...)
+	}
+	pseudonyms, _ := s.db.ListIncidentPseudonyms(ctx, inc.ID)
 	return agent.ControlReviewInput{
 		IncidentID:      inc.ID,
 		What:            inc.What,
@@ -451,6 +459,8 @@ func (s *Service) buildControlReviewInput(
 		RiskReason:      riskReason,
 		ActionHistory:   s.actionHistoryLines(ctx, inc.ID),
 		Conversation:    conversation,
+		Reporters:       reporters,
+		Pseudonyms:      pseudonyms,
 	}
 }
 

@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	previousSchemaVersion = 26
-	currentSchemaVersion  = 27
+	previousSchemaVersion = 27
+	currentSchemaVersion  = 28
 )
 
 const incidentsDDL = `CREATE TABLE incidents (
@@ -59,7 +59,7 @@ const incidentsDDL = `CREATE TABLE incidents (
 		OR (status = 'verifying' AND json_valid(verify_spec)))
 );`
 
-const schemaV27 = `
+const schemaV28 = `
 CREATE TABLE schema_version (
 	version    INTEGER PRIMARY KEY,
 	name       TEXT NOT NULL,
@@ -287,6 +287,17 @@ CREATE TABLE notify_outbox (
 	last_error  TEXT
 );
 CREATE INDEX notify_outbox_due ON notify_outbox(next_at) WHERE sent_at IS NULL AND gave_up_at IS NULL;
+
+CREATE TABLE incident_pseudonyms (
+	incident_id TEXT     NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+	kind        TEXT     NOT NULL CHECK (kind IN ('user', 'device', 'ip', 'email', 'host')),
+	token       TEXT     NOT NULL,
+	real_value  TEXT     NOT NULL,
+	norm_value  TEXT     NOT NULL,
+	created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (incident_id, kind, norm_value),
+	UNIQUE (incident_id, token)
+);
 `
 
 func initOrVerifySchema(ctx context.Context, write *sql.DB) error {
@@ -314,7 +325,7 @@ func initOrVerifySchema(ctx context.Context, write *sql.DB) error {
 		)
 	}
 	if maxVer.Int64 == previousSchemaVersion {
-		return migrateV26ToV27(ctx, write)
+		return migrateV27ToV28(ctx, write)
 	}
 	if maxVer.Int64 != currentSchemaVersion {
 		return fmt.Errorf(
@@ -325,85 +336,28 @@ func initOrVerifySchema(ctx context.Context, write *sql.DB) error {
 	return nil
 }
 
-const migrateV26ToV27SQL = `
-CREATE INDEX IF NOT EXISTS idx_incidents_jellyfin_item_id
-	ON incidents(LOWER(jellyfin_item_id))
-	WHERE jellyfin_item_id IS NOT NULL AND jellyfin_item_id != '';
-DROP TABLE IF EXISTS stuck_queue_downloads;
-CREATE TABLE operations_v27 (
-	id           INTEGER PRIMARY KEY AUTOINCREMENT,
-	subject_kind TEXT     NOT NULL CHECK (subject_kind IN ('incident', 'download')),
-	subject_id   TEXT     NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 200),
-	kind         TEXT     NOT NULL CHECK (kind IN ('replace', 'regrab')),
-	title        TEXT     NOT NULL DEFAULT '',
-	source       TEXT     NOT NULL CHECK (json_valid(source)),
-	steps        TEXT     NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array'
-	                                      AND json_array_length(steps) BETWEEN 1 AND 2000),
-	results      TEXT     NOT NULL CHECK (json_valid(results) AND json_type(results) = 'array'),
-	step_index   INTEGER  NOT NULL CHECK (step_index >= 0),
-	status       TEXT     NOT NULL CHECK (status IN ('running', 'done', 'failed_at_step')),
-	cause        TEXT     NOT NULL DEFAULT '' CHECK (cause IN ('', 'error', 'restart', 'store')),
-	version      INTEGER  NOT NULL DEFAULT 0 CHECK (version >= 0),
-	created_at   DATETIME NOT NULL,
-	updated_at   DATETIME NOT NULL,
-	CONSTRAINT operations_results_len CHECK (json_array_length(results) = json_array_length(steps)),
-	CONSTRAINT operations_index_range CHECK (step_index < json_array_length(steps)),
-	CONSTRAINT operations_cause_iff_failed CHECK ((status = 'failed_at_step') = (cause <> '')),
-	CONSTRAINT operations_done_at_last CHECK (status <> 'done' OR step_index = json_array_length(steps) - 1),
-	CONSTRAINT operations_regrab_download CHECK ((kind = 'regrab') = (subject_kind = 'download'))
+const migrateV27ToV28SQL = `
+CREATE TABLE IF NOT EXISTS incident_pseudonyms (
+	incident_id TEXT     NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+	kind        TEXT     NOT NULL CHECK (kind IN ('user', 'device', 'ip', 'email', 'host')),
+	token       TEXT     NOT NULL,
+	real_value  TEXT     NOT NULL,
+	norm_value  TEXT     NOT NULL,
+	created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (incident_id, kind, norm_value),
+	UNIQUE (incident_id, token)
 );
-INSERT INTO operations_v27 (
-	id, subject_kind, subject_id, kind, title, source, steps, results,
-	step_index, status, cause, version, created_at, updated_at
-)
-SELECT id, subject_kind, subject_id, kind, title, source, steps, results,
-	step_index, status, cause, version, created_at, updated_at
-FROM operations
-WHERE kind IN ('replace', 'regrab');
-DROP TABLE operations;
-ALTER TABLE operations_v27 RENAME TO operations;
-CREATE INDEX operations_subject ON operations (subject_kind, subject_id, id);
-CREATE UNIQUE INDEX operations_one_running
-	ON operations (subject_kind, subject_id) WHERE status = 'running';
 `
 
-func migrateV26ToV27(ctx context.Context, write *sql.DB) error {
+func migrateV27ToV28(ctx context.Context, write *sql.DB) error {
 	return runTx(ctx, write, func(ctx context.Context, tx *sql.Tx) error {
-		hasCol, err := tableHasColumn(ctx, tx, "incidents", "pending_outcome_next_check")
-		if err != nil {
-			return err
+		if _, err := tx.ExecContext(ctx, migrateV27ToV28SQL); err != nil {
+			return fmt.Errorf("migrate v27 to v28: %w", err)
 		}
-		if hasCol {
-			const dropColSQL = `ALTER TABLE incidents DROP COLUMN pending_outcome_next_check`
-			if _, err = tx.ExecContext(ctx, dropColSQL); err != nil {
-				return fmt.Errorf("drop pending_outcome_next_check: %w", err)
-			}
-		}
-		if _, err = tx.ExecContext(ctx, migrateV26ToV27SQL); err != nil {
-			return fmt.Errorf("migrate v26 to v27: %w", err)
-		}
-		_, err = tx.ExecContext(ctx,
-			`INSERT INTO schema_version (version, name) VALUES (?, ?)`, currentSchemaVersion, "schema_v27")
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO schema_version (version, name) VALUES (?, ?)`, currentSchemaVersion, "schema_v28")
 		return err
 	})
-}
-
-func tableHasColumn(ctx context.Context, tx *sql.Tx, table, col string) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if scanErr := rows.Scan(&name); scanErr != nil {
-			return false, scanErr
-		}
-		if name == col {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
 }
 
 func inspectSchemaTables(ctx context.Context, write *sql.DB) (bool, bool, error) {
@@ -429,11 +383,11 @@ func inspectSchemaTables(ctx context.Context, write *sql.DB) (bool, bool, error)
 
 func initFreshSchema(ctx context.Context, write *sql.DB) error {
 	return runTx(ctx, write, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, schemaV27); err != nil {
+		if _, err := tx.ExecContext(ctx, schemaV28); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx,
-			`INSERT INTO schema_version (version, name) VALUES (?, ?)`, currentSchemaVersion, "schema_v27")
+			`INSERT INTO schema_version (version, name) VALUES (?, ?)`, currentSchemaVersion, "schema_v28")
 		return err
 	})
 }

@@ -34,6 +34,8 @@ type runObservations struct {
 	TranscodeFinding   string
 	TranscodeSpeedMinX float64
 	TranscodeEncodeErr bool
+	Reporters          []string
+	Pseudonymizer      *Pseudonymizer
 }
 
 func (o *runObservations) recordRead(tool string, args map[string]any, result any) {
@@ -250,6 +252,7 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func (l *runLoop) run(ctx context.Context, seed []openai.ChatCompletionMessage) RunExit {
 	l.wire = newTurnWire()
+	l.obs.Reporters, l.obs.Pseudonymizer = l.a.initPseudonymizer(ctx, l.inc)
 	if state, claimErr := l.claim(ctx, seed); state != "" {
 		return l.finish(ctx, state, nil, claimErr)
 	}
@@ -293,6 +296,8 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 	if len(seed) > 0 {
 		l.obs.hydrateFromSeed(seed)
 	}
+	l.messages = l.obs.Pseudonymizer.TokenizeMessages(l.messages)
+	l.a.savePseudonyms(ctx, inc.ID, l.obs.Pseudonymizer)
 	l.started = true
 	a.recordRunStarted(ctx, inc.ID, l.messages)
 	return "", nil
@@ -310,7 +315,8 @@ func (l *runLoop) runRound(ctx context.Context, round int) (RunExit, bool) {
 	if tools == nil {
 		tools = l.a.toolDefsFor(l.inc.What)
 	}
-	resp, err := l.a.llmCall(withTurnWire(ctx, l.wire), openai.ChatCompletionRequest{
+	callCtx := withTurnWire(withPseudonymizer(ctx, l.obs.Pseudonymizer), l.wire)
+	resp, err := l.a.llmCall(callCtx, openai.ChatCompletionRequest{
 		Model:      l.a.model,
 		Messages:   l.messages,
 		Tools:      tools,
@@ -378,6 +384,7 @@ func (l *runLoop) handleReply(
 		return l.finish(ctx, RunStoppedNoTools, nil, nil), true
 	}
 	out := l.a.processToolCalls(ctx, l.inc, l.preFix, &l.obs, msg.ToolCalls, l.gate, &l.messages)
+	l.a.savePseudonyms(ctx, l.inc.ID, l.obs.Pseudonymizer)
 	nextState := resolveBatchState(out.state, round, ctx.Err() != nil)
 	l.messages = answerPending(l.messages, msg.ToolCalls, RunMeta(nextState).NotRun)
 	l.a.recordRound(ctx, l.inc.ID, round, msg, l.messages[toolStart:])

@@ -696,8 +696,10 @@ func TestJellyfinSessionsTool(t *testing.T) {
 	for _, want := range []string{
 		`"active_count":2`,
 		`"total_sessions":3`,
-		`"endpoint_class":"loopback"`,
-		`"endpoint_class":"public"`,
+		`"user":"user-1"`,
+		`"device":"device-1"`,
+		`"remote_endpoint":"ip-1 (loopback)"`,
+		`"remote_endpoint":"ip-2 (public)"`,
 		`"VideoRangeTypeNotSupported"`,
 	} {
 		if !strings.Contains(got, want) {

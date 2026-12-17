@@ -49,7 +49,8 @@ func (c *JellyfinClient) authorize(req *http.Request) {
 
 // jellyfinUser is the subset of GET /Users we need.
 type jellyfinUser struct {
-	ID string `json:"Id"`
+	ID   string `json:"Id"`
+	Name string `json:"Name"`
 }
 
 // resolveUserID lazily fetches and caches a real Jellyfin user ID for
@@ -88,6 +89,36 @@ func (c *JellyfinClient) resolveUserID(ctx context.Context) (string, error) {
 	}
 	c.userID = users[0].ID
 	return c.userID, nil
+}
+
+func (c *JellyfinClient) ListUsers(ctx context.Context) ([]string, error) {
+	if !c.Configured() {
+		return nil, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/Users", nil)
+	if err != nil {
+		return nil, err
+	}
+	c.authorize(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("jellyfin list users: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("jellyfin list users: status %d", resp.StatusCode)
+	}
+	var users []jellyfinUser
+	if decodeErr := json.NewDecoder(resp.Body).Decode(&users); decodeErr != nil {
+		return nil, fmt.Errorf("jellyfin list users decode: %w", decodeErr)
+	}
+	names := make([]string, 0, len(users))
+	for _, u := range users {
+		if u.Name != "" {
+			names = append(names, u.Name)
+		}
+	}
+	return names, nil
 }
 
 type PlaybackInfoResult struct {

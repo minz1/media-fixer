@@ -908,9 +908,10 @@ func (a *Agent) processToolCalls(
 			return batchOutcome{}
 		}
 		fn := call.Function.Name
+		execCall := detokenizeToolCall(obs, call)
 
 		if fn == toolCompleteDiagnosis {
-			if out := a.conclude(ctx, inc, preFix, obs, call, gate, messages); out.state != "" {
+			if out := a.conclude(ctx, inc, preFix, obs, execCall, gate, messages); out.state != "" {
 				return out
 			}
 			continue
@@ -920,13 +921,13 @@ func (a *Agent) processToolCalls(
 		}
 
 		if isAutonomousAction(fn) {
-			if state := a.executeAction(ctx, inc, obs, call, gate, messages); state != "" {
+			if state := a.executeAction(ctx, inc, obs, execCall, gate, messages); state != "" {
 				return batchOutcome{state: state}
 			}
 			continue
 		}
 
-		resultJSON := a.executeRead(ctx, inc, gate.Gen(), obs, fn, call.Function.Arguments)
+		resultJSON := tokenizeToolReply(obs, a.executeRead(ctx, inc, gate.Gen(), obs, fn, execCall.Function.Arguments))
 		*messages = append(*messages, openai.ChatCompletionMessage{
 			Role:       openai.ChatMessageRoleTool,
 			Content:    resultJSON,
@@ -1091,7 +1092,7 @@ func mentionsLocalNetworkBypass(rootCause string) bool {
 	low := strings.ToLower(rootCause)
 	for _, kw := range []string{
 		"isinlocalnetwork", "local network", "local-network", "knownproxies",
-		"reverse proxy", "remoteclientbitratelimit", "bitrate limit", "127.0.0.1", "uncapped",
+		"reverse proxy", "remoteclientbitratelimit", "bitrate limit", "127.0.0.1", "loopback", "uncapped",
 	} {
 		if strings.Contains(low, kw) {
 			return true
@@ -1243,12 +1244,126 @@ func normalizeAlnum(s string) string {
 	return b.String()
 }
 
+func (a *Agent) initPseudonymizer(ctx context.Context, inc *db.Incident) ([]string, *Pseudonymizer) {
+	var p *Pseudonymizer
+	if a.db != nil && inc != nil && inc.ID != "" {
+		if existing, err := a.db.ListIncidentPseudonyms(ctx, inc.ID); err == nil && len(existing) > 0 {
+			p = LoadPseudonymizer(existing)
+		}
+	}
+	if p == nil {
+		p = NewPseudonymizer()
+	}
+	reporters := a.seedIncidentIdentities(ctx, inc, p)
+	if a.disp != nil && a.disp.Jellyfin != nil && a.disp.Jellyfin.Configured() {
+		if users, err := a.disp.Jellyfin.ListUsers(ctx); err == nil {
+			for _, u := range users {
+				p.TokenForUser(u)
+			}
+		}
+		if sessions, err := a.disp.Jellyfin.Sessions(ctx); err == nil {
+			for _, s := range sessions {
+				p.TokenForUser(s.UserName)
+				p.TokenForDevice(s.DeviceName)
+				p.TokenForIP(s.RemoteEndPoint)
+			}
+		}
+	}
+	if inc != nil {
+		a.savePseudonyms(ctx, inc.ID, p)
+	}
+	return reporters, p
+}
+
+func detokenizeToolCall(obs *runObservations, call openai.ToolCall) openai.ToolCall {
+	if obs != nil && obs.Pseudonymizer != nil {
+		call.Function.Arguments = obs.Pseudonymizer.DetokenizeJSON(call.Function.Arguments)
+	}
+	return call
+}
+
+func tokenizeToolReply(obs *runObservations, reply string) string {
+	if obs != nil && obs.Pseudonymizer != nil {
+		return obs.Pseudonymizer.Tokenize(reply)
+	}
+	return reply
+}
+
+func (a *Agent) seedIncidentIdentities(ctx context.Context, inc *db.Incident, p *Pseudonymizer) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		c := cleanPrincipal(name)
+		if c == "" {
+			return
+		}
+		p.TokenForUser(c)
+		k := strings.ToLower(c)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, c)
+	}
+	if inc != nil {
+		add(inc.ReportedBy)
+	}
+	if a.db == nil || inc == nil || inc.ID == "" {
+		return out
+	}
+	a.seedDBReporters(ctx, inc.ID, p, add, &out)
+	return out
+}
+
+func (a *Agent) seedDBReporters(
+	ctx context.Context, incidentID string, p *Pseudonymizer, add func(string), out *[]string,
+) {
+	if reps, err := a.db.ListReporters(ctx, incidentID); err == nil {
+		for _, r := range reps {
+			add(r)
+		}
+	}
+	if folded, err := a.db.ListFoldedReports(ctx, incidentID); err == nil {
+		for _, f := range folded {
+			add(f.Reporter)
+			if f.DiscordUserID != "" {
+				p.LinkUserAlias(f.Reporter, f.DiscordUserID)
+			}
+		}
+	}
+	if ids, err := a.db.ListDiscordReporterIDs(ctx, incidentID); err == nil {
+		for _, id := range ids {
+			if len(*out) == 1 && len(ids) == 1 {
+				p.LinkUserAlias((*out)[0], id)
+			} else {
+				p.TokenForUser(id)
+			}
+		}
+	}
+}
+
+func (a *Agent) savePseudonyms(ctx context.Context, incidentID string, p *Pseudonymizer) {
+	if a.db == nil || incidentID == "" || p == nil {
+		return
+	}
+	dctx, cancel := detached(ctx)
+	defer cancel()
+	_ = a.db.SaveIncidentPseudonyms(dctx, incidentID, p.Entries())
+}
+
 func (a *Agent) executeRead(
 	ctx context.Context, inc *db.Incident, gen int64, obs *runObservations, fn, argsJSON string,
 ) string {
+	var reporters []string
+	var p *Pseudonymizer
+	if obs != nil {
+		reporters = obs.Reporters
+		p = obs.Pseudonymizer
+	}
 	c := &toolCall{scope: Scope{
 		IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt,
 		Generation: max(gen, inc.Generation), Desync: IsDesyncReport(inc.Details),
+		Reporters: reporters, Pseudonymizer: p,
 	}}
 	var args map[string]any
 	_ = json.Unmarshal([]byte(argsJSON), &args)
@@ -1278,6 +1393,9 @@ func (a *Agent) executeAction(
 	_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
 
 	reply, stopState := a.runAction(ctx, inc, obs, fn, spec, call.Function.Arguments, args, gate)
+	if obs != nil && obs.Pseudonymizer != nil {
+		reply = obs.Pseudonymizer.Tokenize(reply)
+	}
 	*messages = append(*messages, openai.ChatCompletionMessage{
 		Role:       openai.ChatMessageRoleTool,
 		Content:    reply,
@@ -2334,6 +2452,7 @@ func (a *Agent) logTurn(
 }
 
 func (a *Agent) llmCall(ctx context.Context, req openai.ChatCompletionRequest) (openai.ChatCompletionResponse, error) {
+	req = pseudonymizerFrom(ctx).TokenizeRequest(req)
 	delays := a.retryDelays
 	if len(delays) == 0 {
 		delays = []time.Duration{time.Second, llmRetryDelay2, llmRetryDelay3}

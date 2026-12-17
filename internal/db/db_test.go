@@ -438,21 +438,21 @@ func TestOpen_Idempotent(t *testing.T) {
 	lifecycletest.Incident(t, second, inc)
 }
 
-func TestOpen_FreshInitializesSchema27(t *testing.T) {
+func TestOpen_FreshInitializesSchema28(t *testing.T) {
 	t.Parallel()
 	d := openTestDB(t)
 	versions, err := d.SchemaVersionsForTest(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(versions, []int{27}) {
-		t.Fatalf("schema_version = %v, want [27]", versions)
+	if !slices.Equal(versions, []int{28}) {
+		t.Fatalf("schema_version = %v, want [28]", versions)
 	}
 }
 
-func TestOpen_ExistingSchema27Succeeds(t *testing.T) {
+func TestOpen_ExistingSchema28Succeeds(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "prod-v27.db")
+	path := filepath.Join(t.TempDir(), "prod-v28.db")
 	d, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -464,7 +464,7 @@ func TestOpen_ExistingSchema27Succeeds(t *testing.T) {
 	}
 
 	raw := rawOpen(t, path)
-	for v := 1; v < 27; v++ {
+	for v := 1; v < 28; v++ {
 		mustExec(t, raw, `INSERT INTO schema_version (version, name) VALUES (?, ?)`, v, "historical")
 	}
 	if err = raw.Close(); err != nil {
@@ -473,7 +473,7 @@ func TestOpen_ExistingSchema27Succeeds(t *testing.T) {
 
 	reopened, err := db.Open(path)
 	if err != nil {
-		t.Fatalf("opening existing v27 database failed: %v", err)
+		t.Fatalf("opening existing v28 database failed: %v", err)
 	}
 	t.Cleanup(func() { reopened.Close() })
 
@@ -481,7 +481,7 @@ func TestOpen_ExistingSchema27Succeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(versions) != 27 || versions[len(versions)-1] != 27 {
+	if len(versions) != 28 || versions[len(versions)-1] != 28 {
 		t.Fatalf("schema_version mutated on open: %v", versions)
 	}
 	got, err := reopened.GetIncident(context.Background(), inc.ID)
@@ -490,9 +490,9 @@ func TestOpen_ExistingSchema27Succeeds(t *testing.T) {
 	}
 }
 
-func TestOpen_MigratesV26ToV27(t *testing.T) {
+func TestOpen_MigratesV27ToV28(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "prod-v26-migrate.db")
+	path := filepath.Join(t.TempDir(), "prod-v27-migrate.db")
 	d, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -507,45 +507,15 @@ func TestOpen_MigratesV26ToV27(t *testing.T) {
 	}
 
 	raw := rawOpen(t, path)
-	mustExec(t, raw, `ALTER TABLE incidents ADD COLUMN pending_outcome_next_check DATETIME`)
-	mustExec(t, raw, `CREATE TABLE stuck_queue_downloads (app TEXT, download_id TEXT)`)
-	mustExec(t, raw, `DROP INDEX idx_incidents_jellyfin_item_id`)
-	mustExec(t, raw, `DROP TABLE operations`)
-	mustExec(t, raw, `CREATE TABLE operations (
-		id           INTEGER PRIMARY KEY AUTOINCREMENT,
-		subject_kind TEXT     NOT NULL CHECK (subject_kind IN ('incident', 'download')),
-		subject_id   TEXT     NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 200),
-		kind         TEXT     NOT NULL CHECK (kind IN ('replace', 'torrent_readd', 'regrab')),
-		title        TEXT     NOT NULL DEFAULT '',
-		source       TEXT     NOT NULL CHECK (json_valid(source)),
-		steps        TEXT     NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array'
-		                                      AND json_array_length(steps) BETWEEN 1 AND 2000),
-		results      TEXT     NOT NULL CHECK (json_valid(results) AND json_type(results) = 'array'),
-		step_index   INTEGER  NOT NULL CHECK (step_index >= 0),
-		status       TEXT     NOT NULL CHECK (status IN ('running', 'done', 'failed_at_step')),
-		cause        TEXT     NOT NULL DEFAULT '' CHECK (cause IN ('', 'error', 'restart', 'store')),
-		version      INTEGER  NOT NULL DEFAULT 0 CHECK (version >= 0),
-		created_at   DATETIME NOT NULL,
-		updated_at   DATETIME NOT NULL,
-		CONSTRAINT operations_results_len CHECK (json_array_length(results) = json_array_length(steps)),
-		CONSTRAINT operations_index_range CHECK (step_index < json_array_length(steps)),
-		CONSTRAINT operations_cause_iff_failed CHECK ((status = 'failed_at_step') = (cause <> '')),
-		CONSTRAINT operations_done_at_last CHECK (status <> 'done' OR step_index = json_array_length(steps) - 1),
-		CONSTRAINT operations_regrab_download CHECK ((kind = 'regrab') = (subject_kind = 'download'))
-	)`)
-	mustExec(t, raw, `INSERT INTO operations
-		(subject_kind, subject_id, kind, title, source, steps, results, step_index, status, cause, version, created_at, updated_at)
-		VALUES
-		('incident', 'inc-1', 'replace', 'Show', '{}', '[{}]', '[{}]', 0, 'done', '', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
-		('incident', 'inc-2', 'torrent_readd', 'Old', '{}', '[{}]', '[{}]', 0, 'done', '', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`)
-	mustExec(t, raw, `UPDATE schema_version SET version = 26, name = 'schema_v26' WHERE version = 27`)
+	mustExec(t, raw, `DROP TABLE incident_pseudonyms`)
+	mustExec(t, raw, `UPDATE schema_version SET version = 27, name = 'schema_v27' WHERE version = 28`)
 	if err = raw.Close(); err != nil {
 		t.Fatal(err)
 	}
 
 	migrated, err := db.Open(path)
 	if err != nil {
-		t.Fatalf("migrating v26 to v27 failed: %v", err)
+		t.Fatalf("migrating v27 to v28 failed: %v", err)
 	}
 	t.Cleanup(func() { migrated.Close() })
 
@@ -553,68 +523,18 @@ func TestOpen_MigratesV26ToV27(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(versions, []int{26, 27}) {
-		t.Fatalf("schema_version = %v, want [26 27]", versions)
+	if !slices.Equal(versions, []int{27, 28}) {
+		t.Fatalf("schema_version = %v, want [27 28]", versions)
 	}
-	got, err := migrated.GetIncident(context.Background(), inc.ID)
-	if err != nil || got.Title != "Z" || got.JellyfinItemID != "item-z" {
-		t.Fatalf("incident after migration = %+v, err = %v", got, err)
+	if err = migrated.SaveIncidentPseudonyms(context.Background(), inc.ID, []db.PseudonymEntry{
+		{Kind: "user", Token: "user-1", RealValue: "Carol", NormValue: "carol"},
+		{Kind: "ip", Token: "ip-1 (loopback)", RealValue: "127.0.0.1", NormValue: "127.0.0.1"},
+	}); err != nil {
+		t.Fatalf("SaveIncidentPseudonyms after v28 migration: %v", err)
 	}
-	assertV27SchemaArtifacts(t, path)
-}
-
-func assertV27SchemaArtifacts(t *testing.T, path string) {
-	t.Helper()
-	verifyRaw := rawOpen(t, path)
-	defer verifyRaw.Close()
-	var oldTbl int
-	if err := verifyRaw.QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'stuck_queue_downloads'`,
-	).Scan(&oldTbl); err != nil || oldTbl != 0 {
-		t.Errorf("stuck_queue_downloads count = %d (err=%v), want 0", oldTbl, err)
-	}
-	var idxCount int
-	if err := verifyRaw.QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_incidents_jellyfin_item_id'`,
-	).Scan(&idxCount); err != nil || idxCount != 1 {
-		t.Errorf("idx_incidents_jellyfin_item_id count = %d (err=%v), want 1", idxCount, err)
-	}
-	var opKinds []string
-	opRows, err := verifyRaw.QueryContext(context.Background(), `SELECT kind FROM operations ORDER BY id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer opRows.Close()
-	for opRows.Next() {
-		var k string
-		if scanErr := opRows.Scan(&k); scanErr != nil {
-			t.Fatal(scanErr)
-		}
-		opKinds = append(opKinds, k)
-	}
-	if err = opRows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(opKinds, []string{"replace"}) {
-		t.Errorf("operations kinds after migration = %v, want [replace]", opKinds)
-	}
-	if _, insErr := verifyRaw.ExecContext(context.Background(), `INSERT INTO operations
-		(subject_kind, subject_id, kind, title, source, steps, results, step_index, status, cause, version, created_at, updated_at)
-		VALUES ('incident', 'inc-3', 'torrent_readd', 'Bad', '{}', '[{}]', '[{}]', 0, 'done', '', 1,
-		'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`); insErr == nil {
-		t.Error("expected v27 operations CHECK to reject torrent_readd")
-	}
-	const explainItemQuery = `EXPLAIN QUERY PLAN SELECT id FROM incidents ` +
-		`WHERE jellyfin_item_id IS NOT NULL AND jellyfin_item_id != '' ` +
-		`AND LOWER(jellyfin_item_id) = LOWER('item-z')`
-	var planDetail string
-	var p1, p2, p3 int
-	if err = verifyRaw.QueryRowContext(context.Background(), explainItemQuery).
-		Scan(&p1, &p2, &p3, &planDetail); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(planDetail, "idx_incidents_jellyfin_item_id") {
-		t.Errorf("query plan = %q, want idx_incidents_jellyfin_item_id", planDetail)
+	got, err := migrated.ListIncidentPseudonyms(context.Background(), inc.ID)
+	if err != nil || len(got) != 2 || got[0].Token != "user-1" || got[1].RealValue != "127.0.0.1" {
+		t.Fatalf("ListIncidentPseudonyms = %+v, err = %v", got, err)
 	}
 }
 
@@ -625,19 +545,19 @@ func TestOpen_RejectsUnsupportedSchemaVersion(t *testing.T) {
 		setup func(t *testing.T, path string)
 	}{
 		{
-			name: "older than 26",
+			name: "older than 27",
 			setup: func(t *testing.T, path string) {
 				t.Helper()
 				openDB(t, path).Close()
-				rawExec(t, path, `UPDATE schema_version SET version = 25 WHERE version = 27`)
+				rawExec(t, path, `UPDATE schema_version SET version = 26 WHERE version = 28`)
 			},
 		},
 		{
-			name: "newer than 27",
+			name: "newer than 28",
 			setup: func(t *testing.T, path string) {
 				t.Helper()
 				openDB(t, path).Close()
-				rawExec(t, path, `INSERT INTO schema_version (version, name) VALUES (28, 'future')`)
+				rawExec(t, path, `INSERT INTO schema_version (version, name) VALUES (29, 'future')`)
 			},
 		},
 		{
@@ -665,8 +585,8 @@ func TestOpen_RejectsUnsupportedSchemaVersion(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected Open to reject %s, got nil", tc.name)
 			}
-			if !strings.Contains(err.Error(), "27") {
-				t.Errorf("error should mention schema version 27, got: %v", err)
+			if !strings.Contains(err.Error(), "28") {
+				t.Errorf("error should mention schema version 28, got: %v", err)
 			}
 		})
 	}

@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	openai "github.com/sashabaranov/go-openai"
+
+	"github.com/minz1/mendarr/internal/agent"
 	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/incident"
 	"github.com/minz1/mendarr/internal/incident/lifecycle"
@@ -570,5 +573,60 @@ func TestF9_DashboardCountsUndeliveredMessages(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/media/", nil))
 	if body := rec.Body.String(); !strings.Contains(body, "1 message could not be delivered") {
 		t.Fatalf("index lacks the undelivered line; body:\n%s", body)
+	}
+}
+
+func TestDashboard_DetokenizesTranscriptAndFinding(t *testing.T) {
+	t.Parallel()
+	srv, database := newDashboardTestServer(t)
+	ctx := context.Background()
+	inc := &db.Incident{
+		Status: db.StatusManualTestNeeded, Source: "discord", ReportedBy: "Elian",
+		What: "buffering", Title: "Knightfall",
+		Finding: &agent.DiagnosticResult{
+			RootCause:     "Session for user-1 on device-1 hit ip-1 (loopback)",
+			PrimaryReason: "Proxy passed ip-1 (loopback) for user-1",
+		},
+	}
+	lifecycletest.Incident(t, database, inc)
+	if err := database.SaveIncidentPseudonyms(ctx, inc.ID, []db.PseudonymEntry{
+		{Kind: "user", Token: "user-1", RealValue: "Elian", NormValue: "elian"},
+		{Kind: "device", Token: "device-1", RealValue: "Elian AppleTV", NormValue: "elian appletv"},
+		{Kind: "ip", Token: "ip-1 (loopback)", RealValue: "127.0.0.1", NormValue: "127.0.0.1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	jrnl := journal.New(database)
+	if err := jrnl.RunStarted(ctx, inc.ID, []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleUser, Content: "Reported by: user-1 on device-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jrnl.LLMRound(ctx, inc.ID, 0, openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleAssistant,
+		Content: "Checked user-1 from ip-1 (loopback) on device-1.",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	page := do(t, srv, http.MethodGet, "/media/incidents/"+inc.ID, nil).Body.String()
+	for _, want := range []string{"Elian", "Elian AppleTV", "127.0.0.1"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("incident page missing detokenized %q", want)
+		}
+	}
+	if strings.Contains(page, "user-1") || strings.Contains(page, "device-1") || strings.Contains(page, "ip-1") {
+		t.Errorf("incident page still shows raw tokens:\n%s", page)
+	}
+
+	transcript := do(t, srv, http.MethodGet, "/media/incidents/"+inc.ID+"/transcript", nil).Body.String()
+	for _, want := range []string{"Elian", "Elian AppleTV", "127.0.0.1"} {
+		if !strings.Contains(transcript, want) {
+			t.Errorf("transcript page missing detokenized %q", want)
+		}
+	}
+	if strings.Contains(transcript, "user-1") ||
+		strings.Contains(transcript, "device-1") || strings.Contains(transcript, "ip-1") {
+		t.Errorf("transcript page still shows raw tokens:\n%s", transcript)
 	}
 }
