@@ -490,14 +490,7 @@ func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	c := newConfirmCase(t, 100*time.Millisecond)
 	discord.SetCardRetryForTest(c.bot, 150*time.Millisecond, 150*time.Millisecond)
 	var fires atomic.Int32
-	timerCh := make(chan struct{}, 64)
-	discord.SetTimerFiredForTest(c.bot, func() {
-		fires.Add(1)
-		select {
-		case timerCh <- struct{}{}:
-		default:
-		}
-	})
+	discord.SetTimerFiredForTest(c.bot, func() { fires.Add(1) })
 	c.start(map[string]card.Renderer{"inc": c.r.render})
 	c.waitEdits(1)
 	c.api.emu.Lock()
@@ -505,18 +498,24 @@ func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	c.api.emu.Unlock()
 	c.press(dmClick("owner", "m9", c.approve.ID))
 	c.waitLastEdit(c.showsConfirm)
-	for range 2 {
+	deadline := time.NewTimer(waitLimit)
+	defer deadline.Stop()
+	for discord.HasOverlayForTest(c.bot, "m9") {
+		if n := fires.Load(); n > 5 {
+			t.Fatalf("timer spun %d times before clearing expired confirm", n)
+		}
 		select {
-		case <-timerCh:
-		case <-time.After(waitLimit):
-			t.Fatal("timed out waiting for expiry and retry timer")
+		case <-c.passCh:
+		case <-deadline.C:
+			t.Fatal("the expired confirm was not cleared while the message was failing")
 		}
 	}
-	if n := fires.Load(); n > 4 {
-		t.Errorf("timer fired %d times across expiry+retry, want at most 4", n)
+	<-time.After(300 * time.Millisecond)
+	if n := fires.Load(); n > 5 {
+		t.Errorf("timer fired %d times across expiry and 300ms window, want at most 5", n)
 	}
-	if n := len(c.api.editList()); n > 4 {
-		t.Errorf("edits = %d across expiry+retry, want at most 4", n)
+	if n := len(c.api.editList()); n > 5 {
+		t.Errorf("edits = %d across expiry and 300ms window, want at most 5", n)
 	}
 	if discord.HasOverlayForTest(c.bot, "m9") {
 		t.Error("the expired confirm was not cleared while the message was failing")

@@ -763,12 +763,13 @@ func TestBudgetTrip_FindingSaysTried(t *testing.T) {
 	}
 }
 
-func cancelThenCheck(cancel context.CancelFunc) func(context.Context) {
+func cancelThenCheck(runCtx context.Context, cancel context.CancelFunc) func(context.Context) {
 	return func(rctx context.Context) {
 		cancel()
+		<-runCtx.Done()
 		select {
 		case <-rctx.Done():
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }
@@ -790,7 +791,7 @@ func TestReview2_SideEffectSurvivesRunCancel(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			s, srv := newCallServer(t)
-			tc.hook(s, cancelThenCheck(cancel))
+			tc.hook(s, cancelThenCheck(ctx, cancel))
 			ag, database, inc := newRig(t, srv.URL, script(tc.tool, tc.args), rigOpts{})
 			ag.Run(ctx, inc, nil, newRecGate(database, inc))
 			acts := listActions(t, database, inc.ID)
