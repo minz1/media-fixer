@@ -365,6 +365,7 @@ func TestWedgeStopsAtSystematicLock(t *testing.T) {
 	}
 	h.poll(wedge()...)
 	h.poll(wedge()...)
+	h.svc.Outbox().Flush(t.Context(), time.Now())
 	list := h.incidents()
 	blocked := 0
 	for _, inc := range list {
@@ -377,6 +378,7 @@ func TestWedgeStopsAtSystematicLock(t *testing.T) {
 	}
 	h.poll(wedge()...)
 	h.poll(wedge()...)
+	h.svc.Outbox().Flush(t.Context(), time.Now())
 	if len(h.incidents()) != 8 || h.notif.alertCount() != 1 {
 		t.Fatalf("later polls changed state: incidents=%d alerts=%d", len(h.incidents()), h.notif.alertCount())
 	}

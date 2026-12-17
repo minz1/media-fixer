@@ -121,6 +121,7 @@ func TestHandleAgentResolved_ArrSearchMissing_StartsPendingOutcomeTracking(t *te
 	}
 	ag.database = nil // set below once the DB exists
 	svc, database, notif := newPendingOutcomeTestService(t, ag)
+	startOutbox(t, svc)
 	ag.database = database
 	ctx := context.Background()
 
@@ -185,6 +186,7 @@ func TestAdvancePendingOutcome_Resolved(t *testing.T) {
 	}
 
 	svc.CheckNowForTest(ctx, inc.ID)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	dm := waitForUserMsg(t, notif)
 	if !strings.Contains(dm, "fixed automatically") {
@@ -242,6 +244,7 @@ func TestAdvancePendingOutcome_GrabbedNotifiesOnceThenTracksProgress(t *testing.
 	}
 
 	svc.CheckNowForTest(ctx, inc.ID)
+	svc.FlushOutboxForTest(ctx, time.Now())
 	dm := waitForUserMsg(t, notif)
 	if !strings.Contains(dm, "Found") || !strings.Contains(dm, "downloading") {
 		t.Fatalf("unexpected first-poll DM: %q", dm)
@@ -261,6 +264,7 @@ func TestAdvancePendingOutcome_GrabbedNotifiesOnceThenTracksProgress(t *testing.
 		t.Fatal(setErr)
 	}
 	svc.CheckNowForTest(ctx, inc.ID)
+	svc.FlushOutboxForTest(ctx, time.Now())
 	select {
 	case second := <-notif.userMsgs:
 		t.Fatalf("received a second DM on the same download: %q", second)
@@ -314,6 +318,7 @@ func TestAdvancePendingOutcome_StalledDownload_Escalates(t *testing.T) {
 	}
 
 	svc.CheckNowForTest(ctx, inc.ID)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	got, err := database.GetIncident(ctx, inc.ID)
 	if err != nil {
@@ -362,6 +367,7 @@ func TestAdvancePendingOutcome_NoReleaseFound_EscalatesAfterGrace(t *testing.T) 
 	}
 
 	svc.CheckNowForTest(ctx, inc.ID)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	got, err := database.GetIncident(ctx, inc.ID)
 	if err != nil {
@@ -595,6 +601,7 @@ func TestAdvancePendingOutcome_PersistentCheckFailureEventuallyEscalates(t *test
 	}
 
 	svc.CheckNowForTest(ctx, inc.ID)
+	svc.FlushOutboxForTest(ctx, time.Now())
 
 	notif.mu.Lock()
 	msgs := strings.Join(notif.msgs, "\n")
@@ -759,6 +766,7 @@ func TestKeepSearching_NoDownloadingProgressNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.svc.ArmReporterNoteForTest(t.Context(), f.inc.ID, time.Now().Add(61*time.Minute))
+	f.svc.FlushOutboxForTest(t.Context(), time.Now())
 
 	f.notif.mu.Lock()
 	defer f.notif.mu.Unlock()
@@ -775,6 +783,7 @@ func TestKeepSearching_LateReleaseGetsFullBudget(t *testing.T) {
 	f.obs.Store(&agent.PendingOutcomeObservation{QueueStage: "downloading", ProgressPct: 5})
 
 	f.svc.CheckNowForTest(t.Context(), f.inc.ID)
+	f.svc.FlushOutboxForTest(t.Context(), time.Now())
 
 	if got := incidentStatus(t, f.database, f.inc.ID); got != statusAwaiting {
 		t.Fatalf("status = %q, want verifying: a late release must not escalate on first sighting", got)
@@ -797,6 +806,7 @@ func TestKeepSearching_CheckErrorMeasuredFromLastCheck(t *testing.T) {
 	f.ageTrack(t, time.Hour)
 	f.checkErr.Store(true)
 	f.svc.CheckNowForTest(t.Context(), f.inc.ID)
+	f.svc.FlushOutboxForTest(t.Context(), time.Now())
 
 	if got := incidentStatus(t, f.database, f.inc.ID); got != statusAwaiting {
 		t.Errorf("status = %q, want verifying: the cap counts from the last successful check", got)
