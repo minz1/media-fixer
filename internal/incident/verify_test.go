@@ -615,7 +615,12 @@ func TestVerifyResync_DeferredSpecAndObservationAndWake(t *testing.T) {
 		t.Error("plain subtitle verify was armed by ep:42 wake")
 	}
 
-	storedInc, err := env.db.GetIncident(t.Context(), inc.ID)
+	assertResyncFixedPersistedAndNotified(t, env, inc.ID, fixedSummary)
+}
+
+func assertResyncFixedPersistedAndNotified(t *testing.T, env *lcEnv, id, fixedSummary string) {
+	t.Helper()
+	storedInc, err := env.db.GetIncident(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}

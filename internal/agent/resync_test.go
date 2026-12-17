@@ -616,10 +616,10 @@ func TestRS4_RunTracksTypedSubtitleObservations(t *testing.T) {
 func TestRS4_SeededRetryPreservesObservations(t *testing.T) {
 	t.Parallel()
 	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/Users":
+		switch r.URL.Path {
+		case "/Users":
 			_ = json.NewEncoder(w).Encode([]map[string]string{{"Id": "admin-1"}})
-		case r.URL.Path == "/Items":
+		case "/Items":
 			it := client.ItemInfo{ID: "ep1", Type: "Episode", SeriesID: "s1", SeriesName: "Show", Season: 1, Episode: 2}
 			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []client.ItemInfo{it}})
 		default:

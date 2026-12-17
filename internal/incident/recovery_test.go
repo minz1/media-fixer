@@ -375,123 +375,125 @@ func TestRerun_InterruptedWithoutFindingSeedsFromCompactToolOutcomesWithoutSumma
 
 func TestRerun_PreservesOriginalReportDetailsAndJellyfinItemID(t *testing.T) {
 	t.Parallel()
+	t.Run("with prior finding includes details and jellyfin item id", testRerunPreservesSeerrDetails)
+	t.Run("without prior run history stays fresh", testRerunWithoutHistoryStaysFresh)
+}
 
-	t.Run("with prior finding includes details and jellyfin item id", func(t *testing.T) {
-		t.Parallel()
-		ctx := t.Context()
-		database, err := db.Open(filepath.Join(t.TempDir(), "seerr-rerun.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { database.Close() })
+func testRerunPreservesSeerrDetails(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database, err := db.Open(filepath.Join(t.TempDir(), "seerr-rerun.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
 
-		inc := &db.Incident{
-			Status:         db.StatusOpen,
-			Source:         "seerr",
-			ReportedBy:     "alice",
-			What:           "subtitles",
-			Title:          "Andor",
-			JellyfinItemID: "jf-andor-s02e05",
-			Details:        "S02E05 Spanish subtitles missing after upgrade",
-		}
-		lifecycletest.Incident(t, database, inc)
-		lifecycletest.MoveTo(t, database, inc.ID, db.StatusReopened)
-		lifecycletest.Finding(t, database, inc.ID, &agent.DiagnosticResult{
-			RootCause:     "spanish subtitle track absent",
-			Confidence:    "medium",
-			PrimaryAction: "bazarr_search_subtitles",
-			PrimaryReason: "no es track present in media streams",
-		})
-
-		ag := newSeedCapturingAgent()
-		svc := incident.NewService(ctx, database, journal.New(database), ag, nil, nil, newSyncNotifier(),
-			slog.New(slog.DiscardHandler))
-		t.Cleanup(func() { stopService(t, svc) })
-
-		if err = svc.Rerun(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
-			t.Fatal(err)
-		}
-
-		select {
-		case <-ag.started:
-		case <-time.After(notifyWaitTimeout):
-			t.Fatal("seerr rerun did not reach diagnosis")
-		}
-		var summary string
-		select {
-		case summary = <-ag.summaries:
-		case <-time.After(notifyWaitTimeout):
-			t.Fatal("BuildSummarySeed was never called")
-		}
-		for _, want := range []string{
-			"Original report:",
-			"S02E05 Spanish subtitles missing after upgrade",
-			"jf-andor-s02e05",
-			"spanish subtitle track absent",
-		} {
-			if !strings.Contains(summary, want) {
-				t.Errorf("rerun summary missing %q:\n%s", want, summary)
-			}
-		}
-		select {
-		case seed := <-ag.seeds:
-			if len(seed) == 0 ||
-				!strings.Contains(seed[0].Content, "S02E05 Spanish subtitles missing after upgrade") ||
-				!strings.Contains(seed[0].Content, "jf-andor-s02e05") {
-				t.Errorf("seeded user message missing report context: %+v", seed)
-			}
-		case <-time.After(notifyWaitTimeout):
-			t.Fatal("agent Run never captured seed")
-		}
+	inc := &db.Incident{
+		Status:         db.StatusOpen,
+		Source:         "seerr",
+		ReportedBy:     "alice",
+		What:           "subtitles",
+		Title:          "Andor",
+		JellyfinItemID: "jf-andor-s02e05",
+		Details:        "S02E05 Spanish subtitles missing after upgrade",
+	}
+	lifecycletest.Incident(t, database, inc)
+	lifecycletest.MoveTo(t, database, inc.ID, db.StatusReopened)
+	lifecycletest.Finding(t, database, inc.ID, &agent.DiagnosticResult{
+		RootCause:     "spanish subtitle track absent",
+		Confidence:    "medium",
+		PrimaryAction: "bazarr_search_subtitles",
+		PrimaryReason: "no es track present in media streams",
 	})
 
-	t.Run("without prior run history stays fresh", func(t *testing.T) {
-		t.Parallel()
-		ctx := t.Context()
-		database, err := db.Open(filepath.Join(t.TempDir(), "fresh-rerun.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { database.Close() })
+	ag := newSeedCapturingAgent()
+	svc := incident.NewService(ctx, database, journal.New(database), ag, nil, nil, newSyncNotifier(),
+		slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { stopService(t, svc) })
 
-		inc := &db.Incident{
-			Status:         db.StatusOpen,
-			Source:         "seerr",
-			ReportedBy:     "alice",
-			What:           "subtitles",
-			Title:          "Andor",
-			JellyfinItemID: "jf-andor-s02e05",
-			Details:        "S02E05 Spanish subtitles missing",
-		}
-		lifecycletest.Incident(t, database, inc)
-		lifecycletest.MoveTo(t, database, inc.ID, db.StatusReopened)
+	if err = svc.Rerun(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
+		t.Fatal(err)
+	}
 
-		ag := newSeedCapturingAgent()
-		svc := incident.NewService(ctx, database, journal.New(database), ag, nil, nil, newSyncNotifier(),
-			slog.New(slog.DiscardHandler))
-		t.Cleanup(func() { stopService(t, svc) })
+	select {
+	case <-ag.started:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("seerr rerun did not reach diagnosis")
+	}
+	var summary string
+	select {
+	case summary = <-ag.summaries:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("BuildSummarySeed was never called")
+	}
+	for _, want := range []string{
+		"Original report:",
+		"S02E05 Spanish subtitles missing after upgrade",
+		"jf-andor-s02e05",
+		"spanish subtitle track absent",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("rerun summary missing %q:\n%s", want, summary)
+		}
+	}
+	select {
+	case seed := <-ag.seeds:
+		if len(seed) == 0 ||
+			!strings.Contains(seed[0].Content, "S02E05 Spanish subtitles missing after upgrade") ||
+			!strings.Contains(seed[0].Content, "jf-andor-s02e05") {
+			t.Errorf("seeded user message missing report context: %+v", seed)
+		}
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("agent Run never captured seed")
+	}
+}
 
-		if err = svc.Rerun(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
-			t.Fatal(err)
-		}
+func testRerunWithoutHistoryStaysFresh(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database, err := db.Open(filepath.Join(t.TempDir(), "fresh-rerun.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
 
-		select {
-		case <-ag.started:
-		case <-time.After(notifyWaitTimeout):
-			t.Fatal("fresh rerun did not reach diagnosis")
+	inc := &db.Incident{
+		Status:         db.StatusOpen,
+		Source:         "seerr",
+		ReportedBy:     "alice",
+		What:           "subtitles",
+		Title:          "Andor",
+		JellyfinItemID: "jf-andor-s02e05",
+		Details:        "S02E05 Spanish subtitles missing",
+	}
+	lifecycletest.Incident(t, database, inc)
+	lifecycletest.MoveTo(t, database, inc.ID, db.StatusReopened)
+
+	ag := newSeedCapturingAgent()
+	svc := incident.NewService(ctx, database, journal.New(database), ag, nil, nil, newSyncNotifier(),
+		slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { stopService(t, svc) })
+
+	if err = svc.Rerun(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-ag.started:
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("fresh rerun did not reach diagnosis")
+	}
+	select {
+	case seed := <-ag.seeds:
+		if seed != nil {
+			t.Fatalf("seed = %+v, want nil when incident has no prior finding, actions, or tool findings", seed)
 		}
-		select {
-		case seed := <-ag.seeds:
-			if seed != nil {
-				t.Fatalf("seed = %+v, want nil when incident has no prior finding, actions, or tool findings", seed)
-			}
-		case <-time.After(notifyWaitTimeout):
-			t.Fatal("agent Run never captured seed")
-		}
-		select {
-		case summary := <-ag.summaries:
-			t.Fatalf("BuildSummarySeed unexpectedly called with %q", summary)
-		default:
-		}
-	})
+	case <-time.After(notifyWaitTimeout):
+		t.Fatal("agent Run never captured seed")
+	}
+	select {
+	case summary := <-ag.summaries:
+		t.Fatalf("BuildSummarySeed unexpectedly called with %q", summary)
+	default:
+	}
 }
