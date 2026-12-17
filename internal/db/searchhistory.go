@@ -13,6 +13,7 @@ type SearchHistory struct {
 	FirstAt        time.Time
 	LastAt         time.Time
 	NoReleaseDates []time.Time
+	LastTarget     *lifecycle.Download
 }
 
 const toolNameArrSearchMissing = "arr_search_missing"
@@ -29,7 +30,10 @@ func (d *DB) SearchHistory(ctx context.Context, incidentID string) (SearchHistor
 	}
 	inc, getErr := d.GetIncident(ctx, incidentID)
 	currentlyNoRelease := getErr == nil && inc.Reason == string(lifecycle.ReasonNoRelease)
-	out.NoReleaseDates = collectNoReleaseDates(events, currentlyNoRelease)
+	allowLegacy := currentlyNoRelease ||
+		(getErr == nil && out.Searches > 0 && inc.Reason == string(lifecycle.ReasonNeedsOwner) &&
+			!hasDownloadProblemEvent(events))
+	out.NoReleaseDates = collectNoReleaseDates(events, allowLegacy)
 	if len(out.NoReleaseDates) == 0 && currentlyNoRelease {
 		out.NoReleaseDates = append(out.NoReleaseDates, inc.UpdatedAt.UTC())
 	}
@@ -43,6 +47,9 @@ func summarizeSearchActions(actions []*ActionLog) SearchHistory {
 			continue
 		}
 		out.Searches++
+		if target := parseSearchTarget(act.Params); target != nil {
+			out.LastTarget = target
+		}
 		if act.AppliedAt == nil {
 			continue
 		}
@@ -55,6 +62,60 @@ func summarizeSearchActions(actions []*ActionLog) SearchHistory {
 		}
 	}
 	return out
+}
+
+func parseSearchTarget(raw any) *lifecycle.Download {
+	if raw == nil {
+		return nil
+	}
+	var data []byte
+	if s, ok := raw.(string); ok {
+		if s == "" {
+			return nil
+		}
+		data = []byte(s)
+	} else {
+		var err error
+		data, err = json.Marshal(raw)
+		if err != nil {
+			return nil
+		}
+	}
+	var p struct {
+		MediaType string `json:"media_type"`
+		Title     string `json:"title"`
+		Season    *int   `json:"season"`
+		Episode   *int   `json:"episode"`
+	}
+	if json.Unmarshal(data, &p) != nil || p.Title == "" {
+		return nil
+	}
+	season, episode := -1, -1
+	if p.Season != nil {
+		season = *p.Season
+	}
+	if p.Episode != nil {
+		episode = *p.Episode
+	}
+	return &lifecycle.Download{
+		MediaType: p.MediaType,
+		Title:     p.Title,
+		Season:    season,
+		Episode:   episode,
+		Stage:     lifecycle.StageSearching,
+	}
+}
+
+func hasDownloadProblemEvent(events []*Event) bool {
+	for _, ev := range events {
+		var p struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.Reason == string(lifecycle.ReasonDownloadProblem) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectNoReleaseDates(events []*Event, allowLegacy bool) []time.Time {

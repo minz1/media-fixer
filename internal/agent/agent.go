@@ -941,6 +941,9 @@ func (a *Agent) handleCompleteDiagnosis(
 	if err == nil {
 		err = a.validateRemoveFreshEvidence(inc, &result, obs)
 	}
+	if err == nil {
+		err = a.validateTranscodeEvidence(&result, obs)
+	}
 	if rejected, ok := errors.AsType[*diagnosisRejectedError](err); ok {
 		capped, ended := capDiagnosis(gate, rejected)
 		if !ended {
@@ -1047,6 +1050,67 @@ func (a *Agent) validateRemoveFreshEvidence(
 		return &diagnosisRejectedError{err: errRemoveReadableFile, parsed: true, result: *result}
 	}
 	return nil
+}
+
+func (a *Agent) validateTranscodeEvidence(result *DiagnosticResult, obs *runObservations) error {
+	if obs == nil || result == nil {
+		return nil
+	}
+	if obs.TranscodeBypassed && !mentionsLocalNetworkBypass(result.RootCause) {
+		err := errTranscodeLocalBypass
+		if obs.TranscodeFinding != "" {
+			err = fmt.Errorf("%w (%s)", errTranscodeLocalBypass, obs.TranscodeFinding)
+		}
+		return &diagnosisRejectedError{err: err, parsed: true, result: *result}
+	}
+	if a.disp != nil && a.disp.Loki.Configured() &&
+		claimsServerTranscodeLoad(result.RootCause) && !hasSlowTranscodeEvidence(obs) {
+		return &diagnosisRejectedError{err: errTranscodeLoadUnsupported, parsed: true, result: *result}
+	}
+	return nil
+}
+
+func hasSlowTranscodeEvidence(obs *runObservations) bool {
+	if obs.TranscodeEncodeErr {
+		return true
+	}
+	return obs.TranscodeSpeedMinX > 0 && obs.TranscodeSpeedMinX < 1.0
+}
+
+func mentionsLocalNetworkBypass(rootCause string) bool {
+	low := strings.ToLower(rootCause)
+	for _, kw := range []string{
+		"isinlocalnetwork", "local network", "local-network", "knownproxies",
+		"reverse proxy", "remoteclientbitratelimit", "bitrate limit", "127.0.0.1", "uncapped",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func claimsServerTranscodeLoad(rootCause string) bool {
+	low := strings.ToLower(rootCause)
+	if !strings.Contains(low, "transcod") {
+		return false
+	}
+	for _, neg := range []string{
+		"not a hardware", "not a transcod", "not transcod", "not server", "keeping up", "not the bottleneck",
+	} {
+		if strings.Contains(low, neg) {
+			return false
+		}
+	}
+	for _, blame := range []string{
+		"load", "bottleneck", "overhead", "hardware limit", "cpu", "gpu",
+		"overwhelm", "struggl", "cannot keep up", "can't keep up", "capacity", "strain",
+	} {
+		if strings.Contains(low, blame) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchRemoveDDProbe(obs *runObservations, params map[string]any) (bool, bool) {

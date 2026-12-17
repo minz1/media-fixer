@@ -156,7 +156,22 @@ func surfaceCard(inc *db.Incident, result *agent.DiagnosticResult, note string) 
 func (s *Service) surfaceToOwner(
 	ctx context.Context, inc *db.Incident, gen int64, result *agent.DiagnosticResult, note string,
 ) {
-	s.escalate(ctx, inc, gen, lifecycle.ReasonNeedsOwner, surfaceCard(inc, result, note))
+	c := surfaceCard(inc, result, note)
+	if result != nil && result.Outcome.Kind == agent.DiagnosisManual {
+		if hist, err := s.db.SearchHistory(ctx, inc.ID); err == nil &&
+			len(hist.NoReleaseDates) > 0 && hist.LastTarget != nil {
+			s.applyOutcome(ctx, inc.ID, lifecycle.Event{
+				Kind: lifecycle.RunFinished, Gen: gen, Notice: noticeOf(c),
+				Outcome: lifecycle.Outcome{
+					Kind:   lifecycle.OutcomeEscalate,
+					Reason: lifecycle.ReasonNoRelease,
+					Target: hist.LastTarget,
+				},
+			})
+			return
+		}
+	}
+	s.escalate(ctx, inc, gen, lifecycle.ReasonNeedsOwner, c)
 }
 
 func (s *Service) budgetSpent(ctx context.Context, inc *db.Incident, gen int64, result *agent.DiagnosticResult) {

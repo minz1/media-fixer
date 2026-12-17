@@ -294,6 +294,11 @@ func stepRunFinished(cur Snapshot, ev Event, now time.Time) (Decision, error) {
 	case OutcomeAwaitDownload:
 		return startDownload(next, ev.Outcome, now)
 	case OutcomeEscalate:
+		if ev.Outcome.Reason == ReasonNoRelease && ev.Outcome.Target != nil {
+			d := *ev.Outcome.Target
+			d.Stage, d.GrabNotified, d.QueueStatus = StageSearching, false, ""
+			next.Download = &d
+		}
 		return toOwner(cur, next, ev.Outcome.Reason, ev.Notice)
 	case OutcomeParked:
 		enter(&next, Reopened)

@@ -274,7 +274,8 @@ func compactToolOutput(raw string) string {
 func priorityOutputKeys() []string {
 	return []string{
 		"error", "err", "ok", "status", "state", "found", "exists", "has_file",
-		"transcode", "anchor", "window_from", "window_to",
+		"transcode", "history_transcode", "anchor", "window_from", "window_to",
+		"history_window_from", "history_window_to",
 		"path", "file_path", "item_id", "id", "series_id", "movie_id", "episode_id",
 		"title", "count", "total", "bytes_read", "missing_episodes", "total_episodes",
 		"broken_count", "reason", "message", "action", "truncated",

@@ -55,7 +55,7 @@ func HasOverlayForTest(b *Bot, messageID string) bool {
 }
 
 func SetCardRetryForTest(b *Bot, first, ceiling time.Duration) {
-	b.cardRetryFirst, b.cardRetryCap = first, ceiling
+	b.cardRetryFirst, b.cardRetryCap, b.cardPaceGap = first, ceiling, first
 }
 
 func SetPassDoneForTest(b *Bot, fn func()) { b.onPass = fn }

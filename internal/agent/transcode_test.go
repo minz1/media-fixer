@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/minz1/mediafixer/internal/agent"
 	"github.com/minz1/mediafixer/internal/client"
+	"github.com/minz1/mediafixer/internal/incident/lifecycle"
+	"github.com/minz1/mediafixer/internal/incident/lifecycletest"
 )
 
 func TestDiagnosis_ManualInvestigationWithoutRequiresApprovalSkipsVerify(t *testing.T) {
@@ -310,5 +313,171 @@ func TestKnightfallFixture_PromptAndPlaybackInfoAndManualDiagnosis(t *testing.T)
 		!strings.Contains(replies[1], `"is_in_local_network":true`) ||
 		!strings.Contains(replies[1], `"speed_max_x":3.8`) {
 		t.Errorf("loki_query reply missing transcode summary: %s", replies[1])
+	}
+}
+
+func TestRerunLokiQuery_AppendsReportHistoryAndRejectsWrongTranscodeLoad(t *testing.T) {
+	t.Parallel()
+	reportAt := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
+
+	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startNS, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		startT := time.Unix(0, startNS).UTC()
+		if startT.After(reportAt.Add(time.Hour)) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data":   map[string]any{"resultType": "streams", "result": []any{}},
+			})
+			return
+		}
+		values := [][]string{
+			{strconv.FormatInt(reportAt.UnixNano(), 10),
+				`User policy for "alex". EnablePlaybackRemuxing: True RemoteClientBitrateLimit: 20000000`},
+			{strconv.FormatInt(reportAt.Add(time.Second).UnixNano(), 10),
+				`RemoteIP: 127.0.0.1 IsInLocalNetwork: True -b:v 89144535 frame=100 fps=80 speed=3.5x`},
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data": map[string]any{
+				"resultType": "streams",
+				"result": []map[string]any{{
+					"stream": map[string]string{"unit": "jellyfin.service"},
+					"values": values,
+				}},
+			},
+		})
+	}))
+	t.Cleanup(lokiSrv.Close)
+
+	lokiClient, err := client.NewLoki(lokiSrv.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const wrongLoadDiag = `{
+		"root_cause": "Buffering caused by server-side transcoding load during 4K HDR transcode.",
+		"confidence": "medium",
+		"primary_action": "manual_investigation",
+		"primary_reason": "Check server CPU/GPU capacity.",
+		"escalate_action": "manual_investigation"
+	}`
+	const rightDiag = `{
+		"root_cause": "Jellyfin treated remote client (127.0.0.1) as IsInLocalNetwork=true, bypassing the 20 Mbps RemoteClientBitrateLimit and sending an uncapped 89.1 Mbps stream.",
+		"confidence": "high",
+		"primary_action": "manual_investigation",
+		"primary_reason": "Fix Jellyfin KnownProxies / LocalNetworkSubnets.",
+		"escalate_action": "manual_investigation"
+	}`
+
+	ag, database := newRunTestAgent(t, &scriptedLLM{
+		responses: []string{
+			toolCallResponse("loki_query", `{"units":"{unit=\"jellyfin.service\"}","filter":"Knightfall"}`),
+			toolCallResponse("complete_diagnosis", wrongLoadDiag),
+			toolCallResponse("complete_diagnosis", rightDiag),
+		},
+	}, func(d *agent.Dispatcher) {
+		d.Loki = lokiClient
+	})
+	inc := seedRunIncident(t, database)
+	inc.What = "buffering"
+	inc.Title = "Batman Knightfall Part 1"
+	inc.CreatedAt = reportAt
+	lifecycletest.Force(t, database, inc.ID, func(s *lifecycle.Snapshot) { s.Generation = 2 })
+	inc.Generation = 2
+
+	g := newRecGate(database, inc)
+	exit := ag.Run(t.Context(), inc, nil, g)
+	if exit.State != agent.RunConcluded || exit.Finding == nil {
+		t.Fatalf("exit %s: %v", exit.State, exit.Err)
+	}
+	replies := toolReplies(exit.Conversation)
+	if len(replies) < 3 {
+		t.Fatalf("expected loki reply + rejected diagnosis + accepted diagnosis, got %d replies: %v",
+			len(replies), replies)
+	}
+	if !strings.Contains(replies[0], `"anchor":"now"`) ||
+		!strings.Contains(replies[0], `"history_transcode"`) ||
+		!strings.Contains(replies[0], `"remote_limit_bypassed":true`) {
+		t.Errorf("rerun loki_query reply missing history_transcode: %s", replies[0])
+	}
+	if !strings.Contains(replies[1], "IsInLocalNetwork=true") {
+		t.Errorf("wrong transcode-load diagnosis was not rejected: %s", replies[1])
+	}
+	if !strings.Contains(exit.Finding.RootCause, "IsInLocalNetwork") {
+		t.Errorf("final RootCause = %q, want local-network bypass", exit.Finding.RootCause)
+	}
+}
+
+func TestCompleteDiagnosis_RejectsUnsupportedTranscodeLoadWithoutLogs(t *testing.T) {
+	t.Parallel()
+	const wrongLoadDiag = `{
+		"root_cause": "Buffering due to server-side transcoding load.",
+		"confidence": "low",
+		"primary_action": "manual_investigation",
+		"primary_reason": "Investigate server load.",
+		"escalate_action": "manual_investigation"
+	}`
+	const cleanDiag = `{
+		"root_cause": "Mount read speed is healthy and no transcode logs exist in the current window; viewer network or client issue cannot be ruled out.",
+		"confidence": "medium",
+		"primary_action": "manual_investigation",
+		"primary_reason": "Have the viewer retest playback.",
+		"escalate_action": "manual_investigation"
+	}`
+	emptyLokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   map[string]any{"resultType": "streams", "result": []any{}},
+		})
+	}))
+	t.Cleanup(emptyLokiSrv.Close)
+	lokiClient, err := client.NewLoki(emptyLokiSrv.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, database := newRunTestAgent(t, &scriptedLLM{
+		responses: []string{
+			toolCallResponse("complete_diagnosis", wrongLoadDiag),
+			toolCallResponse("complete_diagnosis", cleanDiag),
+		},
+	}, func(d *agent.Dispatcher) {
+		d.Loki = lokiClient
+	})
+	inc := seedRunIncident(t, database)
+	inc.What = "buffering"
+
+	g := newRecGate(database, inc)
+	exit := ag.Run(t.Context(), inc, nil, g)
+	if exit.State != agent.RunConcluded || exit.Finding == nil {
+		t.Fatalf("exit %s: %v", exit.State, exit.Err)
+	}
+	replies := toolReplies(exit.Conversation)
+	if len(replies) < 2 || !strings.Contains(replies[0], "speed below 1.0x") {
+		t.Errorf("expected unsupported transcode load rejection, replies = %v", replies)
+	}
+}
+
+func TestGetTorrentState_NormalizesSpacesAndPunctuation(t *testing.T) {
+	t.Parallel()
+	var seenQueries []string
+	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("search")
+		seenQueries = append(seenQueries, q)
+		var out []*client.TorrentEntry
+		if q == "Batman.Knightfall.Part.1" {
+			out = []*client.TorrentEntry{{Name: "Batman.Knightfall.Part.1.2026.2160p"}}
+		}
+		_ = json.NewEncoder(w).Encode(client.TorrentListResponse{Torrents: out})
+	}))
+	t.Cleanup(decSrv.Close)
+
+	disp := &agent.Dispatcher{Decypharr: client.NewDecypharr(decSrv.URL, "k")}
+	res, err := disp.Call(t.Context(), "get_torrent_state", map[string]any{"search": "Batman: Knightfall Part 1"})
+	if err != nil {
+		t.Fatalf("get_torrent_state: %v", err)
+	}
+	entries, ok := res.([]*client.TorrentEntry)
+	if !ok || len(entries) != 1 || entries[0].Name != "Batman.Knightfall.Part.1.2026.2160p" {
+		t.Fatalf("entries = %+v (seen=%v), want dot-normalized match", res, seenQueries)
 	}
 }

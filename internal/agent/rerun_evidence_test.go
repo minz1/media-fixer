@@ -35,7 +35,7 @@ func TestLokiQuery_RerunDefaultsToNowWindow(t *testing.T) {
 
 	t.Run("generation_gt_1_anchors_now", func(t *testing.T) {
 		t.Parallel()
-		loki, got, _ := lokiCapturingServer(t)
+		loki, _, _ := lokiCapturingServer(t)
 		before := time.Now()
 		out := callLokiOutput(t, &agent.Dispatcher{Loki: loki}, agent.Scope{ReportedAt: old, Generation: 2},
 			map[string]any{"units": `{unit=~"decypharr.service"}`, "minutes_back": float64(30)})
@@ -43,11 +43,10 @@ func TestLokiQuery_RerunDefaultsToNowWindow(t *testing.T) {
 		if out.Anchor != "now" {
 			t.Errorf("Anchor = %q, want now", out.Anchor)
 		}
-		start, end := parseLokiWindow(t, *got)
-		if end.Before(before.Add(-time.Second)) || end.After(after.Add(time.Second)) {
-			t.Errorf("end = %v, want near now [%v, %v]", end, before, after)
+		if out.WindowTo.Before(before.Add(-time.Second)) || out.WindowTo.After(after.Add(time.Second)) {
+			t.Errorf("end = %v, want near now [%v, %v]", out.WindowTo, before, after)
 		}
-		if span := end.Sub(start); span < 29*time.Minute || span > 31*time.Minute {
+		if span := out.WindowTo.Sub(out.WindowFrom); span < 29*time.Minute || span > 31*time.Minute {
 			t.Errorf("window span = %v, want ~30m", span)
 		}
 	})

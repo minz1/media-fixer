@@ -10,6 +10,7 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 
+	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/journal"
 	"github.com/minz1/mediafixer/internal/mediaagentapi"
@@ -22,13 +23,17 @@ const (
 )
 
 type runObservations struct {
-	AlignedItems map[string]bool
-	Alignment    *Alignment
-	BazarrSearch *BazarrSearchResult
-	BazarrResync *BazarrResyncResult
-	DDProbed     bool
-	Unreadable   bool
-	DDProbes     map[string]bool
+	AlignedItems       map[string]bool
+	Alignment          *Alignment
+	BazarrSearch       *BazarrSearchResult
+	BazarrResync       *BazarrResyncResult
+	DDProbed           bool
+	Unreadable         bool
+	DDProbes           map[string]bool
+	TranscodeBypassed  bool
+	TranscodeFinding   string
+	TranscodeSpeedMinX float64
+	TranscodeEncodeErr bool
 }
 
 func (o *runObservations) recordRead(tool string, args map[string]any, result any) {
@@ -53,7 +58,63 @@ func (o *runObservations) recordRead(tool string, args map[string]any, result an
 			path, _ := args[paramFilePath].(string)
 			o.recordDD(path, dd)
 		}
+	case toolLokiQuery:
+		if out, ok := result.(*LokiQueryOutput); ok && out != nil {
+			o.recordLoki(out)
+		}
 	}
+}
+
+func (o *runObservations) recordLoki(out *LokiQueryOutput) {
+	for _, ts := range []*TranscodeSummary{out.Transcode, out.HistoryTranscode} {
+		if ts == nil {
+			continue
+		}
+		if ts.RemoteLimitBypassed {
+			o.TranscodeBypassed = true
+			if ts.Finding != "" {
+				o.TranscodeFinding = ts.Finding
+			}
+		}
+		if ts.SpeedMinX > 0 && (o.TranscodeSpeedMinX == 0 || ts.SpeedMinX < o.TranscodeSpeedMinX) {
+			o.TranscodeSpeedMinX = ts.SpeedMinX
+		}
+	}
+	for _, list := range [][]client.LokiLine{out.Lines, out.HistoryLines} {
+		for _, l := range list {
+			if isTranscodeEncodeErrorLine(l.Message) {
+				o.TranscodeEncodeErr = true
+			}
+		}
+	}
+}
+
+func isTranscodeEncodeErrorLine(msg string) bool {
+	low := strings.ToLower(msg)
+	for _, pat := range []string{
+		"ffmpeg exited with code",
+		"transcoding failed",
+		"conversion failed",
+		"error initializing",
+		"device creation failed",
+		"failed to create",
+		"cannot open hardware",
+		"vaapi",
+		"qsv",
+		"nvenc",
+	} {
+		if !strings.Contains(low, pat) {
+			continue
+		}
+		if pat == "vaapi" || pat == "qsv" || pat == "nvenc" {
+			if strings.Contains(low, "error") || strings.Contains(low, "fail") {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func (o *runObservations) recordDD(path string, dd *mediaagentapi.DDTestResult) {
@@ -119,7 +180,7 @@ func (*runObservations) indexSeedCall(calls map[string]seedToolCall, tc openai.T
 		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
 		path, _ := args[paramFilePath].(string)
 		calls[tc.ID] = seedToolCall{name: toolDDReadability, path: path}
-	case toolBazarrSearch, toolBazarrResync:
+	case toolBazarrSearch, toolBazarrResync, toolLokiQuery:
 		calls[tc.ID] = seedToolCall{name: tc.Function.Name}
 	}
 }
@@ -129,6 +190,13 @@ func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
 		var dd mediaagentapi.DDTestResult
 		if json.Unmarshal([]byte(content), &dd) == nil {
 			o.recordDD(sc.path, &dd)
+		}
+		return
+	}
+	if sc.name == toolLokiQuery {
+		var out LokiQueryOutput
+		if json.Unmarshal([]byte(content), &out) == nil {
+			o.recordLoki(&out)
 		}
 		return
 	}

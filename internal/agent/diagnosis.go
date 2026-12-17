@@ -55,6 +55,14 @@ var (
 		EscalateRemoveAndSearch + " with reason=unreadable is contradicted by a successful dd_readability_test " +
 			"in this run; re-diagnose or state the real reason",
 	)
+	errTranscodeLoadUnsupported = errors.New(
+		"do not diagnose server transcoding load or hardware bottleneck without ffmpeg speed below 1.0x or " +
+			"hardware/encode error evidence in Loki logs; state only what the evidence supports",
+	)
+	errTranscodeLocalBypass = errors.New(
+		"transcode logs show IsInLocalNetwork=true bypassing RemoteClientBitrateLimit; " +
+			"report that proxy/local-network misconfiguration as the root cause instead of transcoding load",
+	)
 	errDiagnosisInvalid = errors.New("diagnosis outcome disagrees with its flags")
 )
 

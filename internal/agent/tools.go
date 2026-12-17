@@ -1419,7 +1419,78 @@ func (d *Dispatcher) readSubtitleExtractTest(ctx context.Context, c *toolCall, a
 
 func (d *Dispatcher) readTorrentState(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
 	search, _ := args[paramSearch].(string)
-	return d.Decypharr.ListTorrents(ctx, search, "")
+	entries, err := d.Decypharr.ListTorrents(ctx, search, "")
+	if err != nil || len(entries) > 0 || strings.TrimSpace(search) == "" {
+		return entries, err
+	}
+	words := torrentSearchWords(search)
+	if len(words) == 0 {
+		return entries, nil
+	}
+	if dotted := strings.Join(words, "."); dotted != search {
+		if retry, rErr := d.Decypharr.ListTorrents(ctx, dotted, ""); rErr == nil && len(retry) > 0 {
+			return retry, nil
+		}
+	}
+	if len(words) > 1 {
+		longest := longestWord(words)
+		if len(longest) >= minTorrentFallbackLen && longest != search {
+			if retry, rErr := d.Decypharr.ListTorrents(ctx, longest, ""); rErr == nil && len(retry) > 0 {
+				return filterTorrentsByWords(retry, words), nil
+			}
+		}
+	}
+	return entries, nil
+}
+
+const minTorrentFallbackLen = 4
+
+func torrentSearchWords(s string) []string {
+	var words []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			words = append(words, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return words
+}
+
+func longestWord(words []string) string {
+	best := ""
+	for _, w := range words {
+		if len(w) > len(best) {
+			best = w
+		}
+	}
+	return best
+}
+
+func filterTorrentsByWords(entries []*client.TorrentEntry, words []string) []*client.TorrentEntry {
+	var out []*client.TorrentEntry
+	for _, e := range entries {
+		hay := strings.ToLower(e.Name + " " + e.OriginalFilename)
+		matched := true
+		for _, w := range words {
+			if !strings.Contains(hay, strings.ToLower(w)) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (d *Dispatcher) readRepairStatus(ctx context.Context, _ *toolCall, _ map[string]any) (any, error) {
@@ -1585,9 +1656,7 @@ func repairItemMatches(item any, needle string) bool {
 	return strings.Contains(strings.ToLower(jsonResult(item)), needle)
 }
 
-func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
-	units, _ := args["units"].(string)
-	units = FixLokiUnitSelector(units)
+func lokiFilterTerms(args map[string]any) []string {
 	var terms []string
 	if filter, ok := args["filter"].(string); ok && filter != "" {
 		terms = append(terms, filter)
@@ -1599,7 +1668,13 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 			}
 		}
 	}
-	if len(terms) > 0 {
+	return terms
+}
+
+func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
+	units, _ := args["units"].(string)
+	units = FixLokiUnitSelector(units)
+	if terms := lokiFilterTerms(args); len(terms) > 0 {
 		re := lokiFilterRegex(terms)
 		if re == "" {
 			return nil, errors.New("no usable filter terms: use the release/file name or item id")
@@ -1611,56 +1686,98 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 	if minutes <= 0 {
 		minutes = defaultLokiMinutes
 	}
-	// Clamp rather than reset. Resetting an over-large request to the default
-	// made asking for a wider window produce a narrower one, with no way for
-	// the model to tell — so an incident whose cause fell outside the window
-	// could never be brought into view by asking for more.
 	minutes = min(minutes, maxLokiMinutes)
 
 	aroundIncident := c.scope.Generation <= 1
+	explicitAround := false
 	if v, ok := args["around_incident"].(bool); ok {
 		aroundIncident = v
+		explicitAround = true
 	}
 	now := time.Now()
-	anchorName := "now"
-	var from, to time.Time
-	if aroundIncident && !c.scope.ReportedAt.IsZero() {
-		anchor := c.scope.ReportedAt
-		anchorName = "reported_at"
-		const windowHalves = 2
-		half := time.Duration(minutes/windowHalves) * time.Minute
-		from, to = anchor.Add(-half), anchor.Add(half)
-		if to.After(now) {
-			to = now
-		}
-	} else {
-		from, to = now.Add(-time.Duration(minutes)*time.Minute), now
-	}
-	res, err := d.Loki.QueryRange(ctx, units, from, to, lokiResultLimit)
+	anchorName, from, to := lokiPrimaryWindow(aroundIncident, c.scope.ReportedAt, minutes, now)
+	after, _ := args["context_after"].(float64)
+	ctxAfter := min(int(after), maxLokiContextAfter)
+	lines, err := d.queryLokiWindow(ctx, units, from, to, ctxAfter)
 	if err != nil {
 		return nil, err
 	}
-	lines := res.Lines
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Timestamp.Before(lines[j].Timestamp) })
-	after, _ := args["context_after"].(float64)
-	lines = d.withLokiContext(ctx, lines, min(int(after), maxLokiContextAfter), to)
-	return &LokiQueryOutput{
+	out := &LokiQueryOutput{
 		Anchor:     anchorName,
 		WindowFrom: from.UTC(),
 		WindowTo:   to.UTC(),
 		Lines:      lines,
 		ItemIDs:    subtitleItemIDs(lines),
 		Transcode:  extractTranscodeSummary(lines),
-	}, nil
+	}
+	if !explicitAround && anchorName == "now" && len(lines) == 0 &&
+		!c.scope.ReportedAt.IsZero() && c.scope.ReportedAt.Before(from) {
+		d.appendLokiReportHistory(ctx, out, units, c.scope.ReportedAt, minutes, now, ctxAfter)
+	}
+	return out, nil
+}
+
+func lokiPrimaryWindow(
+	around bool, reportedAt time.Time, minutes float64, now time.Time,
+) (string, time.Time, time.Time) {
+	if around && !reportedAt.IsZero() {
+		from, to := reportTimeWindow(reportedAt, minutes, now)
+		return "reported_at", from, to
+	}
+	return "now", now.Add(-time.Duration(minutes) * time.Minute), now
+}
+
+func (d *Dispatcher) appendLokiReportHistory(
+	ctx context.Context, out *LokiQueryOutput, units string, reportedAt time.Time,
+	minutes float64, now time.Time, ctxAfter int,
+) {
+	hFrom, hTo := reportTimeWindow(reportedAt, minutes, now)
+	hLines, err := d.queryLokiWindow(ctx, units, hFrom, hTo, ctxAfter)
+	if err != nil || len(hLines) == 0 {
+		return
+	}
+	out.HistoryWindowFrom = hFrom.UTC()
+	out.HistoryWindowTo = hTo.UTC()
+	out.HistoryLines = hLines
+	out.HistoryTranscode = extractTranscodeSummary(hLines)
+	if len(out.ItemIDs) == 0 {
+		out.ItemIDs = subtitleItemIDs(hLines)
+	}
+}
+
+func reportTimeWindow(anchor time.Time, minutes float64, now time.Time) (time.Time, time.Time) {
+	const windowHalves = 2
+	half := time.Duration(minutes/windowHalves) * time.Minute
+	from, to := anchor.Add(-half), anchor.Add(half)
+	if to.After(now) {
+		to = now
+	}
+	return from, to
+}
+
+func (d *Dispatcher) queryLokiWindow(
+	ctx context.Context, units string, from, to time.Time, ctxAfter int,
+) ([]client.LokiLine, error) {
+	res, err := d.Loki.QueryRange(ctx, units, from, to, lokiResultLimit)
+	if err != nil {
+		return nil, err
+	}
+	lines := res.Lines
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Timestamp.Before(lines[j].Timestamp) })
+	return d.withLokiContext(ctx, lines, ctxAfter, to), nil
 }
 
 type LokiQueryOutput struct {
-	Anchor     string            `json:"anchor,omitempty"`
-	WindowFrom time.Time         `json:"window_from,omitzero"`
-	WindowTo   time.Time         `json:"window_to,omitzero"`
-	Lines      []client.LokiLine `json:"lines"`
-	ItemIDs    []string          `json:"item_ids,omitempty"`
-	Transcode  *TranscodeSummary `json:"transcode,omitempty"`
+	Anchor            string            `json:"anchor,omitempty"`
+	WindowFrom        time.Time         `json:"window_from,omitzero"`
+	WindowTo          time.Time         `json:"window_to,omitzero"`
+	Lines             []client.LokiLine `json:"lines"`
+	ItemIDs           []string          `json:"item_ids,omitempty"`
+	Transcode         *TranscodeSummary `json:"transcode,omitempty"`
+	HistoryWindowFrom time.Time         `json:"history_window_from,omitzero"`
+	HistoryWindowTo   time.Time         `json:"history_window_to,omitzero"`
+	HistoryLines      []client.LokiLine `json:"history_lines,omitempty"`
+	HistoryTranscode  *TranscodeSummary `json:"history_transcode,omitempty"`
 }
 
 const (
