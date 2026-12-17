@@ -72,7 +72,8 @@ type clickEnv struct {
 func newClickEnv(t *testing.T, ownerID string) *clickEnv {
 	t.Helper()
 	d := openCardDB(t)
-	api := &clickSender{editSender: editSender{editCh: make(chan struct{}, 64)}}
+	api := &clickSender{}
+	api.editCh = make(chan struct{}, 64)
 	b := discord.NewWithSenderForTest(slog.New(slog.DiscardHandler), api, ownerID, "")
 	t.Cleanup(func() { _ = b.Close() })
 	ce := &cardEnv{
@@ -473,7 +474,7 @@ func (c *confirmCase) showsCard(s string) bool {
 
 func TestD2_15_ExpiredConfirmLeavesCardWithoutEvent(t *testing.T) {
 	t.Parallel()
-	c := newConfirmCase(t, 25*time.Millisecond)
+	c := newConfirmCase(t, 150*time.Millisecond)
 	c.start(map[string]card.Renderer{"inc": c.r.render})
 	c.waitEdits(1)
 	c.press(dmClick("owner", "m9", c.approve.ID))
@@ -486,7 +487,7 @@ func TestD2_15_ExpiredConfirmLeavesCardWithoutEvent(t *testing.T) {
 
 func TestD2_15_ExpiredConfirmWhileFailingDoesNotSpin(t *testing.T) {
 	t.Parallel()
-	c := newConfirmCase(t, 25*time.Millisecond)
+	c := newConfirmCase(t, 150*time.Millisecond)
 	discord.SetCardRetryForTest(c.bot, 50*time.Millisecond, 50*time.Millisecond)
 	var fires atomic.Int32
 	timerCh := make(chan struct{}, 64)

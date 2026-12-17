@@ -96,9 +96,9 @@ func smActedImport(n, m int) stuckqueue.Snapshot {
 	}
 }
 
-func smSeen(at time.Time, v stuckqueue.Verdict, hold bool, offer stuckqueue.Offer) stuckqueue.Event {
+func smSeen(at time.Time, v stuckqueue.Verdict, offer stuckqueue.Offer) stuckqueue.Event {
 	return stuckqueue.Event{
-		Kind: stuckqueue.EvSeen, At: at, MinAge: smMinAge, Hold: hold,
+		Kind: stuckqueue.EvSeen, At: at, MinAge: smMinAge,
 		Obs: stuckqueue.Observation{FP: "fp", Verdict: v, Offered: offer},
 	}
 }
@@ -146,7 +146,7 @@ func TestQ1_11_OneMissKeepsRowAndSecondPrunes(t *testing.T) {
 		if err != nil || once.State != s.State || once.Misses != 1 || len(effs) != 0 {
 			t.Fatalf("%s one miss: %+v %v %v", s.State, once, effs, err)
 		}
-		back, _, err := stuckqueue.Next(once, smSeen(at, stuckqueue.VerdictGap, false, stuckqueue.OfferAll))
+		back, _, err := stuckqueue.Next(once, smSeen(at, stuckqueue.VerdictGap, stuckqueue.OfferAll))
 		if err != nil || back.Misses != 0 {
 			t.Fatalf("%s sighting after miss: %+v %v", s.State, back, err)
 		}
@@ -179,7 +179,7 @@ func TestCompletedImportStillStuckIsFailed(t *testing.T) {
 	if err != nil || acted.State != stuckqueue.StateActed {
 		t.Fatalf("completed gave %s, %v", acted.State, err)
 	}
-	next, effs, err := stuckqueue.Next(acted, smSeen(tw, stuckqueue.VerdictGap, false, stuckqueue.OfferAll))
+	next, effs, err := stuckqueue.Next(acted, smSeen(tw, stuckqueue.VerdictGap, stuckqueue.OfferAll))
 	if err != nil || next.State != stuckqueue.StateNotified || next.Acted == nil ||
 		next.Acted.Result != stuckqueue.ResultImportFailed || next.Offered != stuckqueue.OfferAll ||
 		next.NotifiedAt.IsZero() || !slices.Equal(effs, smRefresh()) {
@@ -191,7 +191,7 @@ func TestPartialImportReturnsWithCount(t *testing.T) {
 	t.Parallel()
 	next, _, err := stuckqueue.Next(
 		smActedImport(1, 3),
-		smSeen(smAt(9*time.Hour), stuckqueue.VerdictGap, false, stuckqueue.OfferAll),
+		smSeen(smAt(9*time.Hour), stuckqueue.VerdictGap, stuckqueue.OfferAll),
 	)
 	if err != nil || next.State != stuckqueue.StateNotified || next.Acted == nil ||
 		next.Acted.Result != stuckqueue.ResultPartial || next.Acted.Files != (stuckqueue.Files{N: 1, M: 3}) {
@@ -204,7 +204,7 @@ func TestRow32_UnfinishedSurvivesGrace(t *testing.T) {
 	s := smActedRegrab(stuckqueue.ResultUnfinished, 3)
 	for _, at := range []time.Time{smAt(8*time.Hour + time.Minute), smAt(10 * time.Hour), smAt(17 * 24 * time.Hour)} {
 		for _, v := range []stuckqueue.Verdict{stuckqueue.VerdictGap, stuckqueue.VerdictClear} {
-			next, effs, err := stuckqueue.Next(s, smSeen(at, v, false, stuckqueue.OfferAll))
+			next, effs, err := stuckqueue.Next(s, smSeen(at, v, stuckqueue.OfferAll))
 			if err != nil || next.State != stuckqueue.StateActed || next.Acted.Result != stuckqueue.ResultUnfinished ||
 				next.Acted.OpID != 3 || len(effs) != 0 {
 				t.Errorf("at %s %s: %+v %v %v", at, v, next, effs, err)

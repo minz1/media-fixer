@@ -120,11 +120,11 @@ func markIncidentExits(g incidentGraph) map[string]bool {
 
 func TestIncidentMachine_Reachability(t *testing.T) {
 	t.Parallel()
-	g := reachableIncidents()
+	g := exploreIncidents()
 	if !g.complete {
 		t.Fatalf("more than %d snapshots reachable; the search stopped", maxSnapshots)
 	}
-	reached := map[lifecycle.State]bool{}
+	reached := make(map[lifecycle.State]bool)
 	for _, k := range g.order {
 		reached[g.nodes[k].Status] = true
 	}
@@ -178,15 +178,21 @@ func TestIncidentMachine_Invariants(t *testing.T) {
 
 func safeApplyIncident(
 	sn lifecycle.Snapshot, ev tev,
-) (cur lifecycle.Snapshot, d lifecycle.Decision, panicked any, err error) {
-	defer func() { panicked = recover() }()
-	var prepared lifecycle.Event
-	cur, prepared = prepare(sn, ev)
-	d, err = lifecycle.Next(cur, prepared, nowFor(ev))
-	if err == nil {
-		d.Next = lifecycle.Versioned(cur, d.Next)
-	}
-	return cur, d, nil, err
+) (lifecycle.Snapshot, lifecycle.Decision, any, error) {
+	var cur lifecycle.Snapshot
+	var d lifecycle.Decision
+	var panicked any
+	var err error
+	func() {
+		defer func() { panicked = recover() }()
+		var prepared lifecycle.Event
+		cur, prepared = prepare(sn, ev)
+		d, err = lifecycle.Next(cur, prepared, nowFor(ev))
+		if err == nil {
+			d.Next = lifecycle.Versioned(cur, d.Next)
+		}
+	}()
+	return cur, d, panicked, err
 }
 
 func FuzzIncidentMachine(f *testing.F) {

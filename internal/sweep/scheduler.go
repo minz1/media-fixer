@@ -248,9 +248,15 @@ func (s *Scheduler) reconcile() error {
 		return err
 	}
 	s.mu.Lock()
-	if s.active || s.stopped || s.base.Err() != nil {
+	if s.active || s.stopped {
 		s.mu.Unlock()
 		return nil
+	}
+	select {
+	case <-s.base.Done():
+		s.mu.Unlock()
+		return nil
+	default:
 	}
 	crashed, err := s.d.CrashRunningSweeps(s.base)
 	s.mu.Unlock()

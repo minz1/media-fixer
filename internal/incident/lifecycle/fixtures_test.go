@@ -3,7 +3,6 @@ package lifecycle_test
 import (
 	"encoding/json"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
@@ -401,18 +400,6 @@ type incidentGraph struct {
 	order    []string
 	edges    map[string][]string
 	complete bool
-}
-
-var (
-	incidentGraphOnce sync.Once
-	cachedIncidents   incidentGraph
-)
-
-func reachableIncidents() incidentGraph {
-	incidentGraphOnce.Do(func() {
-		cachedIncidents = exploreIncidents()
-	})
-	return cachedIncidents
 }
 
 func exploreIncidents() incidentGraph {

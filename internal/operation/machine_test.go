@@ -77,7 +77,7 @@ func markOpExits(g opGraph) map[string]bool {
 func TestOperationMachine_Reachability(t *testing.T) {
 	t.Parallel()
 	g := exploreOps()
-	reached := map[operation.Status]bool{}
+	reached := make(map[operation.Status]bool)
 	for _, k := range g.order {
 		reached[g.nodes[k].Status] = true
 	}

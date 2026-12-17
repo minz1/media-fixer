@@ -7,10 +7,15 @@ import (
 	"github.com/minz1/mediafixer/internal/operation"
 )
 
-func safeApplyOp(op operation.Op, ev tev) (next operation.Op, panicked any, err error) {
-	defer func() { panicked = recover() }()
-	next, err = apply(op, ev)
-	return next, nil, err
+func safeApplyOp(op operation.Op, ev tev) (operation.Op, any, error) {
+	var next operation.Op
+	var panicked any
+	var err error
+	func() {
+		defer func() { panicked = recover() }()
+		next, err = apply(op, ev)
+	}()
+	return next, panicked, err
 }
 
 func FuzzOperationMachine(f *testing.F) {

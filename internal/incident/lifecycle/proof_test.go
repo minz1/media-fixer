@@ -6,9 +6,8 @@ import (
 	"github.com/minz1/mediafixer/internal/incident/lifecycle"
 )
 
-func checkIdempotence(t *testing.T, kinds []lifecycle.EventKind) {
+func checkIdempotence(t *testing.T, g incidentGraph, kinds []lifecycle.EventKind) {
 	t.Helper()
-	g := reachableIncidents()
 	if !g.complete {
 		t.Fatalf("more than %d snapshots reachable; the search stopped", maxSnapshots)
 	}
@@ -75,9 +74,8 @@ func commuteFrom(t *testing.T, p [2]lifecycle.EventKind, sk string, sn lifecycle
 	return checked
 }
 
-func checkCommutes(t *testing.T, pairs [][2]lifecycle.EventKind) {
+func checkCommutes(t *testing.T, g incidentGraph, pairs [][2]lifecycle.EventKind) {
 	t.Helper()
-	g := reachableIncidents()
 	if !g.complete {
 		t.Fatalf("more than %d snapshots reachable; the search stopped", maxSnapshots)
 	}
@@ -92,29 +90,30 @@ func checkCommutes(t *testing.T, pairs [][2]lifecycle.EventKind) {
 	}
 }
 
-func TestIncidentMachine_Idempotence(t *testing.T) {
+func TestIncidentMachine_Proofs(t *testing.T) {
 	t.Parallel()
-	checkIdempotence(t, []lifecycle.EventKind{
-		lifecycle.OwnerResolve, lifecycle.OwnerUnlock, lifecycle.OwnerApprove, lifecycle.OwnerPreview,
-		lifecycle.OwnerKeepSearching, lifecycle.OwnerResumeOp, lifecycle.DownloadObserved, lifecycle.RunFinished,
-		lifecycle.StaleRun, lifecycle.Tick,
+	g := exploreIncidents()
+	t.Run("Idempotence", func(t *testing.T) {
+		t.Parallel()
+		checkIdempotence(t, g, []lifecycle.EventKind{
+			lifecycle.OwnerResolve, lifecycle.OwnerUnlock, lifecycle.OwnerApprove, lifecycle.OwnerPreview,
+			lifecycle.OwnerKeepSearching, lifecycle.OwnerResumeOp, lifecycle.DownloadObserved, lifecycle.RunFinished,
+			lifecycle.StaleRun, lifecycle.Tick,
+		})
 	})
-}
-
-func TestIncidentMachine_IdempotenceOwnerRerun(t *testing.T) {
-	t.Parallel()
-	checkIdempotence(t, []lifecycle.EventKind{lifecycle.OwnerRerun})
-}
-
-func TestIncidentMachine_IdempotenceVerifyObserved(t *testing.T) {
-	t.Parallel()
-	checkIdempotence(t, []lifecycle.EventKind{lifecycle.VerifyObserved})
-}
-
-func TestIncidentMachine_Commutes(t *testing.T) {
-	t.Parallel()
-	checkCommutes(t, [][2]lifecycle.EventKind{
-		{lifecycle.OwnerUnlock, lifecycle.AttemptFinished},
-		{lifecycle.DownloadObserved, lifecycle.OwnerUnlock},
+	t.Run("IdempotenceOwnerRerun", func(t *testing.T) {
+		t.Parallel()
+		checkIdempotence(t, g, []lifecycle.EventKind{lifecycle.OwnerRerun})
+	})
+	t.Run("IdempotenceVerifyObserved", func(t *testing.T) {
+		t.Parallel()
+		checkIdempotence(t, g, []lifecycle.EventKind{lifecycle.VerifyObserved})
+	})
+	t.Run("Commutes", func(t *testing.T) {
+		t.Parallel()
+		checkCommutes(t, g, [][2]lifecycle.EventKind{
+			{lifecycle.OwnerUnlock, lifecycle.AttemptFinished},
+			{lifecycle.DownloadObserved, lifecycle.OwnerUnlock},
+		})
 	})
 }
