@@ -1746,26 +1746,10 @@ func formatBaselineObs(itemID string, obs *baselineObs) string {
 	sb.WriteString("\nPre-fix baseline (already probed at run start — reuse these values instead of repeating " +
 		"jellyfin_playback_info or dd_readability_test unless you need stream metadata or a fresh check):\n")
 	if obs.playbackChecked {
-		if obs.playbackErr != "" {
-			fmt.Fprintf(&sb, "  - jellyfin_playback_info(%s): error=%q\n", itemID, obs.playbackErr)
-		} else {
-			fmt.Fprintf(&sb, "  - jellyfin_playback_info(%s): media_sources=%d path=%q",
-				itemID, sig.SourceCount, sig.Path)
-			if obs.bitrate > 0 {
-				fmt.Fprintf(&sb, " bitrate=%d", obs.bitrate)
-			}
-			if obs.playbackErrorCode != "" {
-				fmt.Fprintf(&sb, " error_code=%q", obs.playbackErrorCode)
-			}
-			sb.WriteByte('\n')
-		}
+		writePlaybackBaseline(&sb, itemID, obs)
 	}
 	if obs.episodesChecked {
-		if obs.episodesErr != "" {
-			fmt.Fprintf(&sb, "  - jellyfin_list_episodes(%s): error=%q\n", itemID, obs.episodesErr)
-		} else {
-			fmt.Fprintf(&sb, "  - jellyfin_list_episodes(%s): episode_count=%d\n", itemID, sig.EpisodeCount)
-		}
+		writeEpisodesBaseline(&sb, itemID, obs)
 	}
 	if obs.ddProbed {
 		fmt.Fprintf(&sb, "  - dd_readability_test(%q): bytes_read=%d speed_mb_s=%.2f not_found=%t",
@@ -1779,6 +1763,30 @@ func formatBaselineObs(itemID string, obs *baselineObs) string {
 		fmt.Fprintf(&sb, "  - arr whole-title has_file=%t\n", sig.ArrHasFile)
 	}
 	return sb.String()
+}
+
+func writePlaybackBaseline(sb *strings.Builder, itemID string, obs *baselineObs) {
+	if obs.playbackErr != "" {
+		fmt.Fprintf(sb, "  - jellyfin_playback_info(%s): error=%q\n", itemID, obs.playbackErr)
+		return
+	}
+	fmt.Fprintf(sb, "  - jellyfin_playback_info(%s): media_sources=%d path=%q",
+		itemID, obs.sig.SourceCount, obs.sig.Path)
+	if obs.bitrate > 0 {
+		fmt.Fprintf(sb, " bitrate=%d", obs.bitrate)
+	}
+	if obs.playbackErrorCode != "" {
+		fmt.Fprintf(sb, " error_code=%q", obs.playbackErrorCode)
+	}
+	sb.WriteByte('\n')
+}
+
+func writeEpisodesBaseline(sb *strings.Builder, itemID string, obs *baselineObs) {
+	if obs.episodesErr != "" {
+		fmt.Fprintf(sb, "  - jellyfin_list_episodes(%s): error=%q\n", itemID, obs.episodesErr)
+		return
+	}
+	fmt.Fprintf(sb, "  - jellyfin_list_episodes(%s): episode_count=%d\n", itemID, obs.sig.EpisodeCount)
 }
 
 // disruptionCap is how long after a service-wide disruptive action a

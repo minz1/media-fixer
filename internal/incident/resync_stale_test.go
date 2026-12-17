@@ -37,7 +37,7 @@ func TestRS3_HoldStaleKeepsRunAlive(t *testing.T) {
 		t.Fatalf("a held run was judged stale at 16 min: %+v", c)
 	}
 	env.exec(t, `UPDATE incident_events SET at = ? WHERE incident_id = ?`, time.Now().Add(-26*time.Minute), id)
-	if c := env.svc.ReconcileForTest(t.Context()); c.Runs != 1 {
-		t.Fatalf("a held run past its floor was not relaunched: %+v", c)
+	if counts := env.svc.ReconcileForTest(t.Context()); counts.Runs != 1 {
+		t.Fatalf("a held run past its floor was not relaunched: %+v", counts)
 	}
 }
