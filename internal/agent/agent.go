@@ -734,8 +734,11 @@ type FixSignature struct {
 	// only meaningful when ArrChecked is true; unchecked (title didn't
 	// resolve against Sonarr/Radarr, or neither is configured) never blocks
 	// verification — it just means this signal isn't available.
-	ArrChecked bool `json:"arr_checked,omitempty"`
-	ArrHasFile bool `json:"arr_has_file,omitempty"`
+	ArrChecked    bool `json:"arr_checked,omitempty"`
+	ArrHasFile    bool `json:"arr_has_file,omitempty"`
+	ArrPerEpisode bool `json:"arr_per_episode,omitempty"`
+	ArrSeason     int  `json:"arr_season,omitempty"`
+	ArrEpisode    int  `json:"arr_episode,omitempty"`
 
 	// ProbeFailed records that at least one probe errored while this
 	// signature was captured, so the zeros in it mean "unknown", not
@@ -1544,20 +1547,30 @@ type baselineObs struct {
 }
 
 func (a *Agent) captureSignature(ctx context.Context, itemID, title string) *FixSignature {
-	sig, _ := a.captureBaseline(ctx, itemID, title)
+	sig, _ := a.captureBaselineForTarget(ctx, itemID, title, "", -1, -1, false)
 	return sig
 }
 
-func (a *Agent) captureBaseline(ctx context.Context, itemID, title string) (*FixSignature, *baselineObs) {
+func (a *Agent) captureBaseline(ctx context.Context, itemID, title, details string) (*FixSignature, *baselineObs) {
+	return a.captureBaselineForTarget(ctx, itemID, title, details, -1, -1, false)
+}
+
+func (a *Agent) captureBaselineForTarget(
+	ctx context.Context, itemID, title, details string, season, episode int, forceEpisode bool,
+) (*FixSignature, *baselineObs) {
 	sig := &FixSignature{}
 	obs := &baselineObs{sig: sig}
-	if a.disp != nil {
-		sig.ArrHasFile, sig.ArrChecked = a.arrHasFileForTitle(ctx, title)
-	}
-	if itemID == "" || a.disp == nil {
+	if a.disp == nil {
 		return sig, obs
 	}
+	if itemID != "" {
+		a.probeItemBaseline(ctx, itemID, sig, obs)
+	}
+	a.populateArrBaseline(ctx, sig, title, details, season, episode, forceEpisode)
+	return sig, obs
+}
 
+func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSignature, obs *baselineObs) {
 	obs.playbackChecked = true
 	if info, err := a.disp.Jellyfin.PlaybackInfo(ctx, itemID); err == nil {
 		sig.SourceCount = len(info.MediaSources)
@@ -1577,7 +1590,6 @@ func (a *Agent) captureBaseline(ctx context.Context, itemID, title string) (*Fix
 		obs.episodesErr = client.RedactCredentials(err.Error())
 		sig.ProbeFailed = true
 	}
-
 	if sig.Path != "" && a.disp.MediaAgent != nil {
 		obs.ddProbed = true
 		if dd, err := a.disp.MediaAgent.DDReadabilityTest(ctx, sig.Path); err == nil {
@@ -1590,7 +1602,29 @@ func (a *Agent) captureBaseline(ctx context.Context, itemID, title string) (*Fix
 			sig.ProbeFailed = true
 		}
 	}
-	return sig, obs
+}
+
+func (a *Agent) populateArrBaseline(
+	ctx context.Context, sig *FixSignature, title, details string, season, episode int, forceEpisode bool,
+) {
+	hasEp := forceEpisode
+	if !hasEp {
+		if sn, en, ok := db.ParseEpisodeRef(title, details); ok {
+			season, episode, hasEp = sn, en, true
+		} else if sig.Path != "" {
+			if ps, pe, pathOK := db.ParseEpisodeRef(sig.Path, ""); pathOK {
+				season, episode, hasEp = ps, pe, true
+			}
+		}
+	}
+	if hasEp {
+		if hasFile, checked := a.arrHasFileForEpisode(ctx, title, season, episode); checked {
+			sig.ArrHasFile, sig.ArrChecked = hasFile, true
+			sig.ArrPerEpisode, sig.ArrSeason, sig.ArrEpisode = true, season, episode
+			return
+		}
+	}
+	sig.ArrHasFile, sig.ArrChecked = a.arrHasFileForTitle(ctx, title)
 }
 
 func (a *Agent) applySpeedOnlyBufferingFallback(
@@ -1630,6 +1664,17 @@ func isSpeedOnlyBufferingBaseline(what, incItemID string, pre *FixSignature, obs
 	return !observedUnreadable
 }
 
+func (a *Agent) arrHasFileForEpisode(ctx context.Context, title string, season, episode int) (bool, bool) {
+	if title == "" || !a.disp.Sonarr.Configured() {
+		return false, false
+	}
+	status, err := a.disp.resolveMediaStatus(ctx, client.ReplaceMediaTV, title, season, episode, false)
+	if err != nil || !status.foundEpisode {
+		return false, false
+	}
+	return status.HasFile, true
+}
+
 func (a *Agent) arrHasFileForTitle(ctx context.Context, title string) (bool, bool) {
 	if title == "" {
 		return false, false
@@ -1660,7 +1705,12 @@ func (a *Agent) arrHasFileForTitle(ctx context.Context, title string) (bool, boo
 //     identical-or-worse signature used to pass as long as it merely
 //     differed from pre in any direction, including a lower episode count.
 func (a *Agent) VerifyResolved(ctx context.Context, itemID, title string, pre *FixSignature) bool {
-	post := a.captureSignature(ctx, itemID, title)
+	var post *FixSignature
+	if pre != nil && pre.ArrPerEpisode {
+		post, _ = a.captureBaselineForTarget(ctx, itemID, title, "", pre.ArrSeason, pre.ArrEpisode, true)
+	} else {
+		post = a.captureSignature(ctx, itemID, title)
+	}
 
 	if post.ArrChecked && !post.ArrHasFile {
 		return false
@@ -1916,7 +1966,11 @@ func formatBaselineObs(itemID string, obs *baselineObs) string {
 		sb.WriteByte('\n')
 	}
 	if sig.ArrChecked {
-		fmt.Fprintf(&sb, "  - arr whole-title has_file=%t\n", sig.ArrHasFile)
+		if sig.ArrPerEpisode {
+			fmt.Fprintf(&sb, "  - arr S%02dE%02d has_file=%t\n", sig.ArrSeason, sig.ArrEpisode, sig.ArrHasFile)
+		} else {
+			fmt.Fprintf(&sb, "  - arr whole-title has_file=%t\n", sig.ArrHasFile)
+		}
 	}
 	return sb.String()
 }

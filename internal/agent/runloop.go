@@ -277,7 +277,7 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 	}
 
 	var obs *baselineObs
-	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title)
+	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title, inc.Details)
 	if obs != nil && obs.ddProbed {
 		dd := &mediaagentapi.DDTestResult{NotFound: obs.ddNotFound}
 		path := ""

@@ -81,26 +81,34 @@ func whatFamily(what string) string {
 }
 
 func EpisodeKey(title, details string) string {
-	for _, s := range []string{title, details} {
-		if k := parseEpisodeKey(s); k != "" {
-			return k
-		}
+	s, e, ok := ParseEpisodeRef(title, details)
+	if !ok {
+		return ""
 	}
-	return ""
+	return formatEpisodeKey(s, e)
 }
 
-func parseEpisodeKey(s string) string {
-	low := strings.ToLower(s)
-	if k := parseSEPattern(low); k != "" {
-		return k
+func ParseEpisodeRef(title, details string) (int, int, bool) {
+	for _, s := range []string{title, details} {
+		if sn, en, ok := parseEpisodeRef(s); ok {
+			return sn, en, true
+		}
 	}
-	if k := parseXPattern(low); k != "" {
-		return k
+	return 0, 0, false
+}
+
+func parseEpisodeRef(s string) (int, int, bool) {
+	low := strings.ToLower(s)
+	if sn, en, ok := parseSEPattern(low); ok {
+		return sn, en, true
+	}
+	if sn, en, ok := parseXPattern(low); ok {
+		return sn, en, true
 	}
 	return parseSeasonWordPattern(low)
 }
 
-func parseSEPattern(low string) string {
+func parseSEPattern(low string) (int, int, bool) {
 	for i := range len(low) {
 		if low[i] != 's' || (i > 0 && isAlphaNum(low[i-1])) {
 			continue
@@ -117,12 +125,12 @@ func parseSEPattern(low string) string {
 		if en < 0 || (end < len(low) && isAlphaNum(low[end])) {
 			continue
 		}
-		return formatEpisodeKey(sn, en)
+		return sn, en, true
 	}
-	return ""
+	return 0, 0, false
 }
 
-func parseXPattern(low string) string {
+func parseXPattern(low string) (int, int, bool) {
 	for i := range len(low) {
 		if low[i] != 'x' || i == 0 {
 			continue
@@ -143,19 +151,19 @@ func parseXPattern(low string) string {
 		if en < 0 || (end < len(low) && isAlphaNum(low[end])) {
 			continue
 		}
-		return formatEpisodeKey(sn, en)
+		return sn, en, true
 	}
-	return ""
+	return 0, 0, false
 }
 
-func parseSeasonWordPattern(low string) string {
+func parseSeasonWordPattern(low string) (int, int, bool) {
 	const seasonWord = "season"
 	const epWord = "episode"
 	idx := 0
 	for {
 		pos := strings.Index(low[idx:], seasonWord)
 		if pos < 0 {
-			return ""
+			return 0, 0, false
 		}
 		pos += idx
 		idx = pos + len(seasonWord)
@@ -176,7 +184,7 @@ func parseSeasonWordPattern(low string) string {
 		if en < 0 || (end < len(low) && isAlphaNum(low[end])) {
 			continue
 		}
-		return formatEpisodeKey(sn, en)
+		return sn, en, true
 	}
 }
 

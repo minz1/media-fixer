@@ -400,6 +400,43 @@ func TestVerifyResolved_ArrConfirmsMissing_HardGateBlocksVerification(t *testing
 	}
 }
 
+func TestVerifyResolved_PerEpisodeArrHasFile(t *testing.T) {
+	t.Parallel()
+	var ddBytesRead atomic.Int64
+	var ddError atomic.Value
+	ddBytesRead.Store(104_857_600)
+	ddError.Store("")
+	disp := verifyTestServers(t, &ddBytesRead, &ddError)
+
+	arrSrv, _ := newArrStatusFixtureServer(t)
+	defer arrSrv.Close()
+	disp.Sonarr = client.NewArr(arrSrv.URL, "key")
+
+	a := agent.New(nil, "", disp, nil, nil, slog.New(slog.DiscardHandler))
+	ctx := t.Context()
+
+	preE07 := &agent.FixSignature{
+		Path: "/mnt/decypharr/foo.mkv", DDError: "input/output error",
+		ArrChecked: true, ArrHasFile: true, ArrPerEpisode: true, ArrSeason: 9, ArrEpisode: 7,
+	}
+	if !a.VerifyResolved(ctx, "item1", "Rick and Morty", preE07) {
+		t.Error("expected VerifyResolved to succeed for S09E07 (has file) even while S09E09 is missing")
+	}
+
+	preE09 := &agent.FixSignature{
+		Path: "/mnt/decypharr/foo.mkv", DDError: "input/output error",
+		ArrChecked: true, ArrHasFile: false, ArrPerEpisode: true, ArrSeason: 9, ArrEpisode: 9,
+	}
+	if a.VerifyResolved(ctx, "item1", "Rick and Morty", preE09) {
+		t.Error("expected VerifyResolved to block for S09E09 which is still missing in Sonarr")
+	}
+
+	sig := a.CaptureSignatureForTest(ctx, "item1", "Rick and Morty S09E07")
+	if !sig.ArrChecked || !sig.ArrPerEpisode || !sig.ArrHasFile || sig.ArrSeason != 9 || sig.ArrEpisode != 7 {
+		t.Errorf("CaptureSignatureForTest S09E07 = %+v, want per-episode S09E07 ArrHasFile=true", sig)
+	}
+}
+
 // TestImproved_DirectionAware is the direct regression test for the
 // "direction-agnostic" bug: the old check (*post != *pre) passed on ANY
 // difference, including an episode count that went DOWN — content actively
