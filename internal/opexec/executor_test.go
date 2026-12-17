@@ -248,3 +248,20 @@ func TestS9_6_SearchErrorAfterDeletesStopsAtSearch(t *testing.T) {
 		t.Fatalf("line = %q", operation.Line(got))
 	}
 }
+
+func TestExecutor_OpTimeoutFailsAtStepUnknown(t *testing.T) {
+	t.Parallel()
+	r := newRig(mustOp(t, replaceSpec(1, 2)))
+	r.x.OpTimeout = 40 * time.Millisecond
+	r.x.StepTimeout = 5 * time.Second
+	r.arr.block["delete:1"] = true
+
+	got := r.x.Run(context.Background(), r.store.op)
+	if got.Status != operation.FailedAtStep {
+		t.Fatalf("status = %s, want %s", got.Status, operation.FailedAtStep)
+	}
+	wantStates(t, got, done, unknown, pending, pending)
+	if r.store.ctxErrs != 0 {
+		t.Errorf("store ctx cancelled %d times, want 0", r.store.ctxErrs)
+	}
+}
