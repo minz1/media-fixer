@@ -19,6 +19,7 @@ import (
 const (
 	connectRetryFirst = 5 * time.Second
 	connectRetryCap   = 5 * time.Minute
+	connectLogEvery   = time.Hour
 )
 
 // Bot wraps discordgo and registers the /report slash command.
@@ -143,7 +144,11 @@ func (b *Bot) stepConn(ctx context.Context, ev connEvent) {
 		return
 	}
 	if next.State != prev.State || next.Attempt != prev.Attempt {
-		b.log.InfoContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
+		if (next.State == ConnConnecting || next.State == ConnBackoff) && next.Attempt > 1 {
+			b.log.DebugContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
+		} else {
+			b.log.InfoContext(ctx, "discord gateway", "state", string(next.State), "attempt", next.Attempt)
+		}
 	}
 	if onConn != nil {
 		onConn(ctx)
@@ -166,6 +171,8 @@ func (b *Bot) Start(ctx context.Context) {
 func (b *Bot) connectLoop(ctx context.Context) {
 	b.stepConn(ctx, connEvent{Kind: connStart})
 	wait := b.retryFirst
+	var firstFail time.Time
+	lastLogged := make(map[string]time.Time)
 	for attempt := 1; ; attempt++ {
 		err := b.connect()
 		if err == nil {
@@ -175,10 +182,10 @@ func (b *Bot) connectLoop(ctx context.Context) {
 				return
 			}
 			b.stepConn(ctx, connEvent{Kind: connOpenOK})
-			b.log.InfoContext(ctx, "discord bot started")
+			b.logConnectStarted(ctx, attempt, firstFail)
 			return
 		}
-		b.log.ErrorContext(ctx, "discord connect failed", "attempt", attempt, "error", err)
+		firstFail = b.logConnectFailure(ctx, attempt, firstFail, lastLogged, err)
 		b.stepConn(ctx, connEvent{Kind: connOpenFailed, Err: err.Error(), Wait: wait})
 		select {
 		case <-ctx.Done():
@@ -189,6 +196,35 @@ func (b *Bot) connectLoop(ctx context.Context) {
 		b.stepConn(ctx, connEvent{Kind: connRetryDue})
 		wait = min(wait+wait, b.retryCap)
 	}
+}
+
+func (b *Bot) logConnectStarted(ctx context.Context, attempt int, firstFail time.Time) {
+	if attempt > 1 && !firstFail.IsZero() {
+		b.log.InfoContext(ctx, "discord bot started",
+			"attempts", attempt, "downtime", b.now().Sub(firstFail).Round(time.Second))
+		return
+	}
+	b.log.InfoContext(ctx, "discord bot started")
+}
+
+func (b *Bot) logConnectFailure(
+	ctx context.Context, attempt int, firstFail time.Time, lastLogged map[string]time.Time, err error,
+) time.Time {
+	now := b.now()
+	if firstFail.IsZero() {
+		firstFail = now
+	}
+	errKey := err.Error()
+	if prev, seen := lastLogged[errKey]; !seen || now.Sub(prev) >= connectLogEvery {
+		lastLogged[errKey] = now
+		if attempt == 1 {
+			b.log.ErrorContext(ctx, "discord connect failed", "attempt", attempt, "error", err)
+		} else {
+			b.log.ErrorContext(ctx, "discord connect failed",
+				"attempt", attempt, "failing_for", now.Sub(firstFail).Round(time.Second), "error", err)
+		}
+	}
+	return firstFail
 }
 
 func reportCommand() *discordgo.ApplicationCommand {
