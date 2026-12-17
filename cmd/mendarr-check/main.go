@@ -1,4 +1,4 @@
-// Command media-fixer-check drives the real agent dispatcher against the
+// Command mendarr-check drives the real agent dispatcher against the
 // real configured services and reports, per tool, whether it actually
 // works — for local dev iteration and CI, without waiting for an incident
 // to surface a broken tool.

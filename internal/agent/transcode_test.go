@@ -654,10 +654,12 @@ func TestJellyfinSessionsTool(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]client.Session{
-			{ID: "idle-1", UserName: "alice", RemoteEndPoint: "10.0.0.5"},
+			{ID: "idle-1", UserName: "alice", DeviceName: "Alice Laptop", RemoteEndPoint: "10.0.0.5"},
 			{
 				ID:             "active-1",
 				UserName:       "bob",
+				Client:         "Jellyfin Web",
+				DeviceName:     "Bob iPhone",
 				RemoteEndPoint: "127.0.0.1",
 				NowPlayingItem: &client.SessionItem{ID: "item-1", Name: "Knightfall"},
 				PlayState:      &client.SessionPlayState{PlayMethod: "Transcode"},
@@ -668,6 +670,15 @@ func TestJellyfinSessionsTool(t *testing.T) {
 					IsAudioDirect:    true,
 					TranscodeReasons: []string{"VideoRangeTypeNotSupported"},
 				},
+			},
+			{
+				ID:             "active-2",
+				UserName:       "carol",
+				Client:         "Android TV",
+				DeviceName:     "Living Room Shield",
+				RemoteEndPoint: "203.0.113.42",
+				NowPlayingItem: &client.SessionItem{ID: "item-2", Name: "Andor"},
+				PlayState:      &client.SessionPlayState{PlayMethod: "DirectPlay"},
 			},
 		})
 	}))
@@ -681,9 +692,26 @@ func TestJellyfinSessionsTool(t *testing.T) {
 		t.Fatalf("jellyfin_sessions: %v", err)
 	}
 	rawSess, _ := json.Marshal(sessRes)
-	if !strings.Contains(string(rawSess), `"active_count":1`) ||
-		!strings.Contains(string(rawSess), `"total_sessions":2`) ||
-		!strings.Contains(string(rawSess), `"VideoRangeTypeNotSupported"`) {
-		t.Errorf("jellyfin_sessions = %s, want 1 active of 2 with TranscodeReasons", rawSess)
+	got := string(rawSess)
+	for _, want := range []string{
+		`"active_count":2`,
+		`"total_sessions":3`,
+		`"endpoint_class":"loopback"`,
+		`"endpoint_class":"public"`,
+		`"VideoRangeTypeNotSupported"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("jellyfin_sessions missing %q in %s", want, got)
+		}
+	}
+	for _, secret := range []string{
+		"alice", "bob", "carol",
+		"Alice Laptop", "Bob iPhone", "Living Room Shield",
+		"10.0.0.5", "127.0.0.1", "203.0.113.42",
+		"active-1", "active-2",
+	} {
+		if strings.Contains(got, secret) {
+			t.Errorf("jellyfin_sessions leaked PII/IP %q in %s", secret, got)
+		}
 	}
 }

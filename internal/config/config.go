@@ -71,7 +71,7 @@ type LokiConfig struct {
 	TLSKey  string `toml:"tls_key"`  // path to PEM client key
 }
 
-// MediaAgentConfig holds connection details for the media-agent sidecar on minz-media-0.
+// MediaAgentConfig holds connection details for the mendarr-agent sidecar on minz-media-0.
 type MediaAgentConfig struct {
 	URL    string `toml:"url"`
 	APIKey string `toml:"api_key"`

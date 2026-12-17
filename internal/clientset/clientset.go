@@ -1,6 +1,6 @@
 // Package clientset builds the set of service clients (decypharr, Jellyfin,
-// Sonarr/Radarr, Loki, media-agent) shared by the media-fixer server and the
-// media-fixer-check live-check CLI, so both wire up the same clients from the
+// Sonarr/Radarr, Loki, mendarr-agent) shared by the mendarr server and the
+// mendarr-check live-check CLI, so both wire up the same clients from the
 // same config the same way.
 package clientset
 
@@ -51,7 +51,7 @@ func Build(cfg *config.Config, log *slog.Logger) (*Set, error) {
 	// An https Loki with no client certificate configured is a silent trap:
 	// NewLoki succeeds (there is nothing to load), and every query then fails
 	// at the TLS handshake with "certificate required". That is easy to hit
-	// running media-fixer-check by hand, because the cert paths come from the
+	// running mendarr-check by hand, because the cert paths come from the
 	// unit's Environment= rather than the TOML, so a shell that sourced only
 	// the secrets file has the token but not the certificate. Now that a
 	// broken Loki is non-fatal, nothing else would say so.

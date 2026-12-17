@@ -25,7 +25,7 @@ func writeTestKeyPair(t *testing.T) (string, string) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "media-fixer-test"},
+		Subject:      pkix.Name{CommonName: "mendarr-test"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 	}

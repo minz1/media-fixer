@@ -33,7 +33,7 @@ type Ops interface {
 	ProbeStreams(ctx context.Context, path string) (*mediaagentapi.ProbeResult, error)
 }
 
-// NewHandler builds the media-agent HTTP router.
+// NewHandler builds the mendarr-agent HTTP router.
 func NewHandler(ops Ops, apiKey string, log *slog.Logger) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)

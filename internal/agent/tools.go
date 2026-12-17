@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -447,7 +449,7 @@ func jellyfinReadToolSpecs() []toolSpec {
 			Name: toolJellyfinSessions,
 			Def: &openai.FunctionDefinition{
 				Name: toolJellyfinSessions,
-				Description: "Inspect active Jellyfin playback sessions (RemoteEndPoint, PlayState, NowPlayingItem, " +
+				Description: "Inspect active Jellyfin playback sessions (endpoint_class, PlayState, NowPlayingItem, " +
 					"and TranscodingInfo including TranscodeReasons, Bitrate, Framerate, CompletionPercentage, " +
 					"IsVideoDirect, IsAudioDirect). Useful during live buffering or quality-drop reports.",
 				Parameters: jsonSchema(map[string]any{
@@ -1378,17 +1380,55 @@ var (
 			"per-file and a service-wide action can't fix it; escalate with escalate_action=manual_investigation")
 )
 
+type redactedSession struct {
+	Client          string                         `json:"client,omitempty"`
+	EndpointClass   string                         `json:"endpoint_class,omitempty"`
+	NowPlayingItem  *client.SessionItem            `json:"now_playing_item,omitempty"`
+	PlayState       *client.SessionPlayState       `json:"play_state,omitempty"`
+	TranscodingInfo *client.SessionTranscodingInfo `json:"transcoding_info,omitempty"`
+}
+
+func classifyEndpoint(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	addr, err := netip.ParseAddr(strings.Trim(s, "[]"))
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap()
+	switch {
+	case addr.IsLoopback():
+		return "loopback"
+	case addr.IsPrivate() || addr.IsLinkLocalUnicast():
+		return "private"
+	default:
+		return "public"
+	}
+}
+
 func (d *Dispatcher) readJellyfinSessions(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
 	sessions, err := d.Jellyfin.Sessions(ctx)
 	if err != nil {
 		return nil, err
 	}
 	includeIdle, _ := args["include_idle"].(bool)
-	filtered := make([]client.Session, 0, len(sessions))
+	filtered := make([]redactedSession, 0, len(sessions))
 	for _, s := range sessions {
-		if includeIdle || s.NowPlayingItem != nil {
-			filtered = append(filtered, s)
+		if !includeIdle && s.NowPlayingItem == nil {
+			continue
 		}
+		filtered = append(filtered, redactedSession{
+			Client:          s.Client,
+			EndpointClass:   classifyEndpoint(s.RemoteEndPoint),
+			NowPlayingItem:  s.NowPlayingItem,
+			PlayState:       s.PlayState,
+			TranscodingInfo: s.TranscodingInfo,
+		})
 	}
 	return map[string]any{
 		"total_sessions": len(sessions),
