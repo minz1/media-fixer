@@ -551,3 +551,72 @@ func TestLokiQuery_AutoEnrichesTranscodeContextWithoutContextAfter(t *testing.T)
 		}
 	}
 }
+
+func TestJellyfinSessionsAndTranscodeLogTools(t *testing.T) {
+	t.Parallel()
+	jfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/Sessions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]client.Session{
+			{ID: "idle-1", UserName: "alice", RemoteEndPoint: "10.0.0.5"},
+			{
+				ID:             "active-1",
+				UserName:       "bob",
+				RemoteEndPoint: "127.0.0.1",
+				NowPlayingItem: &client.SessionItem{ID: "item-1", Name: "Knightfall"},
+				PlayState:      &client.SessionPlayState{PlayMethod: "Transcode"},
+				TranscodingInfo: &client.SessionTranscodingInfo{
+					Bitrate:          89_100_000,
+					Framerate:        65.2,
+					IsVideoDirect:    false,
+					IsAudioDirect:    true,
+					TranscodeReasons: []string{"VideoRangeTypeNotSupported"},
+				},
+			},
+		})
+	}))
+	t.Cleanup(jfSrv.Close)
+
+	maSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/transcode-log" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"found":         true,
+			"file":          "FFmpeg.Transcode-2026-12-17_20-00-00.log",
+			"command_line":  "ffmpeg -i /data/movies/Knightfall.mkv -b:v 89100000",
+			"last_speed":    "3.2x",
+			"progress_tail": []string{"frame=200 fps=80 speed=3.2x"},
+		})
+	}))
+	t.Cleanup(maSrv.Close)
+
+	disp := &agent.Dispatcher{
+		Jellyfin:   client.NewJellyfin(jfSrv.URL, "k"),
+		MediaAgent: client.NewMediaAgent(maSrv.URL, "k"),
+	}
+	sessRes, err := disp.Call(t.Context(), "jellyfin_sessions", map[string]any{})
+	if err != nil {
+		t.Fatalf("jellyfin_sessions: %v", err)
+	}
+	rawSess, _ := json.Marshal(sessRes)
+	if !strings.Contains(string(rawSess), `"active_count":1`) ||
+		!strings.Contains(string(rawSess), `"total_sessions":2`) ||
+		!strings.Contains(string(rawSess), `"VideoRangeTypeNotSupported"`) {
+		t.Errorf("jellyfin_sessions = %s, want 1 active of 2 with TranscodeReasons", rawSess)
+	}
+
+	logRes, err := disp.Call(t.Context(), "jellyfin_transcode_log", map[string]any{
+		"query": "Knightfall", "since_minutes": 60,
+	})
+	if err != nil {
+		t.Fatalf("jellyfin_transcode_log: %v", err)
+	}
+	rawLog, _ := json.Marshal(logRes)
+	if !strings.Contains(string(rawLog), `"last_speed":"3.2x"`) {
+		t.Errorf("jellyfin_transcode_log = %s, want last_speed 3.2x", rawLog)
+	}
+}

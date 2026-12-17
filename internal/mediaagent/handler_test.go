@@ -295,6 +295,9 @@ func (allowAllOps) ListDir(string) (*mediaagentapi.ListDirResult, error) {
 func (allowAllOps) StuckReads() (*mediaagentapi.StuckReadsResult, error) {
 	return &mediaagentapi.StuckReadsResult{Readers: []mediaagentapi.StuckReader{}}, nil
 }
+func (allowAllOps) TranscodeLog(string, int) (*mediaagentapi.TranscodeLogResult, error) {
+	return &mediaagentapi.TranscodeLogResult{}, nil
+}
 
 type stuckReadsOps struct {
 	allowAllOps

@@ -34,6 +34,8 @@ const (
 	toolJellyfinPlayback     = "jellyfin_playback_info"
 	toolJellyfinListEpisodes = "jellyfin_list_episodes"
 	toolJellyfinScanStatus   = "jellyfin_scan_status"
+	toolJellyfinSessions     = "jellyfin_sessions"
+	toolJellyfinTranscodeLog = "jellyfin_transcode_log"
 	toolJellyfinLibraryScan  = "jellyfin_library_scan"
 	toolDDReadability        = "dd_readability_test"
 	toolProbeStreams         = "probe_streams"
@@ -203,14 +205,15 @@ func toolGroups() []toolGroup {
 	return []toolGroup{
 		{
 			names: []string{
-				toolJellyfinSearch, toolJellyfinPlayback, toolJellyfinListEpisodes, toolJellyfinScanStatus,
+				toolJellyfinSearch, toolJellyfinPlayback, toolJellyfinListEpisodes,
+				toolJellyfinScanStatus, toolJellyfinSessions,
 			},
 			build: jellyfinReadToolSpecs,
 		},
 		{
 			names: []string{
 				toolDDReadability, toolProbeStreams, toolGetTorrentState,
-				toolLokiQuery, toolListDirectory, toolGetDiskInfo,
+				toolLokiQuery, toolListDirectory, toolGetDiskInfo, toolJellyfinTranscodeLog,
 			},
 			build: hostReadToolSpecs,
 		},
@@ -263,6 +266,8 @@ func toolScopes() map[string]toolScope {
 		toolJellyfinPlayback:     scopePlayback | scopeSubtitles,
 		toolJellyfinListEpisodes: scopePlayback | scopeSubtitles,
 		toolJellyfinScanStatus:   scopePlayback,
+		toolJellyfinSessions:     scopePlayback,
+		toolJellyfinTranscodeLog: scopePlayback,
 		toolDDReadability:        scopePlayback | scopeSubtitles,
 		toolProbeStreams:         scopeSubtitles,
 		toolStreamAlignment:      scopeSubtitles,
@@ -440,6 +445,20 @@ func jellyfinReadToolSpecs() []toolSpec {
 			Risk:    riskRead,
 			Handler: (*Dispatcher).readJellyfinScanStatus,
 		},
+		{
+			Name: toolJellyfinSessions,
+			Def: &openai.FunctionDefinition{
+				Name: toolJellyfinSessions,
+				Description: "Inspect active Jellyfin playback sessions (RemoteEndPoint, PlayState, NowPlayingItem, " +
+					"and TranscodingInfo including TranscodeReasons, Bitrate, Framerate, CompletionPercentage, " +
+					"IsVideoDirect, IsAudioDirect). Useful during live buffering or quality-drop reports.",
+				Parameters: jsonSchema(map[string]any{
+					"include_idle": param("boolean", "Include idle sessions without a playing item (default false)"),
+				}, []string{}),
+			},
+			Risk:    riskRead,
+			Handler: (*Dispatcher).readJellyfinSessions,
+		},
 	}
 }
 
@@ -538,6 +557,27 @@ func hostReadToolSpecs() []toolSpec {
 			Risk:    riskRead,
 			Handler: (*Dispatcher).readDiskInfo,
 		},
+		jellyfinTranscodeLogSpec(),
+	}
+}
+
+func jellyfinTranscodeLogSpec() toolSpec {
+	return toolSpec{
+		Name: toolJellyfinTranscodeLog,
+		Def: &openai.FunctionDefinition{
+			Name: toolJellyfinTranscodeLog,
+			Description: "Read the newest Jellyfin FFmpeg.Transcode-*.log matching a filename or title on the media " +
+				"host. Returns the ffmpeg command line, last speed=, and tail progress lines when Loki lacks ffmpeg speed.",
+			Parameters: jsonSchema(map[string]any{
+				"query": param(
+					"string",
+					"Optional filename or title substring to match against transcode logs",
+				),
+				"since_minutes": param("integer", "Lookback window in minutes (default 120, max 1440)"),
+			}, []string{}),
+		},
+		Risk:    riskRead,
+		Handler: (*Dispatcher).readJellyfinTranscodeLog,
 	}
 }
 
@@ -1001,6 +1041,16 @@ func readToolMeta(name string) (toolSpec, bool) {
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinScanStatus,
 			Needs: needJellyfin, Scopes: scopePlayback,
 		}, true
+	case toolJellyfinSessions:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinSessions,
+			Needs: needJellyfin, Scopes: scopePlayback,
+		}, true
+	case toolJellyfinTranscodeLog:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinTranscodeLog,
+			Needs: needMediaAgent, Scopes: scopePlayback,
+		}, true
 	case toolDDReadability:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readDDReadability,
@@ -1355,6 +1405,31 @@ var (
 		"restart_jellyfin and jellyfin_library_scan are disabled for subtitle incidents: a subtitle defect is " +
 			"per-file and a service-wide action can't fix it; escalate with escalate_action=manual_investigation")
 )
+
+func (d *Dispatcher) readJellyfinSessions(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
+	sessions, err := d.Jellyfin.Sessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	includeIdle, _ := args["include_idle"].(bool)
+	filtered := make([]client.Session, 0, len(sessions))
+	for _, s := range sessions {
+		if includeIdle || s.NowPlayingItem != nil {
+			filtered = append(filtered, s)
+		}
+	}
+	return map[string]any{
+		"total_sessions": len(sessions),
+		"active_count":   len(filtered),
+		"sessions":       filtered,
+	}, nil
+}
+
+func (d *Dispatcher) readJellyfinTranscodeLog(ctx context.Context, _ *toolCall, args map[string]any) (any, error) {
+	query, _ := args["query"].(string)
+	since, _ := intArg(args, "since_minutes")
+	return d.MediaAgent.TranscodeLog(ctx, query, since)
+}
 
 func (d *Dispatcher) readDDReadability(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
 	filePath, _ := args[paramFilePath].(string)

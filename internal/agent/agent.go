@@ -171,6 +171,9 @@ const promptPlaybackStep5Logs = `Step 5 — Log review (always required).
   - When transcode.speed_min_x / speed_max_x is well above 1x, the server/GPU is keeping up
     easily; only diagnose a server transcode bottleneck when ffmpeg speed is below 1x or logs
     show hardware/encode errors.
+  - When Loki lacks ffmpeg speed= or active session details, call jellyfin_sessions (for active
+    playback/transcode state) or jellyfin_transcode_log (for the newest FFmpeg.Transcode-*.log
+    command line and progress tail).
 
 After the applicable steps, call complete_diagnosis.`
 
@@ -212,7 +215,9 @@ by whether the read errored.
       high-bitrate stream), report that Jellyfin proxy / local-network misconfiguration with
       escalate_action=manual_investigation and requires_approval=true — not a hardware limit.
     * Only diagnose server transcode bottleneck when ffmpeg speed is below 1x or logs show
-      hardware/encode errors.
+      hardware/encode errors. If Loki lacks ffmpeg speed= lines, call jellyfin_sessions (if
+      playback is active) or jellyfin_transcode_log to inspect live transcode state and ffmpeg
+      progress directly.
     * Otherwise say the mount is not the bottleneck and set escalate_action=manual_investigation
       with requires_approval=true rather than calling a decypharr action.
   - An EIO or not_found here is the same finding as for cant_play; follow those rules instead.

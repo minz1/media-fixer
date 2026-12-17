@@ -39,6 +39,15 @@ in {
         root here disables agent access to it.
       '';
     };
+
+    jellyfinLogDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/log/jellyfin";
+      description = ''
+        Directory containing Jellyfin FFmpeg.Transcode-*.log files served by
+        GET /transcode-log.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -49,7 +58,7 @@ in {
       wants = ["network-online.target"];
 
       serviceConfig = {
-        ExecStart = "${lib.getExe cfg.package} -addr ${cfg.addr} ${lib.concatMapStringsSep " " (m: "-disk-mount ${lib.escapeShellArg m}") cfg.diskMounts}";
+        ExecStart = "${lib.getExe cfg.package} -addr ${cfg.addr} -jellyfin-log-dir ${lib.escapeShellArg cfg.jellyfinLogDir} ${lib.concatMapStringsSep " " (m: "-disk-mount ${lib.escapeShellArg m}") cfg.diskMounts}";
         Restart = "on-failure";
         RestartSec = "5s";
 

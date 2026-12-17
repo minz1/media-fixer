@@ -62,6 +62,10 @@ func (s *stubOps) ProbeStreams(_ context.Context, path string) (*mediaagentapi.P
 	}, UnknownCodecIDs: []string{"S_TEXT/WEBVTT"}}, nil
 }
 
+func (s *stubOps) TranscodeLog(_ string, _ int) (*mediaagentapi.TranscodeLogResult, error) {
+	return &mediaagentapi.TranscodeLogResult{}, nil
+}
+
 func newTestPair(t *testing.T, ops mediaagent.Ops) *client.MediaAgentClient {
 	t.Helper()
 	h := mediaagent.NewHandler(ops, testAPIKey, slog.New(slog.DiscardHandler))

@@ -422,6 +422,8 @@ func TestA6_ThreeListsOneRegistry(t *testing.T) {
 		"jellyfin_playback_info":  agent.LiveTierRead,
 		"jellyfin_list_episodes":  agent.LiveTierRead,
 		"jellyfin_scan_status":    agent.LiveTierRead,
+		"jellyfin_sessions":       agent.LiveTierRead,
+		"jellyfin_transcode_log":  agent.LiveTierRead,
 		"dd_readability_test":     agent.LiveTierRead,
 		"probe_streams":           agent.LiveTierRead,
 		"stream_alignment":        agent.LiveTierRead,

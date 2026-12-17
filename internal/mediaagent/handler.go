@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ type Ops interface {
 	ListDir(path string) (*mediaagentapi.ListDirResult, error)
 	StuckReads() (*mediaagentapi.StuckReadsResult, error)
 	ProbeStreams(ctx context.Context, path string) (*mediaagentapi.ProbeResult, error)
+	TranscodeLog(query string, sinceMinutes int) (*mediaagentapi.TranscodeLogResult, error)
 }
 
 // NewHandler builds the media-agent HTTP router.
@@ -114,7 +116,28 @@ func NewHandler(ops Ops, apiKey string, log *slog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, result)
 	})
 
+	r.Get("/transcode-log", handleTranscodeLog(ops, log))
+
 	return r
+}
+
+func handleTranscodeLog(ops Ops, log *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		query := req.URL.Query().Get("query")
+		sinceMinutes := 0
+		if raw := req.URL.Query().Get("since_minutes"); raw != "" {
+			if n, convErr := strconv.Atoi(raw); convErr == nil {
+				sinceMinutes = n
+			}
+		}
+		result, err := ops.TranscodeLog(query, sinceMinutes)
+		if err != nil {
+			log.ErrorContext(req.Context(), "transcode log failed", "query", query, "error", err)
+			writeJSON(w, http.StatusInternalServerError, mediaagentapi.ErrorResponse{Error: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}
 }
 
 func bearerAuth(key string) func(http.Handler) http.Handler {
@@ -142,9 +165,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // RealOps executes actual OS operations.
 type RealOps struct {
-	mounts    []string
-	procRoot  string
-	ProbeUser string
+	mounts         []string
+	procRoot       string
+	ProbeUser      string
+	JellyfinLogDir string
 }
 
 // defaultMounts are the paths checked when no explicit mounts are provided.

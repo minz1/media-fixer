@@ -1,5 +1,7 @@
 package mediaagentapi
 
+import "time"
+
 // DDTestRequest is the body for POST /dd-test.
 type DDTestRequest struct {
 	Path string `json:"path"`
@@ -110,4 +112,14 @@ type ProbeResult struct {
 	UnknownCodecIDs []string      `json:"unknown_codec_ids,omitempty"`
 	Error           string        `json:"error,omitempty"`
 	NotFound        bool          `json:"not_found,omitempty"`
+}
+
+type TranscodeLogResult struct {
+	Found        bool      `json:"found"`
+	File         string    `json:"file,omitempty"`
+	ModTime      time.Time `json:"mod_time,omitzero"`
+	CommandLine  string    `json:"command_line,omitempty"`
+	ProgressTail []string  `json:"progress_tail,omitempty"`
+	LastSpeed    string    `json:"last_speed,omitempty"`
+	Error        string    `json:"error,omitempty"`
 }

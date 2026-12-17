@@ -472,3 +472,65 @@ func (c *JellyfinClient) ItemInfo(ctx context.Context, itemID string) (*ItemInfo
 	}
 	return &result.Items[0], nil
 }
+
+type Session struct {
+	ID              string                  `json:"Id"`
+	UserName        string                  `json:"UserName,omitempty"`
+	Client          string                  `json:"Client,omitempty"`
+	DeviceName      string                  `json:"DeviceName,omitempty"`
+	RemoteEndPoint  string                  `json:"RemoteEndPoint,omitempty"`
+	NowPlayingItem  *SessionItem            `json:"NowPlayingItem,omitempty"`
+	PlayState       *SessionPlayState       `json:"PlayState,omitempty"`
+	TranscodingInfo *SessionTranscodingInfo `json:"TranscodingInfo,omitempty"`
+}
+
+type SessionItem struct {
+	ID         string `json:"Id"`
+	Name       string `json:"Name"`
+	SeriesName string `json:"SeriesName,omitempty"`
+	Type       string `json:"Type,omitempty"`
+	Path       string `json:"Path,omitempty"`
+}
+
+type SessionPlayState struct {
+	PlayMethod    string `json:"PlayMethod,omitempty"`
+	IsPaused      bool   `json:"IsPaused,omitempty"`
+	PositionTicks int64  `json:"PositionTicks,omitempty"`
+	MediaSourceID string `json:"MediaSourceId,omitempty"`
+}
+
+type SessionTranscodingInfo struct {
+	AudioCodec           string   `json:"AudioCodec,omitempty"`
+	VideoCodec           string   `json:"VideoCodec,omitempty"`
+	Container            string   `json:"Container,omitempty"`
+	IsVideoDirect        bool     `json:"IsVideoDirect"`
+	IsAudioDirect        bool     `json:"IsAudioDirect"`
+	Bitrate              int      `json:"Bitrate,omitempty"`
+	Framerate            float64  `json:"Framerate,omitempty"`
+	CompletionPercentage float64  `json:"CompletionPercentage,omitempty"`
+	Width                int      `json:"Width,omitempty"`
+	Height               int      `json:"Height,omitempty"`
+	TranscodeReasons     []string `json:"TranscodeReasons,omitempty"`
+}
+
+func (c *JellyfinClient) Sessions(ctx context.Context) ([]Session, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/Sessions", nil)
+	if err != nil {
+		return nil, err
+	}
+	c.authorize(req)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("jellyfin sessions: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("jellyfin sessions: status %d", resp.StatusCode)
+	}
+	var sessions []Session
+	if decodeErr := json.NewDecoder(resp.Body).Decode(&sessions); decodeErr != nil {
+		return nil, fmt.Errorf("jellyfin sessions decode: %w", decodeErr)
+	}
+	return sessions, nil
+}
