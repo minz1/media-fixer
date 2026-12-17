@@ -27,12 +27,11 @@ func (d *DB) SearchHistory(ctx context.Context, incidentID string) (SearchHistor
 	if err != nil {
 		return out, err
 	}
-	out.NoReleaseDates = collectNoReleaseDates(events)
-	if len(out.NoReleaseDates) == 0 {
-		if inc, getErr := d.GetIncident(ctx, incidentID); getErr == nil &&
-			inc.Reason == string(lifecycle.ReasonNoRelease) {
-			out.NoReleaseDates = append(out.NoReleaseDates, inc.UpdatedAt.UTC())
-		}
+	inc, getErr := d.GetIncident(ctx, incidentID)
+	currentlyNoRelease := getErr == nil && inc.Reason == string(lifecycle.ReasonNoRelease)
+	out.NoReleaseDates = collectNoReleaseDates(events, currentlyNoRelease)
+	if len(out.NoReleaseDates) == 0 && currentlyNoRelease {
+		out.NoReleaseDates = append(out.NoReleaseDates, inc.UpdatedAt.UTC())
 	}
 	return out, nil
 }
@@ -58,7 +57,7 @@ func summarizeSearchActions(actions []*ActionLog) SearchHistory {
 	return out
 }
 
-func collectNoReleaseDates(events []*Event) []time.Time {
+func collectNoReleaseDates(events []*Event, allowLegacy bool) []time.Time {
 	var dates []time.Time
 	var prevStatus string
 	for _, ev := range events {
@@ -69,10 +68,9 @@ func collectNoReleaseDates(events []*Event) []time.Time {
 		if json.Unmarshal(ev.Payload, &p) != nil {
 			continue
 		}
-		isNoRelease := p.Reason == string(lifecycle.ReasonNoRelease) ||
-			(prevStatus == string(lifecycle.AwaitingDownload) &&
-				p.Status == string(lifecycle.ManualTestNeeded) && p.Reason == "")
-		if isNoRelease {
+		isLegacy := allowLegacy && prevStatus == string(lifecycle.AwaitingDownload) &&
+			p.Status == string(lifecycle.ManualTestNeeded) && p.Reason == ""
+		if p.Reason == string(lifecycle.ReasonNoRelease) || isLegacy {
 			dates = append(dates, ev.At.UTC())
 		}
 		prevStatus = p.Status

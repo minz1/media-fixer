@@ -93,9 +93,10 @@ func fakeMediaAgent(t *testing.T, dd mediaagentapi.DDTestResult) *client.MediaAg
 	return client.NewMediaAgent(srv.URL, "k")
 }
 
-func TestRemoveAndSearch_RequiresFreshDDReadabilityInRun(t *testing.T) {
-	t.Parallel()
-	const removeUnreadable = `{
+const (
+	sbS01E01Arg      = `{"file_path":"/mnt/decypharr/__all__/SpongeBob/SpongeBob.S01E01.mkv"}`
+	sbS02E01Arg      = `{"file_path":"/mnt/decypharr/__all__/SpongeBob/SpongeBob.S02E01.mkv"}`
+	removeUnreadable = `{
 		"root_cause": "dead debrid file",
 		"confidence": "high",
 		"primary_action": "remove_and_search",
@@ -111,7 +112,7 @@ func TestRemoveAndSearch_RequiresFreshDDReadabilityInRun(t *testing.T) {
 		},
 		"requires_approval": true
 	}`
-	const removeWrongContent = `{
+	removeWrongContent = `{
 		"root_cause": "wrong episode file",
 		"confidence": "high",
 		"primary_action": "remove_and_search",
@@ -127,6 +128,10 @@ func TestRemoveAndSearch_RequiresFreshDDReadabilityInRun(t *testing.T) {
 		},
 		"requires_approval": true
 	}`
+)
+
+func TestRemoveAndSearch_RequiresFreshDDReadabilityInRun(t *testing.T) {
+	t.Parallel()
 
 	t.Run("rejected_without_dd_then_accepted_after_failed_dd", func(t *testing.T) {
 		t.Parallel()
@@ -134,7 +139,7 @@ func TestRemoveAndSearch_RequiresFreshDDReadabilityInRun(t *testing.T) {
 		ag, database := newRunTestAgent(t, &scriptedLLM{
 			responses: []string{
 				toolCallResponse("complete_diagnosis", removeUnreadable),
-				toolCallResponse("dd_readability_test", `{"file_path":"/mnt/decypharr/__all__/sb/s02e01.mkv"}`),
+				toolCallResponse("dd_readability_test", sbS02E01Arg),
 				toolCallResponse("complete_diagnosis", removeUnreadable),
 			},
 		}, func(d *agent.Dispatcher) {
@@ -160,7 +165,7 @@ func TestRemoveAndSearch_RequiresFreshDDReadabilityInRun(t *testing.T) {
 		ma := fakeMediaAgent(t, mediaagentapi.DDTestResult{BytesRead: 104857600, SpeedMBs: 80})
 		ag, database := newRunTestAgent(t, &scriptedLLM{
 			responses: []string{
-				toolCallResponse("dd_readability_test", `{"file_path":"/mnt/decypharr/__all__/sb/s02e01.mkv"}`),
+				toolCallResponse("dd_readability_test", sbS02E01Arg),
 				toolCallResponse("complete_diagnosis", removeUnreadable),
 				toolCallResponse("complete_diagnosis", removeWrongContent),
 			},
@@ -202,4 +207,29 @@ func TestRemoveAndSearch_RequiresFreshDDReadabilityInRun(t *testing.T) {
 			t.Fatalf("stuck_read exit = %s finding=%+v err=%v", exit.State, exit.Finding, exit.Err)
 		}
 	})
+}
+
+func TestRemoveAndSearch_RejectsWrongEpisodeProbe(t *testing.T) {
+	t.Parallel()
+	ma := fakeMediaAgent(t, mediaagentapi.DDTestResult{BytesRead: 0, Error: "input/output error"})
+	ag, database := newRunTestAgent(t, &scriptedLLM{
+		responses: []string{
+			toolCallResponse("dd_readability_test", sbS01E01Arg),
+			toolCallResponse("complete_diagnosis", removeUnreadable),
+			toolCallResponse("dd_readability_test", sbS02E01Arg),
+			toolCallResponse("complete_diagnosis", removeUnreadable),
+		},
+	}, func(d *agent.Dispatcher) {
+		d.MediaAgent = ma
+	})
+	inc := seedRunIncident(t, database)
+	g := newRecGate(database, inc)
+	exit := ag.Run(context.Background(), inc, nil, g)
+	if exit.State != agent.RunConcluded || exit.Finding == nil {
+		t.Fatalf("exit %s: %v", exit.State, exit.Err)
+	}
+	replies := toolReplies(exit.Conversation)
+	if len(replies) < 4 || !strings.Contains(replies[1], "dd_readability_test") {
+		t.Errorf("second reply = %v, want rejection when only S01E01 was probed for S02E01 target", replies)
+	}
 }

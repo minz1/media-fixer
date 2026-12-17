@@ -1038,14 +1038,110 @@ func (a *Agent) validateRemoveFreshEvidence(
 	if a.disp == nil || !a.disp.MediaAgent.Configured() {
 		return nil
 	}
-	if !obs.DDProbed {
+	probed, unreadable := matchRemoveDDProbe(obs, result.EscalateParams)
+	if !probed {
 		return &diagnosisRejectedError{err: errRemoveNeedsFreshDD, parsed: true, result: *result}
 	}
 	if reason, _ := result.EscalateParams[paramReason].(string); reason == client.ReplaceReasonUnreadable &&
-		!obs.Unreadable {
+		!unreadable {
 		return &diagnosisRejectedError{err: errRemoveReadableFile, parsed: true, result: *result}
 	}
 	return nil
+}
+
+func matchRemoveDDProbe(obs *runObservations, params map[string]any) (bool, bool) {
+	if obs == nil || !obs.DDProbed {
+		return false, false
+	}
+	if len(obs.DDProbes) == 0 {
+		return true, obs.Unreadable
+	}
+	var matched, unreadable bool
+	for path, bad := range obs.DDProbes {
+		if pathMatchesRemoveTarget(path, params) {
+			matched = true
+			if bad {
+				unreadable = true
+			}
+		}
+	}
+	return matched, unreadable
+}
+
+func pathMatchesRemoveTarget(path string, params map[string]any) bool {
+	if len(params) == 0 {
+		return true
+	}
+	title, _ := params[paramTitle].(string)
+	if !pathMatchesTitleTokens(path, title) {
+		return false
+	}
+	mediaType, _ := params[paramMediaType].(string)
+	if mediaType != client.ReplaceMediaTV {
+		return true
+	}
+	season := intArgOrSentinel(params, paramSeason)
+	episode := intArgOrSentinel(params, paramEpisode)
+	if season < 0 {
+		return true
+	}
+	pathEp := db.EpisodeKey(path, "")
+	if pathEp == "" {
+		return true
+	}
+	if episode >= 0 {
+		want := fmt.Sprintf("s%de%d", season, episode)
+		return pathEp == want
+	}
+	return strings.HasPrefix(pathEp, fmt.Sprintf("s%de", season))
+}
+
+func pathMatchesTitleTokens(path, title string) bool {
+	normPath := normalizeAlnum(path)
+	if normPath == "" {
+		return true
+	}
+	tokens := titleTokens(title)
+	if len(tokens) == 0 {
+		return true
+	}
+	for _, tok := range tokens {
+		if !strings.Contains(normPath, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func titleTokens(s string) []string {
+	const minTokenLen = 3
+	var out []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() >= minTokenLen {
+			out = append(out, cur.String())
+		}
+		cur.Reset()
+	}
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+func normalizeAlnum(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (a *Agent) executeRead(

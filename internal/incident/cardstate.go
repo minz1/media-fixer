@@ -178,12 +178,20 @@ func (s *Service) foldedCardFields(ctx context.Context, id string) []card.Field 
 	latest := reps[len(reps)-1]
 	val := fmt.Sprintf("%d additional report(s); latest by %s", len(reps), latest.Reporter)
 	if d := strings.TrimSpace(latest.Details); d != "" {
-		if len(d) > maxFoldedDetailClip {
-			d = d[:maxFoldedDetailClip] + "…"
-		}
-		val += ": " + d
+		val += ": " + clipRunes(d, maxFoldedDetailClip)
 	}
 	return []card.Field{{Name: "Reports", Value: val}}
+}
+
+func clipRunes(s string, maxRunes int) string {
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i] + "…"
+		}
+		n++
+	}
+	return s
 }
 
 func statusLine(st db.IncidentStatus) string {

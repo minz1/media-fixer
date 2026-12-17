@@ -28,6 +28,7 @@ type runObservations struct {
 	BazarrResync *BazarrResyncResult
 	DDProbed     bool
 	Unreadable   bool
+	DDProbes     map[string]bool
 }
 
 func (o *runObservations) recordRead(tool string, args map[string]any, result any) {
@@ -49,15 +50,23 @@ func (o *runObservations) recordRead(tool string, args map[string]any, result an
 		}
 	case toolDDReadability:
 		if dd, ok := result.(*mediaagentapi.DDTestResult); ok && dd != nil {
-			o.recordDD(dd)
+			path, _ := args[paramFilePath].(string)
+			o.recordDD(path, dd)
 		}
 	}
 }
 
-func (o *runObservations) recordDD(dd *mediaagentapi.DDTestResult) {
+func (o *runObservations) recordDD(path string, dd *mediaagentapi.DDTestResult) {
 	o.DDProbed = true
-	if dd.Error != "" || dd.NotFound || dd.BytesRead == 0 {
+	unreadable := dd.Error != "" || dd.NotFound || dd.BytesRead == 0
+	if unreadable {
 		o.Unreadable = true
+	}
+	if path != "" {
+		if o.DDProbes == nil {
+			o.DDProbes = map[string]bool{}
+		}
+		o.DDProbes[path] = o.DDProbes[path] || unreadable
 	}
 }
 
@@ -80,6 +89,7 @@ func (o *runObservations) recordWrite(tool string, result any) {
 type seedToolCall struct {
 	name   string
 	itemID string
+	path   string
 }
 
 func (o *runObservations) hydrateFromSeed(seed []openai.ChatCompletionMessage) {
@@ -104,7 +114,12 @@ func (*runObservations) indexSeedCall(calls map[string]seedToolCall, tc openai.T
 		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
 		id, _ := args[paramItemID].(string)
 		calls[tc.ID] = seedToolCall{name: toolStreamAlignment, itemID: id}
-	case toolBazarrSearch, toolBazarrResync, toolDDReadability:
+	case toolDDReadability:
+		var args map[string]any
+		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
+		path, _ := args[paramFilePath].(string)
+		calls[tc.ID] = seedToolCall{name: toolDDReadability, path: path}
+	case toolBazarrSearch, toolBazarrResync:
 		calls[tc.ID] = seedToolCall{name: tc.Function.Name}
 	}
 }
@@ -113,7 +128,7 @@ func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
 	if sc.name == toolDDReadability {
 		var dd mediaagentapi.DDTestResult
 		if json.Unmarshal([]byte(content), &dd) == nil {
-			o.recordDD(&dd)
+			o.recordDD(sc.path, &dd)
 		}
 		return
 	}
@@ -196,10 +211,14 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 	var obs *baselineObs
 	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title)
 	if obs != nil && obs.ddProbed {
-		l.obs.DDProbed = true
-		if l.preFix != nil && (l.preFix.DDError != "" || obs.ddNotFound || l.preFix.DDBytesRead == 0) {
-			l.obs.Unreadable = true
+		dd := &mediaagentapi.DDTestResult{NotFound: obs.ddNotFound}
+		path := ""
+		if l.preFix != nil {
+			path = l.preFix.Path
+			dd.BytesRead = l.preFix.DDBytesRead
+			dd.Error = l.preFix.DDError
 		}
+		l.obs.recordDD(path, dd)
 	}
 	l.tools = a.toolDefsFor(inc.What)
 	l.messages = a.initMessages(ctx, inc, seed, obs)
