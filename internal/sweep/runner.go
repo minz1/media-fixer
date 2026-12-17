@@ -276,7 +276,7 @@ func (x *run) sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	x.queued = QueuedEpisodes(queue)
+	x.updateQueued(queue)
 	var active []client.Series
 	if x.sc.series != nil {
 		active = []client.Series{*x.sc.series}
@@ -522,6 +522,18 @@ func (x *run) keepLookup(ctx context.Context, item db.SweepItem, err error) erro
 	return errors.Join(err, x.addItem(context.WithoutCancel(ctx), &item))
 }
 
+func (x *run) updateQueued(queue []client.QueueDetail) {
+	prev := x.queued
+	next := QueuedEpisodes(queue)
+	for seriesID, eps := range x.episodes {
+		if slices.ContainsFunc(eps, func(e client.Episode) bool { return prev[e.ID] && !next[e.ID] }) {
+			delete(x.episodes, seriesID)
+			delete(x.seasonMiss, seriesID)
+		}
+	}
+	x.queued = next
+}
+
 func (x *run) episodePass(ctx context.Context, series []client.Series) error {
 	if x.s.MaxSearches == 0 {
 		return nil
@@ -531,7 +543,7 @@ func (x *run) episodePass(ctx context.Context, series []client.Series) error {
 	if err != nil {
 		return err
 	}
-	x.queued = QueuedEpisodes(queue)
+	x.updateQueued(queue)
 	var first, batches []searchBatch
 	for _, s := range series {
 		missing, merr := x.missing(ctx, s)

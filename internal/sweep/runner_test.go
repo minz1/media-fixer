@@ -1103,3 +1103,42 @@ func TestRun_DryRunKeepsEpisodeCacheAcrossPasses(t *testing.T) {
 		t.Errorf("dry-run episode fetches = %d, want 1", got)
 	}
 }
+
+func TestRun_InvalidatesEpisodeCacheWhenQueuedEpisodeLeavesQueue(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	fetches := instrumentEpisodeFetches(t, h)
+
+	h.fake.addSeries(1, "QueuedShow", missingEps(1, 1, 11)...)
+	h.fake.addSeries(2, "IdleShow", missingEps(2, 1, 21, 22)...)
+	h.fake.mu.Lock()
+	h.fake.queue = []client.QueueDetail{{ID: 1, SeriesID: 1, EpisodeID: 11}}
+	h.fake.mu.Unlock()
+
+	var imported sync.Once
+	h.fake.beforeLookup = func() {
+		imported.Do(func() {
+			h.fake.mu.Lock()
+			h.fake.episodes[1][0].HasFile = true
+			h.fake.queue = nil
+			h.fake.mu.Unlock()
+		})
+	}
+
+	s := settings()
+	s.MaxSearches = 20
+	run := h.run(t, false, s)
+	if run.Status != "done" {
+		t.Fatalf("status = %s (%s)", run.Status, run.Reason)
+	}
+	if got := fetches(1); got != 2 {
+		t.Errorf("series 1 episode fetches = %d, want 2 after queue departure", got)
+	}
+	if got := fetches(2); got != 1 {
+		t.Errorf("series 2 episode fetches = %d, want 1 (unchanged cache hit)", got)
+	}
+	cmds := h.fake.commands()
+	if len(cmds) != 1 || !slices.Equal(cmds[0], []int{21, 22}) {
+		t.Errorf("commands = %v, want only [[21 22]] (imported ep 11 must not be searched)", cmds)
+	}
+}
