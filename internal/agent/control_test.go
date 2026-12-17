@@ -183,6 +183,11 @@ func TestControlReviewer_CompactBundleExcludesSystemPromptAndBoundsToolPayloads(
 			ratio, len(rawConvBytes), len(userMsg), minExpectedReductionRatio)
 	}
 
+	assertControlBundleContents(t, userMsg)
+}
+
+func assertControlBundleContents(t *testing.T, userMsg string) {
+	t.Helper()
 	jsonPart, _, found := strings.Cut(userMsg, "\n\n")
 	if !found {
 		t.Fatalf("unexpected user message layout: %q", userMsg)

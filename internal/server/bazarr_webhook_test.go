@@ -143,7 +143,7 @@ func (*resyncWakeAgent) BuildSummarySeed(
 	return nil
 }
 func (*resyncWakeAgent) PlanEscalation(context.Context, *agent.DiagnosticResult, string) (any, error) {
-	return nil, nil
+	return struct{}{}, nil
 }
 func (*resyncWakeAgent) OperationFor(
 	operation.Subject, *agent.DiagnosticResult, []byte,

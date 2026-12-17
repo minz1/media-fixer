@@ -306,21 +306,9 @@ func (s *Service) evaluateDiagnosis(
 		return diagnosisOutcome{done: true}
 	}
 
-	proposal := controlProposal(result, riskReason, s.actionHistorySummary(ctx, inc.ID))
-	mediaType, _ := result.EscalateParams["media_type"].(string)
-	verdict, verdictErr := s.control.Review(ctx, agent.ControlReviewInput{
-		IncidentID:      inc.ID,
-		What:            inc.What,
-		Title:           inc.Title,
-		MediaType:       mediaType,
-		UserDescription: inc.Details,
-		JellyfinItemID:  inc.JellyfinItemID,
-		Proposal:        proposal,
-		Diagnosis:       result,
-		RiskReason:      riskReason,
-		ActionHistory:   s.actionHistoryLines(ctx, inc.ID),
-		Conversation:    conversation,
-	})
+	verdict, verdictErr := s.control.Review(
+		ctx, s.buildControlReviewInput(ctx, inc, result, riskReason, conversation),
+	)
 	if verdictErr != nil && ctx.Err() != nil {
 		return diagnosisOutcome{done: true}
 	}
@@ -393,6 +381,30 @@ func (s *Service) evaluateDiagnosis(
 	// Unreachable: ControlVerdict.Verdict is validated by ControlReviewer.Review
 	// to one of the three cases above before it can ever be returned.
 	return diagnosisOutcome{done: true}
+}
+
+func (s *Service) buildControlReviewInput(
+	ctx context.Context,
+	inc *db.Incident,
+	result *agent.DiagnosticResult,
+	riskReason string,
+	conversation []openai.ChatCompletionMessage,
+) agent.ControlReviewInput {
+	proposal := controlProposal(result, riskReason, s.actionHistorySummary(ctx, inc.ID))
+	mediaType, _ := result.EscalateParams["media_type"].(string)
+	return agent.ControlReviewInput{
+		IncidentID:      inc.ID,
+		What:            inc.What,
+		Title:           inc.Title,
+		MediaType:       mediaType,
+		UserDescription: inc.Details,
+		JellyfinItemID:  inc.JellyfinItemID,
+		Proposal:        proposal,
+		Diagnosis:       result,
+		RiskReason:      riskReason,
+		ActionHistory:   s.actionHistoryLines(ctx, inc.ID),
+		Conversation:    conversation,
+	}
 }
 
 // reviewRiskReason reports why an otherwise-autonomous diagnosis (one the
