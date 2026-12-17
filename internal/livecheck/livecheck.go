@@ -84,21 +84,30 @@ func New(disp *agent.Dispatcher, opts Options) *Runner {
 	return &Runner{disp: disp, opts: opts}
 }
 
-// Run discovers fixtures, then runs every registered check (subject to
-// Options), and returns the full report.
 func (r *Runner) Run(ctx context.Context) *Report {
 	start := time.Now()
 	report := &Report{StartedAt: start, Options: r.opts}
 
-	fx := discoverFixtures(ctx, r.disp, r.opts.FixtureOverrides)
-	report.Fixtures = fx
-	report.Env = runEnvChecks(ctx, r.disp)
-
 	only := toSet(r.opts.Only)
+	var selected []checkSpec
+	var need fixtureNeed
 	for _, spec := range checkRegistry() {
 		if len(only) > 0 && !only[spec.Tool] {
 			continue
 		}
+		selected = append(selected, spec)
+		if r.willRun(spec) {
+			need |= spec.fixtures
+		}
+	}
+
+	fx := discoverFixtures(ctx, r.disp, r.opts.FixtureOverrides, need)
+	report.Fixtures = fx
+	if len(only) == 0 {
+		report.Env = runEnvChecks(ctx, r.disp)
+	}
+
+	for _, spec := range selected {
 		report.Results = append(report.Results, r.runOne(ctx, spec, &fx))
 	}
 
@@ -110,10 +119,26 @@ func (r *Runner) Run(ctx context.Context) *Report {
 	return report
 }
 
-// runOne executes a single check, honoring the write/disruptive gates and
-// timing the call.
+func (r *Runner) willRun(spec checkSpec) bool {
+	tier := spec.Tier
+	if tier == "" {
+		tier, _ = agent.LiveTierOf(spec.Tool)
+	}
+	if tier == agent.LiveTierWrite && !r.opts.AllowWrite {
+		return false
+	}
+	if tier == agent.LiveTierDisruptive && !r.opts.AllowDisruptive {
+		return false
+	}
+	_, state := agent.NeedOf(r.disp, spec.Tool)
+	return state == agent.NeedMet
+}
+
 func (r *Runner) runOne(ctx context.Context, spec checkSpec, fx *Fixtures) Result {
-	tier, _ := agent.LiveTierOf(spec.Tool)
+	tier := spec.Tier
+	if tier == "" {
+		tier, _ = agent.LiveTierOf(spec.Tool)
+	}
 	if tier == agent.LiveTierWrite && !r.opts.AllowWrite {
 		return Result{Tool: spec.Tool, Risk: string(tier), Status: StatusSkipped, Detail: "needs -write"}
 	}

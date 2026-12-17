@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/minz1/mediafixer/internal/agent"
@@ -373,5 +374,127 @@ func TestDiscoverTorrentNames_AllBadRecordsANote(t *testing.T) {
 	}
 	if !slices.ContainsFunc(fx.Notes, func(n string) bool { return strings.Contains(n, "bad") }) {
 		t.Errorf("notes %q do not mention bad entries", fx.Notes)
+	}
+}
+
+func TestRunner_OnlyScopesFixtureDiscovery(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		opts           livecheck.Options
+		wantPrefixes   []string
+		forbidPrefixes []string
+	}{
+		{
+			name:           "loki_query probes only loki",
+			opts:           livecheck.Options{Only: []string{"loki_query"}},
+			wantPrefixes:   []string{"/loki/"},
+			forbidPrefixes: []string{"/sonarr/", "/radarr/", "/jellyfin/", "/decypharr/", "/mediaagent/"},
+		},
+		{
+			name:           "sonarr_rescan probes only sonarr",
+			opts:           livecheck.Options{AllowWrite: true, Only: []string{"sonarr_rescan"}},
+			wantPrefixes:   []string{"/sonarr/"},
+			forbidPrefixes: []string{"/radarr/", "/jellyfin/", "/decypharr/", "/mediaagent/", "/loki/"},
+		},
+		{
+			name:           "radarr_rescan probes only radarr",
+			opts:           livecheck.Options{AllowWrite: true, Only: []string{"radarr_rescan"}},
+			wantPrefixes:   []string{"/radarr/"},
+			forbidPrefixes: []string{"/sonarr/", "/jellyfin/", "/decypharr/", "/mediaagent/", "/loki/"},
+		},
+		{
+			name:         "get_torrent_state probes only decypharr torrents",
+			opts:         livecheck.Options{Only: []string{"get_torrent_state"}},
+			wantPrefixes: []string{"/decypharr/api/torrents"},
+			forbidPrefixes: []string{
+				"/sonarr/", "/radarr/", "/jellyfin/", "/mediaagent/", "/loki/", "/decypharr/api/repair/",
+			},
+		},
+		{
+			name:           "skipped write check skips fixture discovery",
+			opts:           livecheck.Options{Only: []string{"decypharr_recheck"}},
+			forbidPrefixes: []string{"/sonarr/", "/radarr/", "/jellyfin/", "/decypharr/", "/mediaagent/", "/loki/"},
+		},
+		{
+			name:         "decypharr_recheck probes only repair endpoints",
+			opts:         livecheck.Options{AllowWrite: true, Only: []string{"decypharr_recheck"}},
+			wantPrefixes: []string{"/decypharr/api/repair/health"},
+			forbidPrefixes: []string{
+				"/sonarr/", "/radarr/", "/jellyfin/", "/mediaagent/", "/loki/", "/decypharr/api/torrents",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var paths []string
+			mux := http.NewServeMux()
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths = append(paths, r.URL.Path)
+				mu.Unlock()
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/sonarr/api/v3/series"):
+					_ = json.NewEncoder(w).Encode([]client.Series{{ID: 7, Title: "The Boys"}})
+				case strings.HasPrefix(r.URL.Path, "/sonarr/api/v3/command"):
+					_ = json.NewEncoder(w).Encode(map[string]int{"id": 1})
+				case strings.HasPrefix(r.URL.Path, "/radarr/api/v3/movie"):
+					_ = json.NewEncoder(w).Encode([]client.Movie{{ID: 9, Title: "Dune"}})
+				case strings.HasPrefix(r.URL.Path, "/radarr/api/v3/command"):
+					_ = json.NewEncoder(w).Encode(map[string]int{"id": 2})
+				case strings.HasPrefix(r.URL.Path, "/decypharr/api/torrents"):
+					_ = json.NewEncoder(w).Encode(client.TorrentListResponse{
+						Torrents: []*client.TorrentEntry{{Name: "Good.Show.S01"}},
+						Total:    1,
+					})
+				case strings.HasPrefix(r.URL.Path, "/decypharr/api/repair/health"):
+					_, _ = w.Write([]byte(`[{"entry_name":"Entry.One"}]`))
+				case strings.HasPrefix(r.URL.Path, "/decypharr/api/repair/"):
+					_, _ = w.Write([]byte(`{"status":"ok"}`))
+				case strings.HasPrefix(r.URL.Path, "/loki/"):
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"result": []any{}}})
+				default:
+					_, _ = w.Write([]byte(`{}`))
+				}
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			loki, err := client.NewLoki(srv.URL+"/loki", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			disp := &agent.Dispatcher{
+				Sonarr:     client.NewArr(srv.URL+"/sonarr", "k"),
+				Radarr:     client.NewArr(srv.URL+"/radarr", "k"),
+				Decypharr:  client.NewDecypharr(srv.URL+"/decypharr", "k"),
+				Jellyfin:   client.NewJellyfin(srv.URL+"/jellyfin", "k"),
+				MediaAgent: client.NewMediaAgent(srv.URL+"/mediaagent", "k"),
+				Loki:       loki,
+			}
+
+			report := livecheck.New(disp, tc.opts).Run(t.Context())
+			if len(report.Results) != len(tc.opts.Only) {
+				t.Fatalf("results = %d, want %d", len(report.Results), len(tc.opts.Only))
+			}
+
+			mu.Lock()
+			gotPaths := slices.Clone(paths)
+			mu.Unlock()
+
+			for _, want := range tc.wantPrefixes {
+				if !slices.ContainsFunc(gotPaths, func(p string) bool { return strings.HasPrefix(p, want) }) {
+					t.Errorf("expected request with prefix %q, got %v", want, gotPaths)
+				}
+			}
+			for _, forbid := range tc.forbidPrefixes {
+				if slices.ContainsFunc(gotPaths, func(p string) bool { return strings.HasPrefix(p, forbid) }) {
+					t.Errorf("unexpected request with forbidden prefix %q in %v", forbid, gotPaths)
+				}
+			}
+		})
 	}
 }

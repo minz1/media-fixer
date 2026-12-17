@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,15 +153,14 @@ func (s *Scheduler) CardRenderer() card.Renderer {
 		if !ok {
 			return card.Rendering{Outcome: card.Gone}, nil
 		}
-		rows, err := s.d.ListStuck(ctx, string(app))
+		row, found, err := s.d.GetStuck(ctx, string(app), parts[2])
 		if err != nil {
 			return card.Rendering{}, err
 		}
-		i := slices.IndexFunc(rows, func(r db.StuckRow) bool { return strings.EqualFold(r.DownloadID, parts[2]) })
-		if i < 0 {
+		if !found {
 			return card.Rendered(card.Update{Status: goneLine}), nil
 		}
-		return s.renderRow(ctx, fromRow(rows[i]))
+		return s.renderRow(ctx, fromRow(row))
 	}
 }
 

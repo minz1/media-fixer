@@ -58,7 +58,21 @@ func KeepSearchingSpan(days int) string {
 	return fmt.Sprintf("%d days", days)
 }
 
+type EpisodeRef struct {
+	Season  int
+	Episode int
+}
+
 func (s *Service) ArmSonarrDownloadWake(ctx context.Context, mediaType, title string, season, episode int) error {
+	return s.ArmSonarrDownloadWakeBatch(ctx, mediaType, title, []EpisodeRef{{Season: season, Episode: episode}})
+}
+
+func (s *Service) ArmSonarrDownloadWakeBatch(
+	ctx context.Context, mediaType, title string, episodes []EpisodeRef,
+) error {
+	if len(episodes) == 0 {
+		return nil
+	}
 	incs, err := s.db.FindByStatus(ctx, lifecycle.AwaitingDownload)
 	if err != nil {
 		return err
@@ -69,9 +83,7 @@ func (s *Service) ArmSonarrDownloadWake(ctx context.Context, mediaType, title st
 			s.log.ErrorContext(ctx, "sonarr wake: load incident", "incident", inc.ID, "error", loadErr)
 			continue
 		}
-		d := snap.Download
-		if d == nil || d.MediaType != mediaType || !strings.EqualFold(d.Title, title) ||
-			(d.Season >= 0 && d.Season != season) || (d.Episode >= 0 && d.Episode != episode) {
+		if !downloadMatchesAny(snap.Download, mediaType, title, episodes) {
 			continue
 		}
 		s.scheduleCheckEarlier(inc.ID, lifecycle.Effect{
@@ -83,4 +95,16 @@ func (s *Service) ArmSonarrDownloadWake(ctx context.Context, mediaType, title st
 		})
 	}
 	return nil
+}
+
+func downloadMatchesAny(d *lifecycle.Download, mediaType, title string, episodes []EpisodeRef) bool {
+	if d == nil || d.MediaType != mediaType || !strings.EqualFold(d.Title, title) {
+		return false
+	}
+	for _, ep := range episodes {
+		if (d.Season < 0 || d.Season == ep.Season) && (d.Episode < 0 || d.Episode == ep.Episode) {
+			return true
+		}
+	}
+	return false
 }

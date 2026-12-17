@@ -107,6 +107,7 @@ type run struct {
 	attempted  map[string]bool
 	looked     map[string]bool
 	seasonMiss map[int]map[int]int
+	episodes   map[int][]client.Episode
 	tried      map[string]bool
 	handled    map[int]bool
 	imported   []string
@@ -171,7 +172,8 @@ func (r *Runner) runScoped(ctx context.Context, trigger string, dry bool, s Sett
 	x := &run{
 		Runner: r, id: id, dry: dry, s: s, sc: sc, tried: map[string]bool{}, handled: map[int]bool{}, start: start,
 		burst: map[string]bool{}, attempted: map[string]bool{}, looked: map[string]bool{},
-		seasonMiss: map[int]map[int]int{}, refreshed: start, wake: make(chan struct{}, 1),
+		seasonMiss: map[int]map[int]int{}, episodes: map[int][]client.Episode{},
+		refreshed: start, wake: make(chan struct{}, 1),
 		c: db.SweepCounts{MaxGrabs: s.MaxGrabs, MaxLookups: s.MaxLookups, MaxSearches: s.MaxSearches},
 	}
 	r.wake.Store(&x.wake)
@@ -353,11 +355,16 @@ func (x *run) packRound(ctx context.Context, series []client.Series, burst bool)
 }
 
 func (x *run) missing(ctx context.Context, s client.Series) ([]client.Episode, error) {
-	eps, err := retry(ctx, x, false, func() ([]client.Episode, error) {
-		return x.Sonarr.GetEpisodes(ctx, s.ID, -1)
-	})
-	if err != nil {
-		return nil, err
+	eps, cached := x.episodes[s.ID]
+	if !cached {
+		var err error
+		eps, err = retry(ctx, x, false, func() ([]client.Episode, error) {
+			return x.Sonarr.GetEpisodes(ctx, s.ID, -1)
+		})
+		if err != nil {
+			return nil, err
+		}
+		x.episodes[s.ID] = eps
 	}
 	if _, ok := x.seasonMiss[s.ID]; !ok {
 		x.seasonMiss[s.ID] = seasonCounts(Missing(eps, nil, x.Now()))
@@ -630,6 +637,7 @@ func (x *run) search(ctx context.Context, b searchBatch) error {
 		x.logger().WarnContext(ctx, "sweep episode search failed", "target", item.Target, "err", err)
 		return x.DB.UpdateSweepItem(ctx, item.ID, sweepstate.Searched, sweepstate.ItemFailed, "")
 	}
+	delete(x.episodes, b.series.ID)
 	err = x.waitCommand(ctx, cmdID)
 	x.lastSearch = x.Now()
 	return err
@@ -808,6 +816,7 @@ func (x *run) grab(ctx context.Context, item db.SweepItem, rel client.Release) (
 			return false, x.refuse(ctx, item.ID, rel, perr)
 		}
 	}
+	delete(x.episodes, item.SeriesID)
 	result, dlID, err := x.wait(ctx, rel.Title, dlID, since)
 	if err != nil {
 		return false, err

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/agent"
@@ -38,70 +39,97 @@ const defaultLokiMinutesBack = 30
 type checkFunc func(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures, opts Options) Result
 
 type checkSpec struct {
-	Tool string
-	Run  checkFunc
+	Tool     string
+	Tier     agent.LiveTier
+	Run      checkFunc
+	fixtures fixtureNeed
 }
 
-// checkRegistry lists every check the live-check suite knows how to run.
-// coverage_test.go verifies this covers every non-control tool in
-// agent.ToolNames() — adding a tool to the agent's registry without adding a
-// check here fails the build.
+type checkDef struct {
+	run      checkFunc
+	fixtures fixtureNeed
+}
+
+func tierOrder(t agent.LiveTier) int {
+	order := []agent.LiveTier{
+		agent.LiveTierRead,
+		agent.LiveTierWrite,
+		agent.LiveTierDisruptive,
+		agent.LiveTierPreview,
+	}
+	if i := slices.Index(order, t); i >= 0 {
+		return i
+	}
+	return len(order)
+}
+
 func checkRegistry() []checkSpec {
-	specs := readCheckSpecs()
-	specs = append(specs, writeCheckSpecs()...)
-	specs = append(specs, disruptiveCheckSpecs()...)
-	specs = append(specs, approvalCheckSpecs()...)
+	defs := checkDefs()
+	seen := make(map[string]bool, len(defs))
+	specs := make([]checkSpec, 0, len(defs))
+	for _, name := range agent.ToolNames() {
+		if agent.ExcludedFromLiveCheck(name) {
+			continue
+		}
+		def, ok := defs[name]
+		if !ok {
+			continue
+		}
+		tier, _ := agent.LiveTierOf(name)
+		specs = append(specs, checkSpec{Tool: name, Tier: tier, Run: def.run, fixtures: def.fixtures})
+		seen[name] = true
+	}
+	slices.SortStableFunc(specs, func(a, b checkSpec) int {
+		return tierOrder(a.Tier) - tierOrder(b.Tier)
+	})
+	var extras []string
+	for name := range defs {
+		if !seen[name] {
+			extras = append(extras, name)
+		}
+	}
+	slices.Sort(extras)
+	for _, name := range extras {
+		def := defs[name]
+		tier, _ := agent.LiveTierOf(name)
+		specs = append(specs, checkSpec{Tool: name, Tier: tier, Run: def.run, fixtures: def.fixtures})
+	}
 	return specs
 }
 
-func readCheckSpecs() []checkSpec {
-	return []checkSpec{
-		{Tool: "jellyfin_search", Run: checkJellyfinSearch},
-		{Tool: "jellyfin_playback_info", Run: checkJellyfinPlayback},
-		{Tool: "jellyfin_list_episodes", Run: checkJellyfinListEpisodes},
-		{Tool: "jellyfin_scan_status", Run: checkJellyfinScanStatus},
-		{Tool: "dd_readability_test", Run: checkDDReadability},
-		{Tool: "probe_streams", Run: checkProbeStreams},
-		{Tool: "stream_alignment", Run: checkStreamAlignment},
-		{Tool: "list_alternatives", Run: checkListAlternatives},
-		{Tool: "subtitle_extract_test", Run: checkSubtitleExtractTest},
-		{Tool: "get_torrent_state", Run: checkGetTorrentState},
-		{Tool: "loki_query", Run: checkLokiQuery},
-		{Tool: "list_directory", Run: checkListDirectory},
-		{Tool: "get_disk_info", Run: checkGetDiskInfo},
-		{Tool: "get_repair_status", Run: checkRepairStatus},
-		{Tool: "get_repair_health", Run: checkRepairHealth},
-		{Tool: "arr_media_status", Run: checkArrMediaStatus},
-		{Tool: "arr_grab_history", Run: checkArrGrabHistory},
-	}
-}
-
-func writeCheckSpecs() []checkSpec {
-	return []checkSpec{
-		{Tool: "refresh_decypharr_links", Run: checkRefreshLinks},
-		{Tool: "decypharr_repair_sweep", Run: checkRepairSweep},
-		{Tool: "decypharr_cache_cleanup", Run: checkCacheCleanup},
-		{Tool: "decypharr_recheck", Run: checkDecypharrRecheck},
-		{Tool: "sonarr_rescan", Run: checkSonarrRescan},
-		{Tool: "radarr_rescan", Run: checkRadarrRescan},
-		{Tool: "clear_jellyfin_cache", Run: checkClearJellyfinCache},
-		{Tool: "arr_search_missing", Run: checkArrSearchMissing},
-		{Tool: "bazarr_search_subtitles", Run: checkBazarrSearch},
-		{Tool: "bazarr_resync_subtitle", Run: checkBazarrResync},
-	}
-}
-
-func disruptiveCheckSpecs() []checkSpec {
-	return []checkSpec{
-		{Tool: "restart_decypharr", Run: checkRestartDecypharr},
-		{Tool: "restart_jellyfin", Run: checkRestartJellyfin},
-		{Tool: "jellyfin_library_scan", Run: checkJellyfinLibraryScan},
-	}
-}
-
-func approvalCheckSpecs() []checkSpec {
-	return []checkSpec{
-		{Tool: "arr_remove_and_search", Run: checkArrRemoveAndSearch},
+func checkDefs() map[string]checkDef {
+	return map[string]checkDef{
+		"jellyfin_search":         {run: checkJellyfinSearch, fixtures: fixSonarr},
+		"jellyfin_playback_info":  {run: checkJellyfinPlayback, fixtures: fixJellyfinPlayback},
+		"jellyfin_list_episodes":  {run: checkJellyfinListEpisodes, fixtures: fixJellyfinItem},
+		"jellyfin_scan_status":    {run: checkJellyfinScanStatus},
+		"dd_readability_test":     {run: checkDDReadability, fixtures: fixSamplePath},
+		"probe_streams":           {run: checkProbeStreams, fixtures: fixSamplePath},
+		"stream_alignment":        {run: checkStreamAlignment, fixtures: fixJellyfinPlayback},
+		"list_alternatives":       {run: checkListAlternatives, fixtures: fixSonarr},
+		"subtitle_extract_test":   {run: checkSubtitleExtractTest, fixtures: fixJellyfinPlayback},
+		"get_torrent_state":       {run: checkGetTorrentState, fixtures: fixTorrent},
+		"loki_query":              {run: checkLokiQuery},
+		"list_directory":          {run: checkListDirectory, fixtures: fixTorrent | fixSamplePath},
+		"get_disk_info":           {run: checkGetDiskInfo},
+		"get_repair_status":       {run: checkRepairStatus},
+		"get_repair_health":       {run: checkRepairHealth},
+		"arr_media_status":        {run: checkArrMediaStatus, fixtures: fixSonarr | fixRadarr},
+		"arr_grab_history":        {run: checkArrGrabHistory, fixtures: fixSonarr | fixRadarr},
+		"refresh_decypharr_links": {run: checkRefreshLinks},
+		"decypharr_repair_sweep":  {run: checkRepairSweep},
+		"decypharr_cache_cleanup": {run: checkCacheCleanup},
+		"decypharr_recheck":       {run: checkDecypharrRecheck, fixtures: fixRepairEntry},
+		"sonarr_rescan":           {run: checkSonarrRescan, fixtures: fixSonarr},
+		"radarr_rescan":           {run: checkRadarrRescan, fixtures: fixRadarr},
+		"clear_jellyfin_cache":    {run: checkClearJellyfinCache, fixtures: fixJellyfinItem},
+		"arr_search_missing":      {run: checkArrSearchMissing, fixtures: fixSonarr | fixRadarr},
+		"bazarr_search_subtitles": {run: checkBazarrSearch, fixtures: fixSonarr | fixRadarr},
+		"bazarr_resync_subtitle":  {run: checkBazarrResync, fixtures: fixSonarr | fixRadarr},
+		"restart_decypharr":       {run: checkRestartDecypharr},
+		"restart_jellyfin":        {run: checkRestartJellyfin},
+		"jellyfin_library_scan":   {run: checkJellyfinLibraryScan},
+		"arr_remove_and_search":   {run: checkArrRemoveAndSearch, fixtures: fixSonarr | fixRadarr},
 	}
 }
 
@@ -359,24 +387,88 @@ func checkArrSearchMissing(ctx context.Context, disp *agent.Dispatcher, fx *Fixt
 	return classify(result, err)
 }
 
-func checkBazarrSearch(ctx context.Context, disp *agent.Dispatcher, _ *Fixtures, _ Options) Result {
-	_, err := disp.Call(ctx, "bazarr_search_subtitles", map[string]any{
-		argMediaType: "tv", argTitle: "livecheck", argLanguage: "zz",
-	})
-	if errors.Is(err, agent.ErrUnknownLanguage) {
-		return Result{Status: StatusOK, Detail: "refused as expected: unknown language, nothing sent"}
+func bazarrFixtureTarget(
+	ctx context.Context, disp *agent.Dispatcher, fx *Fixtures,
+) (client.BazarrTarget, string, error) {
+	if fx.SeriesTitle != "" && disp.Sonarr.Configured() {
+		series, err := disp.Sonarr.SearchSeries(ctx, fx.SeriesTitle)
+		if err != nil {
+			return client.BazarrTarget{}, "", err
+		}
+		eps, err := disp.Sonarr.GetEpisodes(ctx, series.ID, -1)
+		if err != nil {
+			return client.BazarrTarget{}, "", err
+		}
+		if len(eps) == 0 {
+			return client.BazarrTarget{}, "series has no episodes", nil
+		}
+		pick := eps[0]
+		for _, ep := range eps {
+			if ep.HasFile {
+				pick = ep
+				break
+			}
+		}
+		return client.BazarrTarget{SeriesID: series.ID, EpisodeID: pick.ID}, "", nil
 	}
-	return classify(nil, err)
+	if fx.MovieTitle != "" && disp.Radarr.Configured() {
+		movie, err := disp.Radarr.SearchMovie(ctx, fx.MovieTitle)
+		if err != nil {
+			return client.BazarrTarget{}, "", err
+		}
+		return client.BazarrTarget{Movie: true, MovieID: movie.ID}, "", nil
+	}
+	return client.BazarrTarget{}, "no series or movie title discovered", nil
 }
 
-func checkBazarrResync(ctx context.Context, disp *agent.Dispatcher, _ *Fixtures, _ Options) Result {
-	_, err := disp.Call(ctx, "bazarr_resync_subtitle", map[string]any{
-		argMediaType: "tv", argTitle: "livecheck", argLanguage: "zz",
-	})
-	if errors.Is(err, agent.ErrUnknownLanguage) {
-		return Result{Status: StatusOK, Detail: "refused as expected: unknown language, nothing sent"}
+func probeBazarrSubtitles(
+	ctx context.Context, disp *agent.Dispatcher, fx *Fixtures,
+) (client.BazarrTarget, []client.BazarrSubtitle, Result, bool) {
+	target, reason, err := bazarrFixtureTarget(ctx, disp, fx)
+	if err != nil {
+		return client.BazarrTarget{}, nil, classify(nil, err), false
 	}
-	return classify(nil, err)
+	if reason != "" {
+		return client.BazarrTarget{}, nil, degraded("no fixture: " + reason), false
+	}
+	subs, err := disp.Bazarr.Subtitles(ctx, target)
+	if errors.Is(err, client.ErrBazarrItemUnknown) {
+		return client.BazarrTarget{}, nil, degraded("fixture item not known to bazarr"), false
+	}
+	if err != nil {
+		return client.BazarrTarget{}, nil, classify(nil, err), false
+	}
+	return target, subs, Result{}, true
+}
+
+func checkBazarrSearch(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures, _ Options) Result {
+	_, subs, res, ok := probeBazarrSubtitles(ctx, disp, fx)
+	if !ok {
+		return res
+	}
+	return Result{Status: StatusOK, Detail: fmt.Sprintf("%d subtitle(s) read (read-only probe)", len(subs))}
+}
+
+func checkBazarrResync(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures, _ Options) Result {
+	target, subs, res, ok := probeBazarrSubtitles(ctx, disp, fx)
+	if !ok {
+		return res
+	}
+	subPath := ""
+	for _, s := range subs {
+		if s.Path != "" {
+			subPath = s.Path
+			break
+		}
+	}
+	count, _, err := disp.Bazarr.SyncHistory(ctx, target, subPath)
+	if err != nil {
+		return classify(nil, err)
+	}
+	return Result{
+		Status: StatusOK,
+		Detail: fmt.Sprintf("%d subtitle(s), %d sync history match(es) (read-only probe)", len(subs), count),
+	}
 }
 
 // --- disruptive checks ---

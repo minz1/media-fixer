@@ -2,10 +2,13 @@ package incident_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -856,4 +859,133 @@ func (a *scriptedPendingOutcomeAgent) OperationFor(
 
 func (a *scriptedPendingOutcomeAgent) VerifySubtitle(context.Context, string, string) bool {
 	return true
+}
+
+type countingLogHandler struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (h *countingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *countingLogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.counts[r.Message]++
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *countingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *countingLogHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *countingLogHandler) count(msg string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.counts[msg]
+}
+
+func TestArmSonarrDownloadWakeBatch_LoadsOnceForMultiEpisodePack(t *testing.T) {
+	t.Parallel()
+	f, err := os.CreateTemp(t.TempDir(), "*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := f.Name()
+	f.Close()
+	database, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	var checkedMu sync.Mutex
+	checked := map[string]int{}
+	ag := &scriptedPendingOutcomeAgent{
+		checkOutcome: func(_ context.Context, po *db.PendingOutcome) (*agent.PendingOutcomeObservation, error) {
+			checkedMu.Lock()
+			checked[fmt.Sprintf("%s:%d:%d", po.Title, po.Season, po.Episode)]++
+			checkedMu.Unlock()
+			return &agent.PendingOutcomeObservation{}, nil
+		},
+	}
+	lh := &countingLogHandler{counts: map[string]int{}}
+	svc := incident.NewService(context.Background(), database, nil, ag, nil, nil, newSyncNotifier(), slog.New(lh))
+	t.Cleanup(func() { stopService(t, svc) })
+
+	now := time.Now()
+	seedAwaiting := func(title string, season, ep int) *db.Incident {
+		return newTrackedIncident(t, database, statusAwaiting, &db.PendingOutcome{
+			MediaType: "tv", Title: title, Season: season, Episode: ep, StartedAt: now, LastProgressAt: now,
+		})
+	}
+	seedAwaiting("Tracked", 1, 1)
+	seedAwaiting("Tracked", 1, 3)
+	seedAwaiting("Tracked", 1, -1)
+	incOther := seedAwaiting("Tracked", 1, 99)
+	incBad := seedAwaiting("Corrupt", 1, 1)
+
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(`UPDATE incidents SET pending_outcome = '{bad' WHERE id = ?`, incBad.ID); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	pack := make([]incident.EpisodeRef, 10)
+	for i := range pack {
+		pack[i] = incident.EpisodeRef{Season: 1, Episode: i + 1}
+	}
+	if err = svc.ArmSonarrDownloadWakeBatch(t.Context(), "tv", "tracked", pack); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := lh.count("sonarr wake: load incident"); got != 1 {
+		t.Fatalf("load-error log count = %d, want 1 (awaiting incidents must be loaded once per batch)", got)
+	}
+	if _, armed := svc.ArmedAtForTest(incOther.ID); armed {
+		t.Errorf("unmatched incident %s was armed", incOther.ID)
+	}
+	eventually(t, "all matching pack incidents checked", func() bool {
+		checkedMu.Lock()
+		defer checkedMu.Unlock()
+		return checked["Tracked:1:1"] >= 1 && checked["Tracked:1:3"] >= 1 && checked["Tracked:1:-1"] >= 1
+	})
+}
+
+func TestArmSonarrDownloadWakeBatch_EmptyEpisodesSkipsDB(t *testing.T) {
+	t.Parallel()
+	f, err := os.CreateTemp(t.TempDir(), "*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := f.Name()
+	f.Close()
+	database, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	svc := incident.NewService(
+		context.Background(), database, nil, &scriptedPendingOutcomeAgent{}, nil, nil,
+		newSyncNotifier(), slog.New(slog.DiscardHandler),
+	)
+	t.Cleanup(func() { stopService(t, svc) })
+
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(`DROP TABLE incidents`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	if err = svc.ArmSonarrDownloadWakeBatch(t.Context(), "tv", "Tracked", nil); err != nil {
+		t.Fatalf("empty episode batch touched DB: %v", err)
+	}
 }

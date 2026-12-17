@@ -3,13 +3,19 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
+	"github.com/minz1/mediafixer/internal/db"
+	"github.com/minz1/mediafixer/internal/incident"
+	"github.com/minz1/mediafixer/internal/journal"
 	"github.com/minz1/mediafixer/internal/server"
 )
 
@@ -158,5 +164,94 @@ func TestE1_StuckQueueWakeWithoutScheduler(t *testing.T) {
 		if code := postSonarr(t, ts, sonarrFixture(t, f), bearer("hook")); code != http.StatusNoContent {
 			t.Errorf("%s: status %d, want 204", f, code)
 		}
+	}
+}
+
+type webhookLogCounter struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (c *webhookLogCounter) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *webhookLogCounter) Handle(_ context.Context, r slog.Record) error {
+	c.mu.Lock()
+	c.counts[r.Message]++
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *webhookLogCounter) WithAttrs([]slog.Attr) slog.Handler { return c }
+func (c *webhookLogCounter) WithGroup(string) slog.Handler      { return c }
+
+func (c *webhookLogCounter) count(msg string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.counts[msg]
+}
+
+func TestSonarrWebhook_MultiEpisodePackLoadsOnce(t *testing.T) {
+	t.Parallel()
+	f, err := os.CreateTemp(t.TempDir(), "sonarr-pack-*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := f.Name()
+	f.Close()
+	database, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	counter := &webhookLogCounter{counts: map[string]int{}}
+	log := slog.New(counter)
+	jrnl := journal.New(database)
+	svc := incident.NewService(context.Background(), database, jrnl, nil, nil, nil, &stubNotifier{}, log)
+	t.Cleanup(func() { stopService(t, svc) })
+	srv, err := server.New(":0", "/media", database, jrnl, svc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetSonarrWebhookSecret("hook")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(`DROP TABLE incidents`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	packPayload := []byte(`{
+		"eventType": "Download",
+		"series": {"title": "Andor"},
+		"downloadId": "PACK123",
+		"episodes": [
+			{"seasonNumber": 2, "episodeNumber": 1},
+			{"seasonNumber": 2, "episodeNumber": 2},
+			{"seasonNumber": 2, "episodeNumber": 3},
+			{"seasonNumber": 2, "episodeNumber": 4},
+			{"seasonNumber": 2, "episodeNumber": 5},
+			{"seasonNumber": 2, "episodeNumber": 6}
+		]
+	}`)
+	if code := postSonarr(t, ts, packPayload, bearer("hook")); code != http.StatusNoContent {
+		t.Fatalf("pack status = %d, want 204", code)
+	}
+	if got := counter.count("sonarr webhook: download wake"); got != 1 {
+		t.Fatalf("download wake error count = %d, want 1 for 6-episode pack", got)
+	}
+
+	emptyPayload := []byte(`{"eventType": "Download", "series": {"title": "Andor"}, "episodes": []}`)
+	if code := postSonarr(t, ts, emptyPayload, bearer("hook")); code != http.StatusNoContent {
+		t.Fatalf("empty status = %d, want 204", code)
+	}
+	if got := counter.count("sonarr webhook: download wake"); got != 1 {
+		t.Fatalf("download wake error count after empty payload = %d, want 1", got)
 	}
 }

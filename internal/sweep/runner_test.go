@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/minz1/mediafixer/internal/card"
+	"github.com/minz1/mediafixer/internal/client"
 	"github.com/minz1/mediafixer/internal/db"
 	"github.com/minz1/mediafixer/internal/sweep"
 	"github.com/minz1/mediafixer/internal/sweep/sweepstate"
@@ -987,3 +990,116 @@ func TestE1_WakeWithNoRunIsANoop(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func instrumentEpisodeFetches(t *testing.T, h *harness) func(seriesID int) int {
+	t.Helper()
+	var mu sync.Mutex
+	fetches := map[int]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.TrimPrefix(r.URL.Path, "/sonarr/api/v3") == "/episode" {
+			id, _ := strconv.Atoi(r.URL.Query().Get("seriesId"))
+			mu.Lock()
+			fetches[id]++
+			mu.Unlock()
+		}
+		h.fake.handle(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	h.runner.Sonarr = client.NewArr(srv.URL+"/sonarr", "key")
+	return func(seriesID int) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return fetches[seriesID]
+	}
+}
+
+func TestRun_CachesEpisodesAcrossBurstSeasonAndEpisodePasses(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	fetches := instrumentEpisodeFetches(t, h)
+
+	h.fake.addSeries(1, "BurstShow", missingEps(1, 1, 11, 12)...)
+	h.fake.addSeries(2, "PlainShow", missingEps(2, 1, 21, 22)...)
+	h.fake.addAnime(3, "BurstAnime", missingEps(3, 1, 31, 32)...)
+	for i := range 5 {
+		h.fake.addFailure(1, 11, 1, fmt.Sprintf("b1-%d", i), t0().Add(-time.Hour))
+		h.fake.addFailure(3, 31, 1, fmt.Sprintf("b3-%d", i), t0().Add(-time.Hour))
+	}
+
+	s := settings()
+	s.MaxSearches = 20
+	s.Anime = true
+	run := h.run(t, false, s)
+	if run.Status != "done" {
+		t.Fatalf("status = %s (%s)", run.Status, run.Reason)
+	}
+	for _, id := range []int{1, 2, 3} {
+		if got := fetches(id); got != 1 {
+			t.Errorf("series %d episode fetches = %d, want 1", id, got)
+		}
+	}
+}
+
+func TestRun_InvalidatesEpisodeCacheOnlyForMutatedSeries(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	fetches := instrumentEpisodeFetches(t, h)
+
+	h.fake.addSeries(1, "GrabbedShow", missingEps(1, 1, 11, 12)...)
+	h.fake.addSeries(2, "RefusedShow", missingEps(2, 1, 21, 22)...)
+	h.fake.addSeries(3, "IdleShow", missingEps(3, 1, 31, 32)...)
+
+	h.fake.setReleases(seasonKey(1, 1), seasonRel("g1", "GrabbedShow S01", "Zilean", 10))
+	h.fake.plan("g1", grabPlan{grabbed: true, outcome: "downloadFailed", after: 1})
+	h.fake.setReleases(seasonKey(2, 1), seasonRel("g2", "RefusedShow S01", "Zilean", 10))
+	h.fake.plan("g2", grabPlan{status: http.StatusBadRequest, body: "refused", grabbed: false})
+
+	h.fake.beforePost = func() {
+		h.fake.mu.Lock()
+		for i := range h.fake.episodes[1] {
+			if h.fake.episodes[1][i].ID == 12 {
+				h.fake.episodes[1][i].HasFile = true
+			}
+		}
+		h.fake.mu.Unlock()
+	}
+
+	s := settings()
+	s.MaxSearches = 20
+	run := h.run(t, false, s)
+	if run.Status != "done" {
+		t.Fatalf("status = %s (%s)", run.Status, run.Reason)
+	}
+	if got := fetches(1); got != 2 {
+		t.Errorf("grabbed series 1 episode fetches = %d, want 2", got)
+	}
+	if got := fetches(2); got != 1 {
+		t.Errorf("refused series 2 episode fetches = %d, want 1", got)
+	}
+	if got := fetches(3); got != 1 {
+		t.Errorf("idle series 3 episode fetches = %d, want 1", got)
+	}
+	cmds := h.fake.commands()
+	if !slices.ContainsFunc(cmds, func(ids []int) bool { return slices.Equal(ids, []int{11}) }) {
+		t.Errorf("commands = %v, want series 1 search narrowed to [11] after cache invalidation", cmds)
+	}
+}
+
+func TestRun_DryRunKeepsEpisodeCacheAcrossPasses(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	fetches := instrumentEpisodeFetches(t, h)
+
+	h.fake.addSeries(1, "DryShow", missingEps(1, 1, 11, 12)...)
+	h.fake.setReleases(seasonKey(1, 1), seasonRel("g1", "DryShow S01", "Zilean", 10))
+
+	s := settings()
+	s.MaxSearches = 20
+	run := h.run(t, true, s)
+	if run.Status != "done" {
+		t.Fatalf("status = %s (%s)", run.Status, run.Reason)
+	}
+	if got := fetches(1); got != 1 {
+		t.Errorf("dry-run episode fetches = %d, want 1", got)
+	}
+}

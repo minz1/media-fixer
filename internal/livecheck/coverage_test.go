@@ -1,6 +1,7 @@
 package livecheck_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/minz1/mediafixer/internal/agent"
@@ -60,5 +61,38 @@ func TestCheckRegistry_UniqueTools(t *testing.T) {
 			t.Errorf("duplicate check registered for tool %q", spec.Tool)
 		}
 		seen[spec.Tool] = true
+	}
+}
+
+func TestCheckRegistry_TiersDerivedFromAgent(t *testing.T) {
+	t.Parallel()
+	order := []agent.LiveTier{
+		agent.LiveTierRead,
+		agent.LiveTierWrite,
+		agent.LiveTierDisruptive,
+		agent.LiveTierPreview,
+	}
+	prev := -1
+	for _, spec := range livecheck.CheckRegistryForTest() {
+		if agent.ExcludedFromLiveCheck(spec.Tool) {
+			t.Errorf("excluded tool %q should not be in registry", spec.Tool)
+		}
+		want, ok := agent.LiveTierOf(spec.Tool)
+		if !ok {
+			t.Errorf("%q has no LiveTierOf", spec.Tool)
+			continue
+		}
+		if spec.Tier != want {
+			t.Errorf("%q: spec.Tier = %q, want %q", spec.Tool, spec.Tier, want)
+		}
+		r := slices.Index(order, spec.Tier)
+		if r < 0 {
+			t.Errorf("%q: unknown tier %q", spec.Tool, spec.Tier)
+			continue
+		}
+		if r < prev {
+			t.Errorf("%q (tier %q) appeared after higher-tier check", spec.Tool, spec.Tier)
+		}
+		prev = r
 	}
 }

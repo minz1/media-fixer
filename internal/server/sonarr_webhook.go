@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/minz1/mediafixer/internal/incident"
 )
 
 type sonarrKind string
@@ -124,10 +126,15 @@ func (s *Server) handleSonarrWebhook(w http.ResponseWriter, r *http.Request) {
 func (s *Server) wakeSonarrConsumer(ctx context.Context, c string, ev sonarrEvent) {
 	switch c {
 	case wakeDownload:
-		for _, e := range ev.episodes {
-			if err := s.svc.ArmSonarrDownloadWake(ctx, "tv", ev.title, e.season, e.episode); err != nil {
-				s.log.WarnContext(ctx, "sonarr webhook: download wake", "title", ev.title, "error", err)
-			}
+		if len(ev.episodes) == 0 {
+			return
+		}
+		eps := make([]incident.EpisodeRef, len(ev.episodes))
+		for i, e := range ev.episodes {
+			eps[i] = incident.EpisodeRef{Season: e.season, Episode: e.episode}
+		}
+		if err := s.svc.ArmSonarrDownloadWakeBatch(ctx, "tv", ev.title, eps); err != nil {
+			s.log.WarnContext(ctx, "sonarr webhook: download wake", "title", ev.title, "error", err)
 		}
 	case wakeGrabWait:
 		if s.sweep != nil {

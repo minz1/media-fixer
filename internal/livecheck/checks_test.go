@@ -371,3 +371,128 @@ func TestRunOne_TierFromRegistry(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckBazarr_ProbesRealAPIsWithoutTriggeringWrites(t *testing.T) {
+	t.Parallel()
+	var subCalls, historyCalls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sonarr/api/v3/series", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]client.Series{{ID: 7, Title: "The Boys"}})
+	})
+	mux.HandleFunc("/sonarr/api/v3/episode", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]client.Episode{
+			{ID: 101, SeriesID: 7, SeasonNumber: 1, EpisodeNumber: 1, HasFile: false},
+			{ID: 102, SeriesID: 7, SeasonNumber: 1, EpisodeNumber: 2, HasFile: true},
+		})
+	})
+	mux.HandleFunc("/bazarr/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected non-GET bazarr request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.URL.Path {
+		case "/bazarr/api/episodes":
+			subCalls.Add(1)
+			if got := r.URL.Query().Get("episodeid[]"); got != "102" {
+				t.Errorf("episodeid[] = %q, want 102 (episode with file)", got)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{
+					"subtitles": []map[string]any{
+						{"code2": "en", "path": "/media/ep2.en.srt", "file_size": 1234},
+					},
+				}},
+			})
+		case "/bazarr/api/episodes/history":
+			historyCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"action": 5, "subtitles_path": "/media/ep2.en.srt", "description": "synced"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	disp := &agent.Dispatcher{
+		Sonarr: client.NewArr(srv.URL+"/sonarr", "key"),
+		Bazarr: client.NewBazarr(srv.URL+"/bazarr", "bkey"),
+	}
+	fx := livecheck.Fixtures{SeriesTitle: "The Boys"}
+
+	opts := livecheck.Options{AllowWrite: true}
+	searchRes := findCheck(t, "bazarr_search_subtitles")(t.Context(), disp, &fx, opts)
+	if searchRes.Status != livecheck.StatusOK {
+		t.Errorf("search status = %s, detail = %q, err = %q", searchRes.Status, searchRes.Detail, searchRes.Error)
+	}
+	resyncRes := findCheck(t, "bazarr_resync_subtitle")(t.Context(), disp, &fx, opts)
+	if resyncRes.Status != livecheck.StatusOK {
+		t.Errorf("resync status = %s, detail = %q, err = %q", resyncRes.Status, resyncRes.Detail, resyncRes.Error)
+	}
+	if subCalls.Load() != 2 || historyCalls.Load() != 1 {
+		t.Errorf("subCalls = %d, historyCalls = %d; want 2 and 1", subCalls.Load(), historyCalls.Load())
+	}
+}
+
+func TestCheckBazarr_FailsWhenBazarrErrors(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sonarr/api/v3/series", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]client.Series{{ID: 7, Title: "The Boys"}})
+	})
+	mux.HandleFunc("/sonarr/api/v3/episode", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]client.Episode{{ID: 102, SeriesID: 7, HasFile: true}})
+	})
+	mux.HandleFunc("/bazarr/", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	disp := &agent.Dispatcher{
+		Sonarr: client.NewArr(srv.URL+"/sonarr", "key"),
+		Bazarr: client.NewBazarr(srv.URL+"/bazarr", "bad"),
+	}
+	fx := livecheck.Fixtures{SeriesTitle: "The Boys"}
+
+	for _, tool := range []string{"bazarr_search_subtitles", "bazarr_resync_subtitle"} {
+		res := findCheck(t, tool)(t.Context(), disp, &fx, livecheck.Options{AllowWrite: true})
+		if res.Status != livecheck.StatusFail {
+			t.Errorf("%s: status = %s, detail = %q, err = %q; want fail",
+				tool, res.Status, res.Detail, res.Error)
+		}
+	}
+}
+
+func TestCheckBazarr_DegradesWhenUnknownOrNoFixture(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/radarr/api/v3/movie", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]client.Movie{{ID: 42, Title: "Dune", HasFile: true}})
+	})
+	mux.HandleFunc("/bazarr/api/movies", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	disp := &agent.Dispatcher{
+		Radarr: client.NewArr(srv.URL+"/radarr", "key"),
+		Bazarr: client.NewBazarr(srv.URL+"/bazarr", "bkey"),
+	}
+	opts := livecheck.Options{AllowWrite: true}
+	for _, tool := range []string{"bazarr_search_subtitles", "bazarr_resync_subtitle"} {
+		noFx := findCheck(t, tool)(t.Context(), disp, &livecheck.Fixtures{}, opts)
+		if noFx.Status != livecheck.StatusDegraded {
+			t.Errorf("%s (no fixture): status = %s, want degraded", tool, noFx.Status)
+		}
+		unknown := findCheck(t, tool)(t.Context(), disp, &livecheck.Fixtures{MovieTitle: "Dune"}, opts)
+		if unknown.Status != livecheck.StatusDegraded {
+			t.Errorf("%s (unknown item): status = %s, want degraded", tool, unknown.Status)
+		}
+	}
+}

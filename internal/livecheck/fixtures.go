@@ -43,67 +43,101 @@ func (fx *Fixtures) missing(reason string) {
 	fx.Notes = append(fx.Notes, reason)
 }
 
-// discoverFixtures probes the live services for sample data. override seeds
-// (or entirely replaces) any field the caller already knows, e.g. from
-// config's [selftest] block — an explicit override always wins over
-// discovery for that field.
-func discoverFixtures(ctx context.Context, disp *agent.Dispatcher, override Fixtures) Fixtures {
+type fixtureNeed uint8
+
+const (
+	fixSonarr fixtureNeed = 1 << iota
+	fixRadarr
+	fixJellyfinItem
+	fixJellyfinPlayback
+	fixTorrent
+	fixSamplePath
+	fixRepairEntry
+)
+
+func discoverFixtures(ctx context.Context, disp *agent.Dispatcher, override Fixtures, need fixtureNeed) Fixtures {
 	fx := override
 
-	discoverArrTitles(ctx, disp, &fx)
-	discoverJellyfinItem(ctx, disp, &fx)
-	discoverTorrentAndSample(ctx, disp, &fx)
-	discoverRepairEntry(ctx, disp, &fx)
+	wantJFItem := need&fixJellyfinItem != 0 || (need&fixJellyfinPlayback != 0 && fx.JellyfinPlaybackItemID == "")
+	if need&fixSonarr != 0 || (wantJFItem && fx.JellyfinItemID == "") {
+		discoverSonarrTitle(ctx, disp, &fx)
+	}
+	if need&fixRadarr != 0 {
+		discoverRadarrTitle(ctx, disp, &fx)
+	}
+	if wantJFItem {
+		discoverJellyfinItemOnly(ctx, disp, &fx)
+	}
+	if need&fixJellyfinPlayback != 0 {
+		discoverJellyfinPlaybackItem(ctx, disp, &fx)
+	}
+	switch {
+	case need&(fixTorrent|fixSamplePath) == fixTorrent|fixSamplePath:
+		discoverTorrentAndSample(ctx, disp, &fx)
+	case need&fixSamplePath != 0 && fx.SamplePath == "":
+		discoverTorrentAndSample(ctx, disp, &fx)
+	case need&fixTorrent != 0 && fx.TorrentName == "":
+		discoverTorrentNames(ctx, disp, &fx)
+	}
+	if need&fixRepairEntry != 0 {
+		discoverRepairEntry(ctx, disp, &fx)
+	}
 
 	return fx
 }
 
 func discoverArrTitles(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
-	if fx.SeriesTitle == "" {
-		if !disp.Sonarr.Configured() {
-			fx.missing("sonarr not configured")
-		} else if series, err := disp.Sonarr.ListSeries(ctx); err != nil {
-			fx.missing("sonarr series discovery: " + err.Error())
-		} else if len(series) == 0 {
-			fx.missing("sonarr has no series")
-		} else {
-			fx.SeriesTitle = series[0].Title
-		}
-	}
+	discoverSonarrTitle(ctx, disp, fx)
+	discoverRadarrTitle(ctx, disp, fx)
+}
 
-	if fx.MovieTitle == "" {
-		if !disp.Radarr.Configured() {
-			fx.missing("radarr not configured")
-		} else if movies, err := disp.Radarr.ListMovies(ctx); err != nil {
-			fx.missing("radarr movie discovery: " + err.Error())
-		} else if len(movies) == 0 {
-			fx.missing("radarr has no movies")
-		} else {
-			fx.MovieTitle = movies[0].Title
-		}
+func discoverSonarrTitle(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
+	if fx.SeriesTitle != "" {
+		return
+	}
+	if !disp.Sonarr.Configured() {
+		fx.missing("sonarr not configured")
+	} else if series, err := disp.Sonarr.ListSeries(ctx); err != nil {
+		fx.missing("sonarr series discovery: " + err.Error())
+	} else if len(series) == 0 {
+		fx.missing("sonarr has no series")
+	} else {
+		fx.SeriesTitle = series[0].Title
 	}
 }
 
-// discoverJellyfinItem finds a Jellyfin item ID by searching for the
-// already-discovered series title, preferring a Series-typed match — this
-// deliberately reuses the same SearchItem call the jellyfin_search tool
-// makes, so fixture discovery exercises the real lookup path too. It then
-// resolves a separate playback-safe item ID (see JellyfinPlaybackItemID).
-func discoverJellyfinItem(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
-	if fx.JellyfinItemID == "" {
-		if fx.SeriesTitle == "" {
-			return
-		}
-		items, err := disp.Jellyfin.SearchItem(ctx, fx.SeriesTitle)
-		if err != nil {
-			fx.missing("jellyfin item discovery: " + err.Error())
-			return
-		}
-		best := pickJellyfinFixtureItem(ctx, disp, items)
-		fx.JellyfinItemID = best.ID
-		fx.JellyfinItemType = best.Type
+func discoverRadarrTitle(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
+	if fx.MovieTitle != "" {
+		return
 	}
+	if !disp.Radarr.Configured() {
+		fx.missing("radarr not configured")
+	} else if movies, err := disp.Radarr.ListMovies(ctx); err != nil {
+		fx.missing("radarr movie discovery: " + err.Error())
+	} else if len(movies) == 0 {
+		fx.missing("radarr has no movies")
+	} else {
+		fx.MovieTitle = movies[0].Title
+	}
+}
+
+func discoverJellyfinItem(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
+	discoverJellyfinItemOnly(ctx, disp, fx)
 	discoverJellyfinPlaybackItem(ctx, disp, fx)
+}
+
+func discoverJellyfinItemOnly(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
+	if fx.JellyfinItemID != "" || fx.SeriesTitle == "" {
+		return
+	}
+	items, err := disp.Jellyfin.SearchItem(ctx, fx.SeriesTitle)
+	if err != nil {
+		fx.missing("jellyfin item discovery: " + err.Error())
+		return
+	}
+	best := pickJellyfinFixtureItem(ctx, disp, items)
+	fx.JellyfinItemID = best.ID
+	fx.JellyfinItemType = best.Type
 }
 
 // discoverJellyfinPlaybackItem resolves the item ID jellyfin_playback_info is
@@ -146,7 +180,7 @@ func pickJellyfinFixtureItem(
 }
 
 func discoverJellyfinPlaybackItem(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
-	if fx.JellyfinPlaybackItemID != "" {
+	if fx.JellyfinPlaybackItemID != "" || fx.JellyfinItemID == "" {
 		return
 	}
 	if fx.JellyfinItemType != "Series" {
