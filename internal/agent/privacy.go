@@ -485,15 +485,20 @@ func (p *Pseudonymizer) tokenizeIPv4(text string) string {
 }
 
 func shouldSkipIPv4(text string, start, end int) bool {
-	if start > 0 && text[start-1] == '.' {
+	const minDottedPrefixOffset = 2
+	if start >= minDottedPrefixOffset && text[start-1] == '.' && isDigitByte(text[start-2]) {
 		return true
 	}
-	if end < len(text) && text[end] == '.' {
+	if end+1 < len(text) && text[end] == '.' && isDigitByte(text[end+1]) {
 		return true
 	}
 	const prefixLookback = 24
 	from := max(0, start-prefixLookback)
 	return reVersionPrefix.MatchString(text[from:start])
+}
+
+func isDigitByte(b byte) bool {
+	return b >= '0' && b <= '9'
 }
 
 func (p *Pseudonymizer) Detokenize(text string) string {

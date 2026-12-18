@@ -88,6 +88,26 @@ func TestPseudonymizer_TokenizeDetokenizeAndIPClasses(t *testing.T) {
 	}
 }
 
+func TestPseudonymizer_IPv4PunctuationAndVersionBoundaries(t *testing.T) {
+	t.Parallel()
+	p := agent.NewPseudonymizer()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "from 73.12.4.9.", want: "from ip-1 (public)."},
+		{in: "(10.0.0.5).", want: "(ip-2 (private))."},
+		{in: "RemoteIP: 192.168.0.12.", want: "RemoteIP: ip-3 (private)."},
+		{in: "1.2.3.4.5", want: "1.2.3.4.5"},
+		{in: "Jellyfin 10.11.3.0", want: "Jellyfin 10.11.3.0"},
+	}
+	for _, tc := range cases {
+		if got := p.Tokenize(tc.in); got != tc.want {
+			t.Errorf("Tokenize(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func newPrivacyJellyfinServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
