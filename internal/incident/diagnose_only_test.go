@@ -161,3 +161,17 @@ func assertDiagnoseOnlyJournal(t *testing.T, h *diagOnlyHarness, id string) {
 		t.Error("LatestRunIsDiagnosisOnly = false after diagnose_only rerun, want true")
 	}
 }
+
+func TestGate_FailsClosedOnDiagnoseOnlyLookupError(t *testing.T) {
+	t.Parallel()
+	h := newDiagOnlyHarness(t)
+	s := lifecycletest.SeedReport(t, h.db, lcReport("LookupErr"), lifecycletest.Spec{
+		State: lifecycle.Investigating,
+	})
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	g := h.svc.GateForContextTest(canceled, s.ID, s.Generation)
+	if v, err := g.Act(t.Context(), "restart_jellyfin", nil); err != nil || v != agent.GateDiagnosisOnly {
+		t.Fatalf("Act after canceled diagnose_only lookup = (%q, %v), want (%q, nil)", v, err, agent.GateDiagnosisOnly)
+	}
+}

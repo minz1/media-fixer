@@ -37,13 +37,22 @@ func (s *Service) gateFor(ctx context.Context, id string, gen int64) *runGate {
 }
 
 func (s *Service) isDiagnosisOnlyGeneration(ctx context.Context, id string, gen int64) bool {
-	if s.journal != nil {
-		return s.journal.IsDiagnosisOnlyGeneration(ctx, id, gen)
+	jrnl := s.journal
+	if jrnl == nil && s.db != nil {
+		jrnl = journal.New(s.db)
 	}
-	if s.db != nil {
-		return journal.New(s.db).IsDiagnosisOnlyGeneration(ctx, id, gen)
+	if jrnl == nil {
+		return false
 	}
-	return false
+	diag, err := jrnl.DiagnosisOnlyGeneration(ctx, id, gen)
+	if err != nil {
+		if s.log != nil {
+			s.log.WarnContext(ctx, "lookup diagnose_only flag failed, failing closed",
+				"incident", id, "generation", gen, "error", err)
+		}
+		return true
+	}
+	return diag
 }
 
 func (g *runGate) Claim(ctx context.Context) error {
@@ -59,8 +68,11 @@ func (g *runGate) Claim(ctx context.Context) error {
 
 func (g *runGate) Act(ctx context.Context, tool string, params map[string]any) (agent.Verdict, error) {
 	if g.diagnoseOnly {
-		if live := g.Live(ctx); live != agent.GateAllowed {
-			return live, nil
+		if g.s.paused.Load() {
+			return agent.GatePaused, nil
+		}
+		if cur := g.s.runs.currentGen(g.id); cur != 0 && cur != g.gen {
+			return agent.GateSuperseded, nil
 		}
 		return agent.GateDiagnosisOnly, nil
 	}

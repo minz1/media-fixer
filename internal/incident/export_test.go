@@ -260,6 +260,10 @@ func (s *Service) GateForTest(id string, gen int64) agent.Gate {
 	return s.gateFor(context.Background(), id, gen)
 }
 
+func (s *Service) GateForContextTest(ctx context.Context, id string, gen int64) agent.Gate {
+	return s.gateFor(ctx, id, gen)
+}
+
 func (s *Service) SetOpStoreForTest(st opexec.Store) { s.exec.Store = st }
 
 func (s *Service) LostCauseForTest(id string) (operation.Cause, bool) { return s.runs.lostCauseOf(id) }

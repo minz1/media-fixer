@@ -71,21 +71,29 @@ func OwnerRerunEventWithOptions(incidentID string, generation int64, opts OwnerR
 	return &db.Event{IncidentID: incidentID, At: time.Now(), Kind: string(KindOwnerRerun), Payload: payload}, nil
 }
 
-func (j *Journal) IsDiagnosisOnlyGeneration(ctx context.Context, incidentID string, generation int64) bool {
+func (j *Journal) DiagnosisOnlyGeneration(ctx context.Context, incidentID string, generation int64) (bool, error) {
 	if j == nil || generation <= 0 {
-		return false
+		return false, nil
 	}
 	events, err := j.db.EventsByKinds(ctx, incidentID, string(KindOwnerRerun))
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, ev := range slices.Backward(events) {
 		var p ownerRerunPayload
 		if json.Unmarshal(ev.Payload, &p) == nil && p.Generation == generation {
-			return p.DiagnoseOnly
+			return p.DiagnoseOnly, nil
 		}
 	}
-	return false
+	return false, nil
+}
+
+func (j *Journal) IsDiagnosisOnlyGeneration(ctx context.Context, incidentID string, generation int64) bool {
+	diag, err := j.DiagnosisOnlyGeneration(ctx, incidentID, generation)
+	if err != nil {
+		return true
+	}
+	return diag
 }
 
 func (j *Journal) LatestRunIsDiagnosisOnly(ctx context.Context, incidentID string) bool {
