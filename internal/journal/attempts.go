@@ -3,6 +3,7 @@ package journal
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/minz1/mendarr/internal/db"
@@ -15,7 +16,14 @@ type actionAttemptedPayload struct {
 }
 
 type ownerRerunPayload struct {
-	Generation int64 `json:"generation"`
+	Generation   int64 `json:"generation"`
+	Silent       bool  `json:"silent,omitempty"`
+	DiagnoseOnly bool  `json:"diagnose_only,omitempty"`
+}
+
+type OwnerRerunOptions struct {
+	Silent       bool
+	DiagnoseOnly bool
 }
 
 type Attempt struct {
@@ -48,11 +56,59 @@ func ActionAttemptedEvent(incidentID string, generation int64, tool string, para
 }
 
 func OwnerRerunEvent(incidentID string, generation int64) (*db.Event, error) {
-	payload, err := json.Marshal(ownerRerunPayload{Generation: generation})
+	return OwnerRerunEventWithOptions(incidentID, generation, OwnerRerunOptions{})
+}
+
+func OwnerRerunEventWithOptions(incidentID string, generation int64, opts OwnerRerunOptions) (*db.Event, error) {
+	payload, err := json.Marshal(ownerRerunPayload{
+		Generation:   generation,
+		Silent:       opts.Silent,
+		DiagnoseOnly: opts.DiagnoseOnly,
+	})
 	if err != nil {
 		return nil, err
 	}
 	return &db.Event{IncidentID: incidentID, At: time.Now(), Kind: string(KindOwnerRerun), Payload: payload}, nil
+}
+
+func (j *Journal) IsDiagnosisOnlyGeneration(ctx context.Context, incidentID string, generation int64) bool {
+	if j == nil || generation <= 0 {
+		return false
+	}
+	events, err := j.db.EventsByKinds(ctx, incidentID, string(KindOwnerRerun))
+	if err != nil {
+		return false
+	}
+	for _, ev := range slices.Backward(events) {
+		var p ownerRerunPayload
+		if json.Unmarshal(ev.Payload, &p) == nil && p.Generation == generation {
+			return p.DiagnoseOnly
+		}
+	}
+	return false
+}
+
+func (j *Journal) LatestRunIsDiagnosisOnly(ctx context.Context, incidentID string) bool {
+	if j == nil {
+		return false
+	}
+	events, err := j.db.EventsByKinds(ctx, incidentID, string(KindOwnerRerun), string(KindRunStarted))
+	if err != nil || len(events) == 0 {
+		return false
+	}
+	last := events[len(events)-1]
+	if last.Kind == string(KindRunStarted) {
+		const minPairedEvents = 2
+		if len(events) < minPairedEvents {
+			return false
+		}
+		last = events[len(events)-minPairedEvents]
+	}
+	if last.Kind != string(KindOwnerRerun) {
+		return false
+	}
+	var p ownerRerunPayload
+	return json.Unmarshal(last.Payload, &p) == nil && p.DiagnoseOnly
 }
 
 func (j *Journal) ActionAttempts(ctx context.Context, incidentID string) (AttemptLog, error) {

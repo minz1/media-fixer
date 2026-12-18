@@ -65,6 +65,34 @@ func TestDashboard_SilentRerunToggle(t *testing.T) {
 	}
 }
 
+func TestDashboard_DiagnoseOnlyRerunToggle(t *testing.T) {
+	t.Parallel()
+	srv, database := newDashboardTestServer(t)
+	s := lifecycletest.Seed(t, database, lifecycletest.Spec{
+		Title: "DiagOnly API", State: lifecycle.ManualTestNeeded, Reason: lifecycle.ReasonNeedsOwner,
+	})
+	page := do(t, srv, http.MethodGet, "/media/incidents/"+s.ID, nil).Body.String()
+	if !strings.Contains(page, `name="silent"`) || !strings.Contains(page, `name="diagnose_only"`) {
+		t.Error("incident page missing silent or diagnose_only rerun checkboxes")
+	}
+	v := url.Values{"v": {"v" + strconv.FormatInt(s.Version, 10)}}
+	rec := do(t, srv, http.MethodPost, "/media/incidents/"+s.ID+"/rerun?silent=1&diagnose_only=1", v)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("diagnose_only rerun status = %d, want 303", rec.Code)
+	}
+	events, err := database.EventsByKinds(context.Background(), s.ID, "owner_rerun")
+	if err != nil || len(events) == 0 {
+		t.Fatalf("owner_rerun events = %d err=%v", len(events), err)
+	}
+	if !strings.Contains(string(events[len(events)-1].Payload), `"diagnose_only":true`) {
+		t.Errorf("owner_rerun payload = %s, want diagnose_only:true", string(events[len(events)-1].Payload))
+	}
+	pageAfter := do(t, srv, http.MethodGet, "/media/incidents/"+s.ID, nil).Body.String()
+	if !strings.Contains(pageAfter, ">diagnose only</span>") {
+		t.Error("incident transcript missing diagnose only badge after diagnose_only rerun")
+	}
+}
+
 func TestDashboard_StaleVersionRedirectsWithNotice(t *testing.T) {
 	t.Parallel()
 	srv, database := newDashboardTestServer(t)

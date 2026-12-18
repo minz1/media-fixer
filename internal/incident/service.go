@@ -179,7 +179,7 @@ func (s *Service) startRun(
 		seedCtx, cancel := context.WithTimeout(ctx, seedTimeout)
 		seed := buildSeed(seedCtx)
 		cancel()
-		s.runAgent(ctx, inc, seed, t, s.gateFor(inc.ID, gen))
+		s.runAgent(ctx, inc, seed, t, s.gateFor(ctx, inc.ID, gen))
 	})
 	if !started {
 		s.runs.end(inc.ID, tok)

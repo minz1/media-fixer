@@ -90,7 +90,7 @@ func (s *Service) RouteExitForTest(ctx context.Context, inc *db.Incident, exit a
 }
 
 func (s *Service) RunAgentForTest(ctx context.Context, inc *db.Incident) {
-	s.runAgent(ctx, inc, nil, s.timers(ctx), s.gateFor(inc.ID, inc.Generation))
+	s.runAgent(ctx, inc, nil, s.timers(ctx), s.gateFor(ctx, inc.ID, inc.Generation))
 }
 
 type WorkersForTest struct{ w *workers }
@@ -253,10 +253,12 @@ func (s *Service) PlanStartedForTest(id string) func() { return s.runs.planStart
 func StatusLineForTest(st db.IncidentStatus) string { return statusLine(st) }
 
 func (s *Service) RunAgentAtForTest(ctx context.Context, inc *db.Incident, gen int64) {
-	s.runAgent(ctx, inc, nil, s.timers(ctx), s.gateFor(inc.ID, gen))
+	s.runAgent(ctx, inc, nil, s.timers(ctx), s.gateFor(ctx, inc.ID, gen))
 }
 
-func (s *Service) GateForTest(id string, gen int64) agent.Gate { return s.gateFor(id, gen) }
+func (s *Service) GateForTest(id string, gen int64) agent.Gate {
+	return s.gateFor(context.Background(), id, gen)
+}
 
 func (s *Service) SetOpStoreForTest(st opexec.Store) { s.exec.Store = st }
 

@@ -258,6 +258,7 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 
 	return map[string]any{
 		"Owner":             s.ownerView(ctx, snap, availableActions),
+		"DiagnoseOnly":      s.journal != nil && s.journal.LatestRunIsDiagnosisOnly(ctx, id),
 		"StoredPreview":     s.storedPreview(snap, availableActions),
 		"KeepSearchingSpan": "up to " + incident.KeepSearchingSpan(timers.KeepSearchingDays),
 		"Incident":          inc,
@@ -388,10 +389,10 @@ func (s *Server) actionResolve(w http.ResponseWriter, r *http.Request) {
 	s.finishIncidentAction(w, r, id, "resolve", err)
 }
 
-func isSilentRequest(r *http.Request) bool {
-	v := strings.TrimSpace(r.URL.Query().Get("silent"))
+func boolRequestFlag(r *http.Request, name string) bool {
+	v := strings.TrimSpace(r.URL.Query().Get(name))
 	if v == "" {
-		v = strings.TrimSpace(r.FormValue("silent"))
+		v = strings.TrimSpace(r.FormValue(name))
 	}
 	return v == "1" || strings.EqualFold(v, "true")
 }
@@ -402,12 +403,11 @@ func (s *Server) actionRerun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	var err error
-	if isSilentRequest(r) {
-		err = s.svc.RerunSilent(ctx, id, formVersion(r))
-	} else {
-		err = s.svc.Rerun(ctx, id, formVersion(r))
+	opts := incident.RerunOptions{
+		Silent:       boolRequestFlag(r, "silent"),
+		DiagnoseOnly: boolRequestFlag(r, "diagnose_only"),
 	}
+	err := s.svc.RerunWithOptions(ctx, id, formVersion(r), opts)
 	s.finishIncidentAction(w, r, id, "rerun", err)
 }
 

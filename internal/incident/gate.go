@@ -18,15 +18,33 @@ import (
 const attemptWriteTimeout = 5 * time.Second
 
 type runGate struct {
-	s   *Service
-	id  string
-	gen int64
+	s            *Service
+	id           string
+	gen          int64
+	diagnoseOnly bool
 
 	mu    sync.Mutex
 	calls []agent.CallRecord
 }
 
-func (s *Service) gateFor(id string, gen int64) *runGate { return &runGate{s: s, id: id, gen: gen} }
+func (s *Service) gateFor(ctx context.Context, id string, gen int64) *runGate {
+	return &runGate{
+		s:            s,
+		id:           id,
+		gen:          gen,
+		diagnoseOnly: s.isDiagnosisOnlyGeneration(ctx, id, gen),
+	}
+}
+
+func (s *Service) isDiagnosisOnlyGeneration(ctx context.Context, id string, gen int64) bool {
+	if s.journal != nil {
+		return s.journal.IsDiagnosisOnlyGeneration(ctx, id, gen)
+	}
+	if s.db != nil {
+		return journal.New(s.db).IsDiagnosisOnlyGeneration(ctx, id, gen)
+	}
+	return false
+}
 
 func (g *runGate) Claim(ctx context.Context) error {
 	_, err := g.s.apply(ctx, g.id, lifecycle.Event{Kind: lifecycle.RunClaimed, Gen: g.gen}, nil)
@@ -40,6 +58,12 @@ func (g *runGate) Claim(ctx context.Context) error {
 }
 
 func (g *runGate) Act(ctx context.Context, tool string, params map[string]any) (agent.Verdict, error) {
+	if g.diagnoseOnly {
+		if live := g.Live(ctx); live != agent.GateAllowed {
+			return live, nil
+		}
+		return agent.GateDiagnosisOnly, nil
+	}
 	ev := lifecycle.Event{Kind: lifecycle.ActionAttempted, Gen: g.gen, Tool: tool}
 	extra := func(_ lifecycle.Snapshot, d lifecycle.Decision) []*db.Event {
 		if d.Next.Locked {

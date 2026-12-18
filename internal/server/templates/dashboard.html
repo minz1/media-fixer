@@ -497,6 +497,28 @@
 
   <div class="mt-4 flex flex-wrap gap-3">
     {{range .Owner.Buttons}}
+    {{if eq .Path "rerun"}}
+    <form
+      hx-post="{{$.BaseURL}}/incidents/{{$.Incident.ID}}/rerun"
+      hx-swap="outerHTML"
+      hx-target="body"
+      hx-disable="this"
+      class="inline-flex flex-wrap items-center gap-2"
+    >
+      <input type="hidden" name="v" value="v{{$.Owner.Version}}" />
+      <button type="submit" class="btn btn-secondary">
+        {{.Label}}
+      </button>
+      <label class="inline-flex items-center gap-1 text-xs text-gray-600 cursor-pointer">
+        <input type="checkbox" name="silent" value="1" />
+        Silent
+      </label>
+      <label class="inline-flex items-center gap-1 text-xs text-gray-600 cursor-pointer">
+        <input type="checkbox" name="diagnose_only" value="1" />
+        Diagnose only
+      </label>
+    </form>
+    {{else}}
     <button
       hx-post="{{$.BaseURL}}/incidents/{{$.Incident.ID}}/{{.Path}}"
       hx-vals='{"v":"v{{$.Owner.Version}}"{{if .Op}},"op":"{{.Op}}","opv":"{{.OpV}}"{{end}}}'
@@ -508,6 +530,7 @@
       {{.Label}}
     </button>
     {{with .Next}}<span class="self-center text-sm text-gray-600">{{.}}</span>{{end}}
+    {{end}}
     {{end}}
   </div>
   {{with .Owner.Partial}}<p class="mt-2 flex items-center gap-1.5 text-sm text-gray-600">{{.}}{{with $.Owner.PartialInfo}}{{template "info" .}}{{end}}</p>{{end}}
@@ -587,7 +610,10 @@
 {{define "incident_transcript"}}
 <div id="incident-transcript" data-turns="{{.Turns}}" data-run="{{.Run}}" class="card">
   <div class="card-head mb-3">
-    <h3 class="card-title">Thought process</h3>
+    <h3 class="card-title flex items-center gap-2">
+      <span>Thought process</span>
+      {{if .DiagnoseOnly}}{{template "badge" (dict "Tone" "blue" "Word" "diagnose only")}}{{end}}
+    </h3>
     <div class="flex items-center gap-3">
       {{if not .Full}}
       <a

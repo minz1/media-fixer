@@ -29,7 +29,18 @@ func ParseVersion(s string) Version {
 
 func (v Version) Token() string { return "v" + strconv.FormatInt(v.N, 10) }
 
+type RerunOptions struct {
+	Silent       bool
+	DiagnoseOnly bool
+}
+
 func (s *Service) owner(ctx context.Context, verb, id string, kind lifecycle.EventKind, v Version) error {
+	return s.ownerWithRerunOpts(ctx, verb, id, kind, v, RerunOptions{})
+}
+
+func (s *Service) ownerWithRerunOpts(
+	ctx context.Context, verb, id string, kind lifecycle.EventKind, v Version, opts RerunOptions,
+) error {
 	leave, err := s.ownerSection(verb, id)
 	if err != nil {
 		return err
@@ -37,7 +48,7 @@ func (s *Service) owner(ctx context.Context, verb, id string, kind lifecycle.Eve
 	defer leave()
 	var extra eventsFor
 	if kind == lifecycle.OwnerRerun {
-		extra = s.ownerRerunEvents(ctx, id)
+		extra = s.ownerRerunEvents(ctx, id, opts)
 	}
 	_, err = s.apply(ctx, id, lifecycle.Event{Kind: kind, Version: v.N, HasVersion: v.Set}, extra)
 	return err
@@ -52,22 +63,22 @@ func (s *Service) Resolve(ctx context.Context, id string, v Version) error {
 }
 
 func (s *Service) Rerun(ctx context.Context, id string, v Version) error {
-	return s.rerunWithSilence(ctx, id, v, false)
+	return s.RerunWithOptions(ctx, id, v, RerunOptions{})
 }
 
 func (s *Service) RerunSilent(ctx context.Context, id string, v Version) error {
-	return s.rerunWithSilence(ctx, id, v, true)
+	return s.RerunWithOptions(ctx, id, v, RerunOptions{Silent: true})
 }
 
-func (s *Service) rerunWithSilence(ctx context.Context, id string, v Version, silent bool) error {
+func (s *Service) RerunWithOptions(ctx context.Context, id string, v Version, opts RerunOptions) error {
 	prev := s.db.IsIncidentSilent(ctx, id)
-	if prev != silent {
-		if err := s.db.SetIncidentSilent(ctx, id, silent); err != nil {
+	if prev != opts.Silent {
+		if err := s.db.SetIncidentSilent(ctx, id, opts.Silent); err != nil {
 			return err
 		}
 	}
-	err := s.owner(ctx, verbRerun, id, lifecycle.OwnerRerun, v)
-	if err != nil && prev != silent {
+	err := s.ownerWithRerunOpts(ctx, verbRerun, id, lifecycle.OwnerRerun, v, opts)
+	if err != nil && prev != opts.Silent {
 		_ = s.db.SetIncidentSilent(ctx, id, prev)
 	}
 	return err
@@ -118,9 +129,12 @@ func (s *Service) SystemRerun(ctx context.Context, id string, gen int64) error {
 	return err
 }
 
-func (s *Service) ownerRerunEvents(ctx context.Context, id string) eventsFor {
+func (s *Service) ownerRerunEvents(ctx context.Context, id string, opts RerunOptions) eventsFor {
 	return func(_ lifecycle.Snapshot, d lifecycle.Decision) []*db.Event {
-		marker, err := journal.OwnerRerunEvent(id, d.Next.Generation)
+		marker, err := journal.OwnerRerunEventWithOptions(id, d.Next.Generation, journal.OwnerRerunOptions{
+			Silent:       opts.Silent,
+			DiagnoseOnly: opts.DiagnoseOnly,
+		})
 		if err != nil {
 			s.log.ErrorContext(ctx, "build owner rerun event", "incident", id, "error", err)
 			return nil
