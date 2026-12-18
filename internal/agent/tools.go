@@ -1739,18 +1739,25 @@ func lokiFilterTerms(args map[string]any) []string {
 }
 
 func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[string]any) (any, error) {
-	baseUnits := FixLokiUnitSelector(stringArg(args, "units"))
+	rawUnits := FixLokiUnitSelector(stringArg(args, "units"))
+	baseUnits, inlineTerms, hasRawPipeline := splitLokiInlineFilter(rawUnits)
 	units := baseUnits
-	filtered := false
-	if terms := lokiFilterTerms(args); len(terms) > 0 {
-		re := lokiFilterRegex(terms)
+	filtered := hasRawPipeline
+	terms := append(lokiFilterTerms(args), inlineTerms...)
+	if hasRawPipeline {
+		units = rawUnits
+	}
+	if len(terms) > 0 {
+		re := lokiFilterRegexWithScope(terms, c.scope)
 		if re == "" {
 			return nil, errors.New("no usable filter terms: use the release/file name or item id")
 		}
 		units += ` |~ "` + escapeLogQLString(re) + `"`
 		filtered = true
-	} else if journalSel := excludeLokiJob(baseUnits, jellyfinTranscodeJob); journalSel != "" {
-		units = journalSel
+	} else if !hasRawPipeline {
+		if journalSel := excludeLokiJob(baseUnits, jellyfinTranscodeJob); journalSel != "" {
+			units = journalSel
+		}
 	}
 
 	minutes, _ := args["minutes_back"].(float64)
@@ -1773,20 +1780,23 @@ func (d *Dispatcher) readLokiQuery(ctx context.Context, c *toolCall, args map[st
 	if err != nil {
 		return nil, err
 	}
-	if filtered {
+	shouldEnrich := filtered || strings.Contains(baseUnits, jellyfinTranscodeJob)
+	if shouldEnrich {
 		lines = d.enrichTranscodeContext(ctx, baseUnits, lines, now)
 	}
+	summary := extractTranscodeSummary(lines)
+	lines = compactFFmpegProgressLines(lines)
 	out := &LokiQueryOutput{
 		Anchor:     anchorName,
 		WindowFrom: from.UTC(),
 		WindowTo:   to.UTC(),
 		Lines:      lines,
 		ItemIDs:    subtitleItemIDs(lines),
-		Transcode:  extractTranscodeSummary(lines),
+		Transcode:  summary,
 	}
 	if !explicitAround && anchorName == "now" && len(lines) == 0 &&
 		!c.scope.ReportedAt.IsZero() && c.scope.ReportedAt.Before(from) {
-		d.appendLokiReportHistory(ctx, out, baseUnits, units, filtered, c.scope.ReportedAt, minutes, now, ctxAfter)
+		d.appendLokiReportHistory(ctx, out, baseUnits, units, shouldEnrich, c.scope.ReportedAt, minutes, now, ctxAfter)
 	}
 	return out, nil
 }
@@ -1807,7 +1817,7 @@ func lokiPrimaryWindow(
 }
 
 func (d *Dispatcher) appendLokiReportHistory(
-	ctx context.Context, out *LokiQueryOutput, baseUnits, units string, filtered bool,
+	ctx context.Context, out *LokiQueryOutput, baseUnits, units string, shouldEnrich bool,
 	reportedAt time.Time, minutes float64, now time.Time, ctxAfter int,
 ) {
 	hFrom, hTo := reportTimeWindow(reportedAt, minutes, now)
@@ -1815,13 +1825,15 @@ func (d *Dispatcher) appendLokiReportHistory(
 	if err != nil || len(hLines) == 0 {
 		return
 	}
-	if filtered {
+	if shouldEnrich {
 		hLines = d.enrichTranscodeContext(ctx, baseUnits, hLines, now)
 	}
+	hSummary := extractTranscodeSummary(hLines)
+	hLines = compactFFmpegProgressLines(hLines)
 	out.HistoryWindowFrom = hFrom.UTC()
 	out.HistoryWindowTo = hTo.UTC()
 	out.HistoryLines = hLines
-	out.HistoryTranscode = extractTranscodeSummary(hLines)
+	out.HistoryTranscode = hSummary
 	if len(out.ItemIDs) == 0 {
 		out.ItemIDs = subtitleItemIDs(hLines)
 	}
@@ -1831,10 +1843,16 @@ const (
 	transcodeCtxBefore   = 30 * time.Second
 	transcodeCtxAfter    = 60 * time.Second
 	transcodeFileAfter   = 2 * time.Minute
+	transcodeAnchorDedup = 60 * time.Second
 	transcodeCtxLimit    = 80
+	maxTranscodeAnchors  = 3
 	maxTranscodeFiles    = 3
 	jellyfinTranscodeJob = "jellyfin-transcode"
 )
+
+const transcodeJournalContextFilter = ` |~ "(?i)(RemoteIP|RemoteEndPoint|IsInLocalNetwork|RemoteClientBitrateLimit|` +
+	`VideoBitrate|-b:v|-maxrate|ffmpeg exited|transcoding failed|conversion failed|error initializing|` +
+	`device creation failed|failed to create|cannot open hardware|vaapi|qsv|nvenc)"`
 
 type transcodeFileAnchor struct {
 	filename string
@@ -1856,6 +1874,13 @@ func excludeLokiJob(selector, job string) string {
 		return "{" + clause + "}"
 	}
 	return prefix + "," + clause + "}"
+}
+
+func jellyfinJournalSelector(baseUnits string) string {
+	if strings.Contains(strings.ToLower(baseUnits), "jellyfin") {
+		return `{unit="jellyfin.service",job!="` + jellyfinTranscodeJob + `"}`
+	}
+	return excludeLokiJob(baseUnits, jellyfinTranscodeJob)
 }
 
 func matchedTranscodeFiles(lines []client.LokiLine) []transcodeFileAnchor {
@@ -1891,20 +1916,23 @@ func (d *Dispatcher) enrichTranscodeContext(
 	}
 	ts := extractTranscodeSummary(lines)
 	needsJournal := ts != nil && (ts.IsInLocalNetwork == nil || ts.RemoteLimitBps == 0 || ts.SpeedMaxX == 0)
-	anchor, hasAnchor := findTranscodeAnchorTime(lines)
+	anchors := findTranscodeAnchors(lines)
 	files := matchedTranscodeFiles(lines)
-	if !needsJournal && !hasAnchor && len(files) == 0 {
+	if !needsJournal && len(anchors) == 0 && len(files) == 0 {
 		return lines
 	}
-	if !hasAnchor {
-		anchor = lines[0].Timestamp
+	if len(anchors) == 0 {
+		anchors = []time.Time{lines[len(lines)-1].Timestamp}
 	}
-	if journalSel := excludeLokiJob(baseUnits, jellyfinTranscodeJob); journalSel != "" {
-		ctxFrom := anchor.Add(-transcodeCtxBefore)
-		ctxTo := minTime(anchor.Add(transcodeCtxAfter), now)
-		res, err := d.Loki.QueryRange(ctx, journalSel, ctxFrom, ctxTo, transcodeCtxLimit)
-		if err == nil && len(res.Lines) > 0 {
-			lines = mergeTranscodeLines(lines, res.Lines)
+	if journalSel := jellyfinJournalSelector(baseUnits); journalSel != "" {
+		q := journalSel + transcodeJournalContextFilter
+		for _, anchor := range anchors {
+			ctxFrom := anchor.Add(-transcodeCtxBefore)
+			ctxTo := minTime(anchor.Add(transcodeCtxAfter), now)
+			res, err := d.Loki.QueryRange(ctx, q, ctxFrom, ctxTo, transcodeCtxLimit)
+			if err == nil && len(res.Lines) > 0 {
+				lines = mergeTranscodeLines(lines, res.Lines)
+			}
 		}
 	}
 	for _, f := range files {
@@ -1925,15 +1953,115 @@ func minTime(a, b time.Time) time.Time {
 	return a
 }
 
-func findTranscodeAnchorTime(lines []client.LokiLine) (time.Time, bool) {
-	for _, l := range lines {
-		low := strings.ToLower(l.Message)
-		if strings.Contains(low, "ffmpeg") || strings.Contains(low, "-b:v") ||
-			strings.Contains(low, "transcod") || strings.Contains(low, "mediainfohelper") {
-			return l.Timestamp, true
+func isPlaybackOrTranscodeLine(l client.LokiLine) bool {
+	if l.Job == jellyfinTranscodeJob || strings.Contains(l.Filename, "FFmpeg.Transcode-") {
+		return true
+	}
+	low := strings.ToLower(l.Message)
+	for _, needle := range []string{
+		"ffmpeg", "-b:v", "-maxrate", "transcod", "mediainfohelper",
+		"playbackinfo", "streambuilder", "playing ", "playback start", "videobitrate=", "/videos/",
+	} {
+		if strings.Contains(low, needle) {
+			return true
 		}
 	}
-	return time.Time{}, false
+	return false
+}
+
+func findTranscodeAnchors(lines []client.LokiLine) []time.Time {
+	var anchors []time.Time
+	for i := len(lines) - 1; i >= 0 && len(anchors) < maxTranscodeAnchors; i-- {
+		if !isPlaybackOrTranscodeLine(lines[i]) {
+			continue
+		}
+		ts := lines[i].Timestamp
+		near := false
+		for _, prev := range anchors {
+			diff := prev.Sub(ts)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff < transcodeAnchorDedup {
+				near = true
+				break
+			}
+		}
+		if !near {
+			anchors = append(anchors, ts)
+		}
+	}
+	return anchors
+}
+
+type speedStreamBounds struct {
+	minIdx int
+	maxIdx int
+	minVal float64
+	maxVal float64
+}
+
+func isPureFFmpegProgressLine(msg string) bool {
+	if !reFFmpegSpeed.MatchString(msg) {
+		return false
+	}
+	if reRemoteIP.MatchString(msg) || reLocalNetwork.MatchString(msg) ||
+		reRemoteLimit.MatchString(msg) || reTargetBitrate.MatchString(msg) ||
+		isTranscodeEncodeErrorLine(msg) {
+		return false
+	}
+	return true
+}
+
+func firstFFmpegSpeed(msg string) (float64, bool) {
+	m := reFFmpegSpeed.FindStringSubmatch(msg)
+	if m == nil {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	return v, err == nil && v > 0
+}
+
+func compactFFmpegProgressLines(lines []client.LokiLine) []client.LokiLine {
+	bounds := map[string]*speedStreamBounds{}
+	pure := make([]bool, len(lines))
+	for i, l := range lines {
+		if !isPureFFmpegProgressLine(l.Message) {
+			continue
+		}
+		spd, ok := firstFFmpegSpeed(l.Message)
+		if !ok {
+			continue
+		}
+		pure[i] = true
+		b, exists := bounds[l.Filename]
+		if !exists {
+			bounds[l.Filename] = &speedStreamBounds{minIdx: i, maxIdx: i, minVal: spd, maxVal: spd}
+			continue
+		}
+		if spd < b.minVal {
+			b.minVal, b.minIdx = spd, i
+		}
+		if spd >= b.maxVal {
+			b.maxVal, b.maxIdx = spd, i
+		}
+	}
+	if len(bounds) == 0 {
+		return lines
+	}
+	const speedBoundsPerStream = 2
+	keep := make(map[int]bool, len(bounds)*speedBoundsPerStream)
+	for _, b := range bounds {
+		keep[b.minIdx] = true
+		keep[b.maxIdx] = true
+	}
+	out := make([]client.LokiLine, 0, len(lines))
+	for i, l := range lines {
+		if !pure[i] || keep[i] {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 func isTranscodeContextLine(msg string) bool {
@@ -2085,30 +2213,138 @@ func subtitleItemIDs(lines []client.LokiLine) []string {
 	return ids
 }
 
-var lokiAlnumRun = regexp.MustCompile(`[A-Za-z0-9]+`)
+var (
+	lokiAlnumRun      = regexp.MustCompile(`[A-Za-z0-9]+`)
+	lokiInlineEqStage = regexp.MustCompile(`^\s*\|=\s*"((?:\\.|[^"\\])*)"`)
+)
 
 const (
 	maxLokiFilterTerms = 5
 	minLokiTermAlnum   = 3
+	uuidHexLen         = 32
+	uuidSeg1End        = 8
+	uuidSeg2End        = 12
+	uuidSeg3End        = 16
+	uuidSeg4End        = 20
 )
 
-func lokiFilterRegex(terms []string) string {
-	var alts []string
-	for _, t := range terms {
-		runs := lokiAlnumRun.FindAllString(t, -1)
-		if len(strings.Join(runs, "")) < minLokiTermAlnum {
+func splitLokiInlineFilter(selector string) (string, []string, bool) {
+	trimmed := strings.TrimSpace(selector)
+	closeIdx := findSelectorClose(trimmed)
+	if closeIdx < 0 {
+		return trimmed, nil, false
+	}
+	base := strings.TrimSpace(trimmed[:closeIdx+1])
+	rest := strings.TrimSpace(trimmed[closeIdx+1:])
+	if rest == "" {
+		return base, nil, false
+	}
+	var literals []string
+	cur := rest
+	for cur != "" {
+		m := lokiInlineEqStage.FindStringSubmatchIndex(cur)
+		if m == nil {
+			return base, nil, true
+		}
+		raw := cur[m[2]:m[3]]
+		raw = strings.ReplaceAll(raw, `\"`, `"`)
+		raw = strings.ReplaceAll(raw, `\\`, `\`)
+		literals = append(literals, raw)
+		cur = strings.TrimSpace(cur[m[1]:])
+	}
+	return base, literals, false
+}
+
+func findSelectorClose(s string) int {
+	if !strings.HasPrefix(s, "{") {
+		return -1
+	}
+	inQuote := false
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		if escaped {
+			escaped = false
 			continue
 		}
-		for i, r := range runs {
-			runs[i] = regexp.QuoteMeta(r)
+		switch s[i] {
+		case '\\':
+			if inQuote {
+				escaped = true
+			}
+		case '"':
+			inQuote = !inQuote
+		case '}':
+			if !inQuote {
+				return i
+			}
 		}
-		alts = append(alts, strings.Join(runs, "[^[:alnum:]]*"))
+	}
+	return -1
+}
+
+func lokiTermPattern(t string) string {
+	rawRuns := lokiAlnumRun.FindAllString(t, -1)
+	seen := make(map[string]bool, len(rawRuns))
+	runs := make([]string, 0, len(rawRuns))
+	total := 0
+	for _, r := range rawRuns {
+		key := strings.ToLower(r)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		total += len(r)
+		runs = append(runs, regexp.QuoteMeta(r))
+	}
+	if total < minLokiTermAlnum {
+		return ""
+	}
+	return strings.Join(runs, ".*")
+}
+
+func lokiUUIDPattern(id string) string {
+	hex := strings.ReplaceAll(strings.TrimSpace(id), "-", "")
+	if len(hex) != uuidHexLen {
+		return ""
+	}
+	for i := range len(hex) {
+		c := hex[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return ""
+		}
+	}
+	return hex[:uuidSeg1End] + "-?" +
+		hex[uuidSeg1End:uuidSeg2End] + "-?" +
+		hex[uuidSeg2End:uuidSeg3End] + "-?" +
+		hex[uuidSeg3End:uuidSeg4End] + "-?" +
+		hex[uuidSeg4End:]
+}
+
+func lokiFilterRegex(terms []string) string {
+	return lokiFilterRegexWithScope(terms, Scope{})
+}
+
+func lokiFilterRegexWithScope(terms []string, scope Scope) string {
+	var alts []string
+	for _, t := range terms {
+		pat := lokiTermPattern(t)
+		if pat == "" || slices.Contains(alts, pat) {
+			continue
+		}
+		alts = append(alts, pat)
 		if len(alts) == maxLokiFilterTerms {
 			break
 		}
 	}
 	if len(alts) == 0 {
 		return ""
+	}
+	if uid := lokiUUIDPattern(scope.JellyfinItemID); uid != "" && !slices.Contains(alts, uid) {
+		alts = append(alts, uid)
+	}
+	if hint := lokiTermPattern(scope.ReleaseHint); hint != "" && !slices.Contains(alts, hint) {
+		alts = append(alts, hint)
 	}
 	return "(?i)(" + strings.Join(alts, "|") + ")"
 }

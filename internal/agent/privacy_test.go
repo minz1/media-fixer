@@ -159,14 +159,7 @@ func newPrivacyLokiServer(t *testing.T, t0 time.Time, mu *sync.Mutex, seen *[]st
 		*seen = append(*seen, query)
 		mu.Unlock()
 		var values [][]string
-		if strings.Contains(query, "|~") {
-			values = [][]string{
-				{
-					strconv.FormatInt(t0.UnixNano(), 10),
-					`[INF] /usr/lib/jellyfin-ffmpeg/ffmpeg -i file:"/data/movies/Knightfall.mkv" -b:v 89144535 out.m3u8`,
-				},
-			}
-		} else {
+		if strings.Contains(query, `job!="jellyfin-transcode"`) {
 			values = [][]string{
 				{
 					strconv.FormatInt(t0.Add(-5*time.Second).UnixNano(), 10),
@@ -179,6 +172,13 @@ func newPrivacyLokiServer(t *testing.T, t0 time.Time, mu *sync.Mutex, seen *[]st
 				{
 					strconv.FormatInt(t0.Add(-1*time.Second).UnixNano(), 10),
 					`[INF] User Dave started playback DeviceName: "Dave's Pixel 9" RemoteEndPoint: 100.77.2.3`,
+				},
+			}
+		} else {
+			values = [][]string{
+				{
+					strconv.FormatInt(t0.UnixNano(), 10),
+					`[INF] /usr/lib/jellyfin-ffmpeg/ffmpeg -i file:"/data/movies/Knightfall.mkv" -b:v 89144535 out.m3u8`,
 				},
 			}
 		}

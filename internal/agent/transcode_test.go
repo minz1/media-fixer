@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -498,12 +499,7 @@ func TestLokiQuery_AutoEnrichesTranscodeContextWithoutContextAfter(t *testing.T)
 			return
 		}
 		var values [][]string
-		if strings.Contains(query, "|~") {
-			values = [][]string{
-				{strconv.FormatInt(reportAt.UnixNano(), 10),
-					`/usr/lib/jellyfin-ffmpeg/ffmpeg -i /data/movies/Batman.Knightfall.mkv -b:v 89144535 out.m3u8`},
-			}
-		} else {
+		if strings.Contains(query, `job!="jellyfin-transcode"`) {
 			values = [][]string{
 				{strconv.FormatInt(reportAt.Add(-5*time.Second).UnixNano(), 10),
 					`User policy for "alex". EnablePlaybackRemuxing: True RemoteClientBitrateLimit: 20000000`},
@@ -513,6 +509,11 @@ func TestLokiQuery_AutoEnrichesTranscodeContextWithoutContextAfter(t *testing.T)
 					`frame=200 fps=90 speed=3.6x`},
 				{strconv.FormatInt(reportAt.Add(11*time.Second).UnixNano(), 10),
 					`Unrelated show log line that should be filtered out`},
+			}
+		} else {
+			values = [][]string{
+				{strconv.FormatInt(reportAt.UnixNano(), 10),
+					`/usr/lib/jellyfin-ffmpeg/ffmpeg -i /data/movies/Batman.Knightfall.mkv -b:v 89144535 out.m3u8`},
 			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -565,6 +566,26 @@ func TestLokiQuery_EnrichesTranscodeByFilenameAndIgnoresConcurrentSession(t *tes
 		query := r.URL.Query().Get("query")
 		var streams []map[string]any
 		switch {
+		case strings.Contains(query, `job!="jellyfin-transcode"`):
+			streams = []map[string]any{{
+				"stream": map[string]string{"unit": "jellyfin.service", "job": "systemd-journal"},
+				"values": [][]string{
+					{
+						strconv.FormatInt(t0.Add(-2*time.Second).UnixNano(), 10),
+						`User policy for "alex". RemoteClientBitrateLimit: 20000000 ` +
+							`RemoteIP: 127.0.0.1 IsInLocalNetwork: True`,
+					},
+				},
+			}}
+		case strings.Contains(query, `filename="`+knightfallFile+`"`):
+			streams = []map[string]any{{
+				"stream": map[string]string{
+					"unit": "jellyfin.service", "job": "jellyfin-transcode", "filename": knightfallFile,
+				},
+				"values": [][]string{
+					{strconv.FormatInt(t0.Add(5*time.Second).UnixNano(), 10), `frame=400 fps=120 speed=18.9x`},
+				},
+			}}
 		case strings.Contains(query, "|~"):
 			streams = []map[string]any{
 				{
@@ -586,26 +607,6 @@ func TestLokiQuery_EnrichesTranscodeByFilenameAndIgnoresConcurrentSession(t *tes
 					}},
 				},
 			}
-		case strings.Contains(query, `job!="jellyfin-transcode"`):
-			streams = []map[string]any{{
-				"stream": map[string]string{"unit": "jellyfin.service", "job": "systemd-journal"},
-				"values": [][]string{
-					{
-						strconv.FormatInt(t0.Add(-2*time.Second).UnixNano(), 10),
-						`User policy for "alex". RemoteClientBitrateLimit: 20000000 ` +
-							`RemoteIP: 127.0.0.1 IsInLocalNetwork: True`,
-					},
-				},
-			}}
-		case strings.Contains(query, `filename="`+knightfallFile+`"`):
-			streams = []map[string]any{{
-				"stream": map[string]string{
-					"unit": "jellyfin.service", "job": "jellyfin-transcode", "filename": knightfallFile,
-				},
-				"values": [][]string{
-					{strconv.FormatInt(t0.Add(5*time.Second).UnixNano(), 10), `frame=400 fps=120 speed=18.9x`},
-				},
-			}}
 		default:
 			streams = []map[string]any{{
 				"stream": map[string]string{
@@ -715,5 +716,176 @@ func TestJellyfinSessionsTool(t *testing.T) {
 		if strings.Contains(got, secret) {
 			t.Errorf("jellyfin_sessions leaked PII/IP %q in %s", secret, got)
 		}
+	}
+}
+
+func TestLokiQuery_NormalizesInlineTitleFilterAndMatchesItemIDAndReleaseHint(t *testing.T) {
+	t.Parallel()
+	var seenQueries []string
+	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenQueries = append(seenQueries, r.URL.Query().Get("query"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   map[string]any{"resultType": "streams", "result": []any{}},
+		})
+	}))
+	t.Cleanup(lokiSrv.Close)
+	lokiClient, err := client.NewLoki(lokiSrv.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := &agent.Dispatcher{Loki: lokiClient}
+	scope := agent.Scope{
+		ReportedAt:     time.Now().Add(-5 * time.Minute),
+		Generation:     2,
+		JellyfinItemID: "8882022a1b2c3d4e5f6a7b8c9d0e1f2a",
+		ReleaseHint:    "Batman.Knightfall.Part.1.2026.2160p",
+	}
+	_, err = disp.CallScoped(t.Context(), scope, "loki_query", map[string]any{
+		"units": `{unit=~"jellyfin.service|decypharr.service"} |= "Batman Knightfall Part 1"`,
+	})
+	if err != nil {
+		t.Fatalf("loki_query: %v", err)
+	}
+	if len(seenQueries) == 0 {
+		t.Fatal("expected Loki query")
+	}
+	q := seenQueries[0]
+	if strings.Contains(q, "|=") {
+		t.Errorf("inline literal |= was not normalized to regex filter: %s", q)
+	}
+	_, after, ok := strings.Cut(q, `|~ "`)
+	if !ok {
+		t.Fatalf("query missing regex filter: %s", q)
+	}
+	pat := strings.TrimSuffix(after, `"`)
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		t.Fatalf("invalid regex %q: %v", pat, err)
+	}
+	for _, sample := range []string{
+		"Playing Batman: Knightfall Part 1: Knightfall",
+		"/mnt/decypharr/__all__/Batman.Knightfall.Part.1.2026.2160p.WEB-DL.mkv",
+		"Batman: Knightfall (2026) - Part 1",
+		"GET /Videos/8882022a-1b2c-3d4e-5f6a-7b8c9d0e1f2a/master.m3u8",
+		`{"Id":"8882022a1b2c3d4e5f6a7b8c9d0e1f2a"}`,
+	} {
+		if !re.MatchString(sample) {
+			t.Errorf("normalized filter %q did not match %q", pat, sample)
+		}
+	}
+}
+
+func newPlaybackCompactionLokiServer(
+	t *testing.T, t0 time.Time, tf string, sawFilter *atomic.Bool,
+) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		var streams []map[string]any
+		switch {
+		case strings.Contains(q, `job!="jellyfin-transcode"`):
+			if strings.Contains(q, "RemoteClientBitrateLimit") && strings.Contains(q, "IsInLocalNetwork") {
+				sawFilter.Store(true)
+			}
+			streams = []map[string]any{{
+				"stream": map[string]string{"unit": "jellyfin.service", "job": "systemd-journal"},
+				"values": [][]string{{
+					strconv.FormatInt(t0.Add(-1*time.Second).UnixNano(), 10),
+					`User policy for "viewer". RemoteClientBitrateLimit: 20000000 ` +
+						`RemoteIP: 73.12.4.9 IsInLocalNetwork: False`,
+				}},
+			}}
+		case strings.Contains(q, `filename="`+tf+`"`):
+			vals := make([][]string, 0, 50)
+			for i := range 50 {
+				spd := 1.2 + float64(i)*0.4
+				vals = append(vals, []string{
+					strconv.FormatInt(t0.Add(time.Duration(i+2)*time.Second).UnixNano(), 10),
+					`frame=1000 fps=90 q=22.0 size=1024kB time=00:01:00.00 bitrate=18000kbits/s speed=` +
+						strconv.FormatFloat(spd, 'f', 1, 64) + `x`,
+				})
+			}
+			streams = []map[string]any{{
+				"stream": map[string]string{
+					"unit": "jellyfin.service", "job": "jellyfin-transcode", "filename": tf,
+				},
+				"values": vals,
+			}}
+		default:
+			streams = []map[string]any{
+				{
+					"stream": map[string]string{"unit": "jellyfin.service", "job": "systemd-journal"},
+					"values": [][]string{{
+						strconv.FormatInt(t0.UnixNano(), 10),
+						`Playing Batman: Knightfall Part 1: Knightfall`,
+					}},
+				},
+				{
+					"stream": map[string]string{
+						"unit": "jellyfin.service", "job": "jellyfin-transcode", "filename": tf,
+					},
+					"values": [][]string{{
+						strconv.FormatInt(t0.Add(time.Second).UnixNano(), 10),
+						`{"Id":"item-k","Path":"/mnt/decypharr/__all__/Batman.Knightfall.Part.1.2026.2160p.mkv"} ` +
+							`-b:v 20000000`,
+					}},
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   map[string]any{"resultType": "streams", "result": streams},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestLokiQuery_EnrichesPlaybackStartAndCompactsFFmpegSpeedLines(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	t0 := now.Add(-3 * time.Minute)
+	const tf = "/var/lib/jellyfin/log/FFmpeg.Transcode-2026-12-17_23-55-00_sess99_1.log"
+
+	var sawJournalContextFilter atomic.Bool
+	lokiSrv := newPlaybackCompactionLokiServer(t, t0, tf, &sawJournalContextFilter)
+
+	lokiClient, err := client.NewLoki(lokiSrv.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := &agent.Dispatcher{Loki: lokiClient}
+	res, err := disp.CallScoped(t.Context(), agent.Scope{ReportedAt: t0, Generation: 2}, "loki_query", map[string]any{
+		"units":  `{unit=~"jellyfin.service|decypharr.service"}`,
+		"filter": "Batman Knightfall Part 1",
+	})
+	if err != nil {
+		t.Fatalf("loki_query: %v", err)
+	}
+	out, ok := res.(*agent.LokiQueryOutput)
+	if !ok || out.Transcode == nil {
+		t.Fatalf("output = %+v, want Transcode summary", res)
+	}
+	if !sawJournalContextFilter.Load() {
+		t.Error("journal context enrichment query did not use server-side session context filter")
+	}
+	if out.Transcode.IsInLocalNetwork == nil || *out.Transcode.IsInLocalNetwork {
+		t.Errorf("IsInLocalNetwork = %v, want false", out.Transcode.IsInLocalNetwork)
+	}
+	if out.Transcode.RemoteLimitBypassed {
+		t.Errorf("RemoteLimitBypassed = true, want false for remote client")
+	}
+	if out.Transcode.RemoteLimitMbps != 20.0 || out.Transcode.SpeedMinX != 1.2 || out.Transcode.SpeedMaxX != 20.8 {
+		t.Errorf("Transcode = %+v, want RemoteLimitMbps=20 SpeedMinX=1.2 SpeedMaxX=20.8", out.Transcode)
+	}
+	speedLines := 0
+	for _, l := range out.Lines {
+		if strings.Contains(l.Message, "speed=") {
+			speedLines++
+		}
+	}
+	if speedLines > 2 {
+		t.Errorf("got %d repetitive ffmpeg speed= lines in output, want <= 2 compacted lines", speedLines)
 	}
 }

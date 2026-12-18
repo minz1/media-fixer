@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ type runObservations struct {
 	TranscodeFinding   string
 	TranscodeSpeedMinX float64
 	TranscodeEncodeErr bool
+	ReleaseHint        string
 	Reporters          []string
 	Pseudonymizer      *Pseudonymizer
 }
@@ -64,6 +66,37 @@ func (o *runObservations) recordRead(tool string, args map[string]any, result an
 		if out, ok := result.(*LokiQueryOutput); ok && out != nil {
 			o.recordLoki(out)
 		}
+	case toolJellyfinPlayback:
+		if pb, ok := result.(*client.PlaybackInfoResult); ok && pb != nil {
+			o.recordPlaybackInfo(pb)
+		}
+	}
+}
+
+func (o *runObservations) recordPlaybackInfo(pb *client.PlaybackInfoResult) {
+	if o == nil || o.ReleaseHint != "" || pb == nil {
+		return
+	}
+	for _, src := range pb.MediaSources {
+		if hint := releaseHintFromPath(src.Path); hint != "" {
+			o.ReleaseHint = hint
+			return
+		}
+	}
+}
+
+func releaseHintFromPath(p string) string {
+	cleaned := strings.TrimSpace(p)
+	if cleaned == "" {
+		return ""
+	}
+	dir := filepath.Base(filepath.Dir(cleaned))
+	switch strings.ToLower(dir) {
+	case "", ".", "/", "__all__", "movies", "movie", "tv", "shows", "series", "anime", "media", "data", "mnt":
+		base := filepath.Base(cleaned)
+		return strings.TrimSuffix(base, filepath.Ext(base))
+	default:
+		return dir
 	}
 }
 
@@ -182,24 +215,37 @@ func (*runObservations) indexSeedCall(calls map[string]seedToolCall, tc openai.T
 		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
 		path, _ := args[paramFilePath].(string)
 		calls[tc.ID] = seedToolCall{name: toolDDReadability, path: path}
-	case toolBazarrSearch, toolBazarrResync, toolLokiQuery:
+	case toolBazarrSearch, toolBazarrResync, toolLokiQuery, toolJellyfinPlayback:
 		calls[tc.ID] = seedToolCall{name: tc.Function.Name}
 	}
 }
 
-func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
-	if sc.name == toolDDReadability {
+func (o *runObservations) hydrateSimpleReply(sc seedToolCall, content string) bool {
+	switch sc.name {
+	case toolDDReadability:
 		var dd mediaagentapi.DDTestResult
 		if json.Unmarshal([]byte(content), &dd) == nil {
 			o.recordDD(sc.path, &dd)
 		}
-		return
-	}
-	if sc.name == toolLokiQuery {
+		return true
+	case toolLokiQuery:
 		var out LokiQueryOutput
 		if json.Unmarshal([]byte(content), &out) == nil {
 			o.recordLoki(&out)
 		}
+		return true
+	case toolJellyfinPlayback:
+		var pb client.PlaybackInfoResult
+		if json.Unmarshal([]byte(content), &pb) == nil {
+			o.recordPlaybackInfo(&pb)
+		}
+		return true
+	}
+	return false
+}
+
+func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
+	if o.hydrateSimpleReply(sc, content) {
 		return
 	}
 	var probe map[string]json.RawMessage

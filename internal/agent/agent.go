@@ -1356,13 +1356,16 @@ func (a *Agent) executeRead(
 ) string {
 	var reporters []string
 	var p *Pseudonymizer
+	var releaseHint string
 	if obs != nil {
 		reporters = obs.Reporters
 		p = obs.Pseudonymizer
+		releaseHint = obs.ReleaseHint
 	}
 	c := &toolCall{scope: Scope{
 		IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt,
 		Generation: max(gen, inc.Generation), Desync: IsDesyncReport(inc.Details),
+		JellyfinItemID: inc.JellyfinItemID, ReleaseHint: releaseHint,
 		Reporters: reporters, Pseudonymizer: p,
 	}}
 	var args map[string]any

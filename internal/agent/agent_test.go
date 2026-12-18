@@ -1010,7 +1010,7 @@ func TestF5_ScanJustTriggeredStillWarns(t *testing.T) {
 func TestG3_LokiFiltersBuildLooseRegex(t *testing.T) {
 	t.Parallel()
 	got := agent.LokiFilterRegexForTest([]string{"Frieren: Beyond Journey's End", "57ea761f"})
-	want := `(?i)(Frieren[^[:alnum:]]*Beyond[^[:alnum:]]*Journey[^[:alnum:]]*s[^[:alnum:]]*End|57ea761f)`
+	want := `(?i)(Frieren.*Beyond.*Journey.*s.*End|57ea761f)`
 	if got != want {
 		t.Fatalf("regex = %q, want %q", got, want)
 	}
@@ -1042,7 +1042,7 @@ func TestG3_LokiQueryFilterBecomesLineRegex(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := `{unit=~"jellyfin.service"} |~ "(?i)(Ghi|Abc[^[:alnum:]]*Def|xy[^[:alnum:]]*z1)"`
+	want := `{unit=~"jellyfin.service"} |~ "(?i)(Ghi|Abc.*Def|xy.*z1)"`
 	if q := got.Get("query"); q != want {
 		t.Errorf("query = %q, want %q", q, want)
 	}
