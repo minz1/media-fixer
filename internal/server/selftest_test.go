@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/minz1/mendarr/internal/agent"
 	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/livecheck"
 	"github.com/minz1/mendarr/internal/server"
 )
 
@@ -343,4 +345,64 @@ func resultsSection(body string) string {
 		after = after[:600]
 	}
 	return after
+}
+
+// TestSelftestTable_PopulatedFixturesRendersCleanly is a regression test:
+// selftest_table previously referenced the removed Fixtures.ReaddTorrentName
+// field, causing html/template to fail and truncate /media/health whenever
+// any fixture was populated.
+func TestSelftestTable_PopulatedFixturesRendersCleanly(t *testing.T) {
+	t.Parallel()
+	srv, _ := newTestServer(t)
+	report := &livecheck.Report{
+		StartedAt: time.Date(2026, 12, 28, 18, 7, 55, 0, time.UTC),
+		Options:   livecheck.Options{AllowWrite: true},
+		Fixtures: livecheck.Fixtures{
+			SeriesTitle: "The Legend of Korra",
+			MovieTitle:  "The Silence of the Lambs",
+			TorrentName: "Sample.Show.S01",
+			SamplePath:  "/mnt/decypharr/__all__/Sample.Show.S01/ep01.mkv",
+			Notes:       []string{"note one"},
+		},
+		Results: []livecheck.Result{
+			{Tool: "list_directory", Risk: "read", Status: livecheck.StatusOK, LatencyMS: 12, Detail: "ok"},
+		},
+		Env: []livecheck.Result{
+			{Tool: "disk_free", Status: livecheck.StatusOK, Detail: "90% free"},
+		},
+	}
+
+	var frag bytes.Buffer
+	if err := srv.ExecuteTemplateForTest(&frag, "selftest_table", report); err != nil {
+		t.Fatalf("ExecuteTemplate(selftest_table) error: %v", err)
+	}
+	for _, want := range []string{
+		`sonarr="The Legend of Korra"`,
+		`radarr="The Silence of the Lambs"`,
+		`torrent="Sample.Show.S01"`,
+		`file=/mnt/decypharr/__all__/Sample.Show.S01/ep01.mkv`,
+		"list_directory",
+		"disk_free",
+		"note one",
+	} {
+		if !strings.Contains(frag.String(), want) {
+			t.Errorf("selftest_table output missing %q:\n%s", want, frag.String())
+		}
+	}
+
+	var page bytes.Buffer
+	if err := srv.ExecuteTemplateForTest(&page, "health", map[string]any{
+		"BaseURL":    "/media",
+		"Configured": true,
+		"Report":     report,
+		"Running":    false,
+		"Paused":     false,
+	}); err != nil {
+		t.Fatalf("ExecuteTemplate(health) error: %v", err)
+	}
+	for _, want := range []string{`data-timeout="10m"`, "</html>", "list_directory"} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("health page missing %q", want)
+		}
+	}
 }

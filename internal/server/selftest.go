@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"time"
@@ -27,8 +28,7 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 	if m := s.healthMonitor(); m != nil {
 		data["HealthSnapshot"] = m.Snapshot()
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.t.ExecuteTemplate(w, "health", data)
+	s.renderHTML(w, r, http.StatusOK, "health", data)
 }
 
 // selftestRun executes the live-check suite and returns the results table
@@ -48,29 +48,40 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 // #selftest-results.
 func (s *Server) selftestRun(w http.ResponseWriter, r *http.Request) {
 	if s.checker == nil {
-		s.selftestRunError(w, http.StatusServiceUnavailable, "live checks not configured")
+		s.selftestRunError(w, r, http.StatusServiceUnavailable, "live checks not configured")
 		return
 	}
 	if !s.checkRunning.CompareAndSwap(false, true) {
-		s.selftestRunError(w, http.StatusConflict, "a check run is already in progress")
+		s.selftestRunError(w, r, http.StatusConflict, "a check run is already in progress")
 		return
 	}
 	opts := livecheck.Options{AllowWrite: r.FormValue("write") == "on"}
 	report, ok := s.runSelftest(r.Context(), opts)
 	if !ok {
-		s.selftestRunError(w, http.StatusGatewayTimeout, "check run timed out")
+		s.selftestRunError(w, r, http.StatusGatewayTimeout, "check run timed out")
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.t.ExecuteTemplate(w, "selftest_table", report)
+	s.renderHTML(w, r, http.StatusOK, "selftest_table", report)
 }
 
 // selftestRunError writes the styled error fragment at the given status code.
-func (s *Server) selftestRunError(w http.ResponseWriter, status int, msg string) {
+func (s *Server) selftestRunError(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	s.renderHTML(w, r, status, "selftest_error", msg)
+}
+
+// renderHTML buffers template execution before writing headers so a template
+// error is logged and returns 500 rather than truncating a 200 OK response.
+func (s *Server) renderHTML(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
+	var buf bytes.Buffer
+	if err := s.tmpl.t.ExecuteTemplate(&buf, name, data); err != nil {
+		s.log.ErrorContext(r.Context(), "render template", "template", name, "error", err)
+		http.Error(w, "render error", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = s.tmpl.t.ExecuteTemplate(w, "selftest_error", msg)
+	_, _ = buf.WriteTo(w)
 }
 
 const selftestRunTimeout = 10 * time.Minute

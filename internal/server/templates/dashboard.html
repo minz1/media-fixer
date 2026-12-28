@@ -784,6 +784,7 @@
               hx-swap="innerHTML"
               hx-disable="find button[type=submit]"
               hx-indicator="this, #progress"
+              data-timeout="10m"
               class="cluster"
             >
               <label class="switch-label"><span>Include safe writes</span><input type="checkbox" role="switch" class="switch" name="write" /></label>
@@ -871,7 +872,7 @@
 
   {{if or .Fixtures.SeriesTitle .Fixtures.MovieTitle .Fixtures.TorrentName .Fixtures.SamplePath}}
   <div class="text-xs mono muted break-any">
-    fixtures: {{if .Fixtures.SeriesTitle}}sonarr="{{.Fixtures.SeriesTitle}}" {{end}}{{if .Fixtures.MovieTitle}}radarr="{{.Fixtures.MovieTitle}}" {{end}}{{if .Fixtures.TorrentName}}torrent="{{.Fixtures.TorrentName}}" {{end}}{{if .Fixtures.ReaddTorrentName}}readd="{{.Fixtures.ReaddTorrentName}}" {{end}}{{if .Fixtures.SamplePath}}file={{.Fixtures.SamplePath}}{{end}}
+    fixtures: {{if .Fixtures.SeriesTitle}}sonarr="{{.Fixtures.SeriesTitle}}" {{end}}{{if .Fixtures.MovieTitle}}radarr="{{.Fixtures.MovieTitle}}" {{end}}{{if .Fixtures.TorrentName}}torrent="{{.Fixtures.TorrentName}}" {{end}}{{if .Fixtures.SamplePath}}file={{.Fixtures.SamplePath}}{{end}}
   </div>
   {{end}}
   {{range .Fixtures.Notes}}

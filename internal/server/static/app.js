@@ -734,6 +734,14 @@
   var pendingSnap = null;
   var skipNextScrollRestore = false;
 
+  document.addEventListener("htmx:config:request", function (e) {
+    var ctx = e.detail && e.detail.ctx;
+    var src = (ctx && ctx.sourceElement) || e.target;
+    if (ctx && ctx.request && src && src.dataset && src.dataset.timeout) {
+      ctx.request.timeout = src.dataset.timeout;
+    }
+  });
+
   document.addEventListener("htmx:before:request", function (e) {
     var src = (e.detail && e.detail.ctx && e.detail.ctx.sourceElement) || e.target;
     var n = noticeEl();
@@ -790,8 +798,13 @@
   });
 
   document.addEventListener("htmx:error", function (e) {
-    revertProxies(e.detail && e.detail.ctx);
-    showNotice("Request failed: could not reach Mendarr.", e.detail && e.detail.ctx);
+    var ctx = e.detail && e.detail.ctx;
+    var err = e.detail && e.detail.error;
+    revertProxies(ctx);
+    var msg = err && err.name === "AbortError"
+      ? "Request timed out — the operation may still be running; reload to check."
+      : "Request failed: could not reach Mendarr.";
+    showNotice(msg, ctx);
   });
 
   var setStreamState = function (connected, message) {

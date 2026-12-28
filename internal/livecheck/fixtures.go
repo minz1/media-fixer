@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/minz1/mendarr/internal/agent"
 	"github.com/minz1/mendarr/internal/client"
@@ -205,10 +206,10 @@ func discoverJellyfinPlaybackItem(ctx context.Context, disp *agent.Dispatcher, f
 // are symlinks into /mnt/decypharr/__all__/<torrent>/).
 func discoverTorrentAndSample(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
 	if fx.TorrentName == "" {
-		discoverTorrentNames(ctx, disp, fx)
+		discoverTorrentAndSampleFromList(ctx, disp, fx)
+		return
 	}
 	switch {
-	case fx.TorrentName == "":
 	case fx.SamplePath == "":
 		discoverSamplePath(ctx, disp, fx)
 	case disp.MediaAgent.Configured():
@@ -218,28 +219,101 @@ func discoverTorrentAndSample(ctx context.Context, disp *agent.Dispatcher, fx *F
 	}
 }
 
-func discoverTorrentNames(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
+const maxTorrentSampleCandidates = 5
+
+func discoverTorrentAndSampleFromList(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
+	torrents := listDecypharrTorrents(ctx, disp, fx)
+	if len(torrents) == 0 {
+		return
+	}
+	candidates := goodTorrentCandidates(torrents)
+	if len(candidates) == 0 {
+		fx.missing("every decypharr torrent on the newest page is marked bad")
+		return
+	}
+	if !disp.MediaAgent.Configured() {
+		fx.TorrentName = candidates[0].Name
+		fx.TorrentFolder = candidates[0].OriginalFilename
+		if fx.SamplePath == "" {
+			fx.missing("mendarr-agent not configured, cannot discover sample file")
+		}
+		return
+	}
+	if fx.SamplePath != "" {
+		fx.TorrentName = candidates[0].Name
+		fx.TorrentFolder = candidates[0].OriginalFilename
+		if _, ok := singleFileTorrentPath(ctx, disp, fx); ok {
+			fx.TorrentIsFile = true
+		}
+		return
+	}
+	// Try several non-bad entries so an unmounted entry (e.g. an audiobook
+	// .nzb) at the top of the list does not starve list_directory / dd_test.
+	limit := min(len(candidates), maxTorrentSampleCandidates)
+	for _, t := range candidates[:limit] {
+		probe := Fixtures{TorrentName: t.Name, TorrentFolder: t.OriginalFilename}
+		if findSamplePath(ctx, disp, &probe) {
+			fx.TorrentName = probe.TorrentName
+			fx.TorrentFolder = probe.TorrentFolder
+			fx.SamplePath = probe.SamplePath
+			fx.TorrentIsFile = probe.TorrentIsFile
+			return
+		}
+	}
+	fx.TorrentName = candidates[0].Name
+	fx.TorrentFolder = candidates[0].OriginalFilename
+	fx.missing("no readable file found under torrent directory for " + fx.TorrentName)
+}
+
+func listDecypharrTorrents(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) []*client.TorrentEntry {
 	torrents, err := disp.Decypharr.ListTorrents(ctx, "", "")
 	if err != nil {
 		fx.missing("decypharr torrent discovery: " + err.Error())
-		return
+		return nil
 	}
 	if len(torrents) == 0 {
 		fx.missing("decypharr has no torrents")
+		return nil
+	}
+	return torrents
+}
+
+func discoverTorrentNames(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
+	torrents := listDecypharrTorrents(ctx, disp, fx)
+	if len(torrents) == 0 {
 		return
 	}
 	pickTorrentFixture(fx, torrents)
 }
 
-func pickTorrentFixture(fx *Fixtures, torrents []*client.TorrentEntry) {
+func goodTorrentCandidates(torrents []*client.TorrentEntry) []*client.TorrentEntry {
+	var primary, fallback []*client.TorrentEntry
 	for _, t := range torrents {
-		if !t.Bad {
-			fx.TorrentName = t.Name
-			fx.TorrentFolder = t.OriginalFilename
-			return
+		if t.Bad {
+			continue
+		}
+		if isNZBEntry(t) {
+			fallback = append(fallback, t)
+		} else {
+			primary = append(primary, t)
 		}
 	}
-	fx.missing("every decypharr torrent on the newest page is marked bad")
+	return append(primary, fallback...)
+}
+
+func isNZBEntry(t *client.TorrentEntry) bool {
+	return strings.HasSuffix(strings.ToLower(t.Name), ".nzb") ||
+		strings.HasSuffix(strings.ToLower(t.OriginalFilename), ".nzb")
+}
+
+func pickTorrentFixture(fx *Fixtures, torrents []*client.TorrentEntry) {
+	candidates := goodTorrentCandidates(torrents)
+	if len(candidates) == 0 {
+		fx.missing("every decypharr torrent on the newest page is marked bad")
+		return
+	}
+	fx.TorrentName = candidates[0].Name
+	fx.TorrentFolder = candidates[0].OriginalFilename
 }
 
 const decypharrAllDir = "/mnt/decypharr/__all__"
@@ -263,6 +337,12 @@ func discoverSamplePath(ctx context.Context, disp *agent.Dispatcher, fx *Fixture
 		fx.missing("mendarr-agent not configured, cannot discover sample file")
 		return
 	}
+	if !findSamplePath(ctx, disp, fx) {
+		fx.missing("no readable file found under torrent directory for " + fx.TorrentName)
+	}
+}
+
+func findSamplePath(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) bool {
 	listed := false
 	for _, dir := range decypharrCandidateDirs(fx.TorrentFolder, fx.TorrentName) {
 		result, err := disp.MediaAgent.ListDirectory(ctx, dir)
@@ -272,17 +352,17 @@ func discoverSamplePath(ctx context.Context, disp *agent.Dispatcher, fx *Fixture
 		listed = true
 		if path, ok := firstFilePath(dir, result.Entries); ok {
 			fx.SamplePath = path
-			return
+			return true
 		}
 	}
 	if !listed {
 		if path, ok := singleFileTorrentPath(ctx, disp, fx); ok {
 			fx.SamplePath = path
 			fx.TorrentIsFile = true
-			return
+			return true
 		}
 	}
-	fx.missing("no readable file found under torrent directory for " + fx.TorrentName)
+	return false
 }
 
 func singleFileTorrentPath(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) (string, bool) {

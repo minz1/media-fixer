@@ -151,8 +151,7 @@ func (s *Server) healthRefresh(w http.ResponseWriter, r *http.Request) {
 		writeHealthJSON(w, http.StatusOK, snap)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.t.ExecuteTemplate(w, healthRefreshName, snap)
+	s.renderHTML(w, r, http.StatusOK, healthRefreshName, snap)
 }
 
 func (s *Server) healthError(w http.ResponseWriter, r *http.Request, msg string) {
@@ -160,7 +159,7 @@ func (s *Server) healthError(w http.ResponseWriter, r *http.Request, msg string)
 		writeHealthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": msg})
 		return
 	}
-	s.selftestRunError(w, http.StatusServiceUnavailable, msg)
+	s.selftestRunError(w, r, http.StatusServiceUnavailable, msg)
 }
 
 func writeHealthJSON(w http.ResponseWriter, status int, v any) {

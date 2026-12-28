@@ -377,6 +377,47 @@ func TestDiscoverTorrentNames_AllBadRecordsANote(t *testing.T) {
 	}
 }
 
+func TestDiscoverTorrentNames_PrefersNonNZB(t *testing.T) {
+	t.Parallel()
+	fx := discoverTorrentNamesFromJSON(t, `{"torrents":[`+
+		`{"name":"Audiobook.2018.nzb","original_filename":"Audiobook.2018.nzb","bad":false},`+
+		`{"name":"Good.Show.S01","original_filename":"Good.Show.S01","bad":false}],"total":2}`)
+	if fx.TorrentName != "Good.Show.S01" {
+		t.Errorf("TorrentName = %q, want Good.Show.S01 (prefer non-nzb over nzb)", fx.TorrentName)
+	}
+}
+
+func TestDiscoverTorrentAndSample_SkipsUnmountedEntry(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/decypharr/api/torrents", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"torrents":[` +
+			`{"name":"Missing.On.Mount","original_filename":"Missing.On.Mount","bad":false},` +
+			`{"name":"Mounted.Show.S01","original_filename":"Mounted.Show.S01","bad":false}],"total":2}`))
+	})
+	mux.HandleFunc("/ls", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("path") == "/mnt/decypharr/__all__/Mounted.Show.S01" {
+			_, _ = w.Write([]byte(`{"entries":[{"name":"ep01.mkv","is_dir":false}]}`))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	disp := &agent.Dispatcher{
+		Decypharr:  client.NewDecypharr(srv.URL+"/decypharr", "token"),
+		MediaAgent: client.NewMediaAgent(srv.URL, "key"),
+	}
+	var fx livecheck.Fixtures
+	livecheck.DiscoverTorrentAndSampleForTest(t.Context(), disp, &fx)
+	if fx.TorrentName != "Mounted.Show.S01" || fx.SamplePath != "/mnt/decypharr/__all__/Mounted.Show.S01/ep01.mkv" {
+		t.Errorf("fx = %+v, want Mounted.Show.S01 + ep01.mkv", fx)
+	}
+}
+
 func TestRunner_OnlyScopesFixtureDiscovery(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
