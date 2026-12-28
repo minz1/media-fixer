@@ -663,6 +663,7 @@
           </div>
         </div>
         <div class="pane-body stack">
+          {{with .HealthSnapshot}}{{template "health_status" .}}{{end}}
           {{if not .Configured}}
           <p class="notice notice-err">Live checks not configured.</p>
           {{else}}

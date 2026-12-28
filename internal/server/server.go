@@ -87,6 +87,7 @@ type Server struct {
 
 	discord  atomic.Pointer[func() discord.Conn]
 	jellyfin atomic.Pointer[func() client.JellyfinWSState]
+	health   atomic.Pointer[incident.HealthProvider]
 }
 
 func (s *Server) SetJellyfinEvents(state func() client.JellyfinWSState) {
@@ -150,6 +151,9 @@ func New(
 	if err != nil {
 		return nil, fmt.Errorf("parse dashboard template: %w", err)
 	}
+	if err = addHealthTemplates(tmpl.t); err != nil {
+		return nil, err
+	}
 	s.tmpl = tmpl
 
 	r := chi.NewRouter()
@@ -188,6 +192,8 @@ func New(
 		r.Post("/incidents/{id}/unlock", s.actionUnlock)
 		r.Get("/incidents/{id}/escalation-preview", s.escalationPreview)
 		r.Post("/incidents/{id}/approve-escalation", s.approveEscalation)
+		r.Get("/health", s.healthIndex)
+		r.Post("/health/refresh", s.healthRefresh)
 		r.Get("/selftest", s.selftestIndex)
 		r.Post("/selftest/run", s.selftestRun)
 		r.Post("/pause", s.actionPause)

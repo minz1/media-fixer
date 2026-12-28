@@ -24,6 +24,7 @@ import (
 	"github.com/minz1/mendarr/internal/discord"
 	"github.com/minz1/mendarr/internal/incident"
 	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/livecheck"
 	"github.com/minz1/mendarr/internal/opexec"
 	"github.com/minz1/mendarr/internal/outbox"
 	"github.com/minz1/mendarr/internal/server"
@@ -214,6 +215,7 @@ type app struct {
 	sr       *stuckread.Watcher
 	jws      *client.JellyfinWS
 	outbox   *outbox.Dispatcher
+	health   *livecheck.HealthMonitor
 }
 
 func run() error {
@@ -296,6 +298,9 @@ func build(ctx context.Context, cfg *config.Config, database *db.DB, log *slog.L
 	a.srv.SetRadarrWebhookSecret(cfg.Radarr.WebhookSecret)
 	a.srv.SetBazarrWebhook(cfg.Bazarr.WebhookSecret, bundle.clients.BazarrWaits)
 	a.jws = newJellyfinEvents(cfg, a.svc, a.srv, log)
+	a.health = newHealthMonitor(cfg, bundle.clients, a.bot)
+	a.svc.SetHealthProvider(a.health)
+	a.srv.SetHealthMonitor(a.health)
 
 	if err = crashRunningSweeps(ctx, database, log); err != nil {
 		return nil, err
@@ -323,6 +328,8 @@ func (a *app) serve(ctx context.Context, stop context.CancelFunc) error {
 	maintenance = append(maintenance, startJellyfinEvents(ctx, a.jws)...)
 	unsub := startCards(ctx, a.bot, a.database, a.jrnl, handlers, renderers)
 	a.bot.Start(ctx)
+	a.health.Start(ctx)
+	maintenance = append(maintenance, step{name: "health", run: within(a.health.Stop)})
 	go func() { a.outbox.Run(ctx); close(outboxDone) }()
 	context.AfterFunc(ctx, a.bot.StopIntake)
 	a.svc.Start()
@@ -423,6 +430,14 @@ func enabledFeatures(clients *clientset.Set) []string {
 		features = append(features, "bazarr")
 	}
 	return features
+}
+
+func newHealthMonitor(cfg *config.Config, clients *clientset.Set, bot *discord.Bot) *livecheck.HealthMonitor {
+	probes := livecheck.HealthConfig{Seerr: livecheck.SeerrProbe(cfg.Seerr.URL, cfg.Seerr.APIKey)}
+	if cfg.Discord.Token != "" {
+		probes.Discord = server.DiscordProbe(bot.Conn)
+	}
+	return livecheck.NewHealthMonitor(clients.Dispatcher(), probes)
 }
 
 func newJellyfinEvents(
