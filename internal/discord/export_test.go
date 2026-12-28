@@ -34,8 +34,13 @@ func NewWithSenderForTest(log *slog.Logger, api sender, ownerID, publicURL strin
 		panic(err)
 	}
 	b.api = api
+	b.cardEditGap = 0
 	return b
 }
+
+const ChannelEditGapForTest = channelEditGap
+
+func SetEditGapForTest(b *Bot, d time.Duration) { b.cardEditGap = d }
 
 func RenderForTest(c card.Card, publicURL string) []discordgo.MessageComponent {
 	return render(c, nil, overlay{}, publicURL)

@@ -77,6 +77,7 @@ type Bot struct {
 	cardRetryFirst time.Duration
 	cardRetryCap   time.Duration
 	cardPaceGap    time.Duration
+	cardEditGap    time.Duration
 	confirmFor     time.Duration
 	onPass         func()
 	onTimer        func()
@@ -113,6 +114,7 @@ func New(token, guildID, ownerID, publicURL string, log *slog.Logger) (*Bot, err
 		cardRetryFirst: cardRetryFirstDefault,
 		cardRetryCap:   cardRetryCapDefault,
 		cardPaceGap:    channelPaceGap,
+		cardEditGap:    channelEditGap,
 		confirmFor:     confirmWindow,
 		resyncEvery:    resyncEvery,
 		conn:           Conn{State: ConnIdle},

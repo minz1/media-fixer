@@ -2,6 +2,7 @@ package discord
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,10 @@ const (
 	channelPaceMaxGap     = 15 * time.Second
 	channelPaceSlack      = 250 * time.Millisecond
 	channelPaceSlackRatio = 4
+	channelEditGap        = 1100 * time.Millisecond
 	prefixSuffix          = ":"
+
+	kindReporterFeedback journal.Kind = "reporter_feedback"
 
 	detailsTooLong = "Details too long for Discord; review them on the dashboard"
 )
@@ -67,6 +71,7 @@ type cardRetryState struct {
 	failures  int
 	nextRetry time.Time
 	rateUntil time.Time
+	queued    time.Time
 }
 
 func (e cardRetryState) shouldDefer(trig cardTrigger, now time.Time) bool {
@@ -249,7 +254,7 @@ func (b *Bot) cardPass(
 	for _, id := range b.expireConfirms(now) {
 		addTrigger(trig, id, triggerMark)
 	}
-	for _, id := range slices.Sorted(maps.Keys(trig)) {
+	for _, id := range longestWaitingFirst(trig, msgs) {
 		if ctx.Err() != nil {
 			break
 		}
@@ -259,6 +264,21 @@ func (b *Bot) cardPass(
 	if b.onPass != nil {
 		b.onPass()
 	}
+}
+
+func longestWaitingFirst(trig map[string]cardTrigger, msgs map[string]cardRetryState) []string {
+	ids := slices.Sorted(maps.Keys(trig))
+	slices.SortStableFunc(ids, func(a, b string) int {
+		qa, qb := msgs[a].queued, msgs[b].queued
+		switch {
+		case qa.IsZero() == qb.IsZero():
+			return qa.Compare(qb)
+		case qa.IsZero():
+			return 1
+		}
+		return -1
+	})
+	return ids
 }
 
 func (b *Bot) armTimer(msgs map[string]cardRetryState, timer *time.Timer) {
@@ -323,13 +343,17 @@ func (b *Bot) cardStep(
 	if res.outcome == refreshFailed && ctx.Err() != nil {
 		return
 	}
-	b.recordCardResult(ctx, d, msgs, chRate, id, entry.failures, res)
+	b.recordCardResult(ctx, d, msgs, chRate, id, entry, res)
 }
 
 func (b *Bot) recordCardResult(
 	ctx context.Context, d *db.DB, msgs map[string]cardRetryState, chRate map[string]channelRateState,
-	id string, prevFailures int, res attemptResult,
+	id string, prev cardRetryState, res attemptResult,
 ) {
+	prevFailures, queued := prev.failures, prev.queued
+	if queued.IsZero() {
+		queued = b.now()
+	}
 	switch res.outcome {
 	case refreshShown, refreshHeld:
 		delete(msgs, id)
@@ -347,13 +371,15 @@ func (b *Bot) recordCardResult(
 		delete(msgs, id)
 		b.forget(id)
 	case refreshRateDeferred:
-		msgs[id] = cardRetryState{failures: prevFailures, nextRetry: res.retryAt, rateUntil: res.retryAt}
+		msgs[id] = cardRetryState{
+			failures: prevFailures, nextRetry: res.retryAt, rateUntil: res.retryAt, queued: queued,
+		}
 	case refreshFailed:
 		now := b.now()
 		failures := prevFailures + 1
 		retryAfter := rateLimitRetryAfter(res.err)
 		wait := max(cardBackoff(failures, b.cardRetryFirst, b.cardRetryCap), retryAfter)
-		next := cardRetryState{failures: failures, nextRetry: now.Add(wait)}
+		next := cardRetryState{failures: failures, nextRetry: now.Add(wait), queued: queued}
 		if retryAfter > 0 {
 			next.rateUntil = now.Add(retryAfter)
 			b.recordChannelRateLimit(chRate, res.channelID, now, retryAfter)
@@ -390,31 +416,29 @@ func (b *Bot) recordChannelRateLimit(
 func rateLimitRetryAfter(err error) time.Duration {
 	if limited, ok := errors.AsType[*discordgo.RateLimitError](err); ok &&
 		limited.RateLimit != nil && limited.TooManyRequests != nil {
-		return limited.RetryAfter
+		return cmp.Or(max(limited.RetryAfter, 0), time.Second)
 	}
 	if rest, ok := errors.AsType[*discordgo.RESTError](err); ok &&
 		rest.Response != nil && rest.Response.StatusCode == http.StatusTooManyRequests {
-		if d := parseRetryAfterREST(rest); d > 0 {
-			return d
-		}
-		return time.Second
+		return cmp.Or(parseRetryAfterREST(rest), time.Second)
 	}
 	return 0
 }
 
 func parseRetryAfterREST(rest *discordgo.RESTError) time.Duration {
-	if hdr := strings.TrimSpace(rest.Response.Header.Get("Retry-After")); hdr != "" {
-		if secs, err := strconv.ParseFloat(hdr, 64); err == nil && secs > 0 {
-			return time.Duration(secs * float64(time.Second))
-		}
-	}
 	var body struct {
 		RetryAfter float64 `json:"retry_after"`
 	}
-	if json.Unmarshal(rest.ResponseBody, &body) == nil && body.RetryAfter > 0 {
-		return time.Duration(body.RetryAfter * float64(time.Second))
+	if json.Unmarshal(rest.ResponseBody, &body) != nil {
+		body.RetryAfter = 0
 	}
-	return 0
+	longest := body.RetryAfter
+	for _, name := range []string{"Retry-After", "X-RateLimit-Reset-After"} {
+		if secs, err := strconv.ParseFloat(strings.TrimSpace(rest.Response.Header.Get(name)), 64); err == nil {
+			longest = max(longest, secs)
+		}
+	}
+	return max(time.Duration(longest*float64(time.Second)), 0)
 }
 
 func (b *Bot) onEvent(ev *db.Event, last int64) int64 {
@@ -422,7 +446,9 @@ func (b *Bot) onEvent(ev *db.Event, last int64) int64 {
 		b.Refresh(card.IncidentSubject(""))
 	}
 	if slices.Contains(
-		[]journal.Kind{journal.KindStatusChanged, journal.KindDiagnosisCompleted, journal.KindRunFinished},
+		[]journal.Kind{
+			journal.KindStatusChanged, journal.KindDiagnosisCompleted, journal.KindRunFinished, kindReporterFeedback,
+		},
 		journal.Kind(ev.Kind),
 	) {
 		b.Refresh(card.IncidentSubject(ev.IncidentID))
@@ -657,6 +683,7 @@ func (b *Bot) editCardMessage(
 		},
 		discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false),
 	)
+	b.paceChannel(chRate, first.ChannelID)
 	var rest *discordgo.RESTError
 	switch {
 	case errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode == http.StatusNotFound:
@@ -668,18 +695,23 @@ func (b *Bot) editCardMessage(
 	case err != nil:
 		return attemptResult{outcome: refreshFailed, err: err, channelID: first.ChannelID}, true
 	}
-	if st, paced := chRate[first.ChannelID]; paced && b.now().Before(st.paceUntil) {
-		gap := st.paceGap
-		if gap <= 0 {
-			gap = b.cardPaceGap
-		}
-		if gap <= 0 {
-			gap = channelPaceGap
-		}
-		st.until = b.now().Add(gap)
-		chRate[first.ChannelID] = st
-	}
 	return attemptResult{}, false
+}
+
+func (b *Bot) paceChannel(chRate map[string]channelRateState, channelID string) {
+	now := b.now()
+	st := chRate[channelID]
+	gap := b.cardEditGap
+	if now.Before(st.paceUntil) {
+		gap = max(gap, st.paceGap)
+	}
+	if gap <= 0 {
+		return
+	}
+	if until := now.Add(gap); until.After(st.until) {
+		st.until = until
+	}
+	chRate[channelID] = st
 }
 
 func textLen(cs []discordgo.MessageComponent) int {

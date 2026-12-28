@@ -1479,3 +1479,19 @@ func TestUpdater_PressAfterShortRateLimitBypassesBackoff(t *testing.T) {
 	discord.SetOverlayForTest(e.bot, "m1", "After rate limit")
 	e.waitEdits(2)
 }
+
+func TestReporterFeedbackEventRefreshesOwnerCard(t *testing.T) {
+	t.Parallel()
+	e := newCardEnv(t, "")
+	r := newRenderer(true)
+	r.set("inc:1", card.Update{Status: "first"})
+	e.trackInc("m1", "inc:1")
+	e.start(map[string]card.Renderer{"inc": r.render})
+	e.waitEdits(1)
+	r.set("inc:1", card.Update{Status: "confirmed by reporter"})
+	e.event(1, "1", "reporter_feedback")
+	edits := e.waitEdits(2)
+	if got := editJSON(t, edits[1]); !strings.Contains(got, "confirmed by reporter") {
+		t.Errorf("edit = %s, want the refreshed card", got)
+	}
+}
