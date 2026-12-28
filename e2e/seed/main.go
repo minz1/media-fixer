@@ -10,6 +10,7 @@ import (
 
 	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/stuckqueue"
 )
 
 const (
@@ -17,9 +18,12 @@ const (
 	linkID      = 3
 	samuraiID   = 4
 	indexer     = "Nyaa"
+	linkTitle   = "Link Click"
 	linkRel     = "Link.Click.S01.1080p.WEB"
 	day         = 24 * time.Hour
 	stuckStreak = 4
+
+	whatPlayback = "playback"
 )
 
 func main() {
@@ -55,6 +59,9 @@ func run(path string, late bool) error {
 	if err = seedTargets(ctx, d); err != nil {
 		return err
 	}
+	if err = seedStuckDownload(ctx, d); err != nil {
+		return err
+	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"ids": ids, "statuses": statuses})
 }
 
@@ -75,7 +82,7 @@ func seedIncidents(ctx context.Context, d *db.DB) (map[string]string, map[string
 	}
 	ids, statuses := map[string]string{}, map[string]string{}
 	for _, sp := range specs {
-		id, err := seedIncident(ctx, d, sp.title, sp.status, finding)
+		id, err := seedIncident(ctx, d, sp.title, whatPlayback, sp.status, finding)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -89,6 +96,11 @@ func seedIncidents(ctx context.Context, d *db.DB) (map[string]string, map[string
 			ids[sp.key] = id
 		}
 	}
+	audioID, err := seedAudio(ctx, d)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids["audio"] = audioID
 	return ids, statuses, nil
 }
 
@@ -104,7 +116,7 @@ func seedSweep(ctx context.Context, d *db.DB) error {
 			Target: "s4:1", SeriesID: samuraiID, SeriesTitle: "Samurai Champloo",
 			ReleaseTitle: "Samurai.Champloo.S01.1080p.BluRay", Result: "grabbed",
 		},
-		{Target: "s3:1", SeriesID: linkID, SeriesTitle: "Link Click", ReleaseTitle: linkRel, Result: "refused"},
+		{Target: "s3:1", SeriesID: linkID, SeriesTitle: linkTitle, ReleaseTitle: linkRel, Result: "refused"},
 		{Target: "s2:1", SeriesID: novaID, SeriesTitle: "NOVA", Result: "no_pack"},
 	}
 	for i := range items {
@@ -135,10 +147,21 @@ func seedSweep(ctx context.Context, d *db.DB) error {
 	return d.FinishSweepRun(ctx, bs, "done", "", db.SweepCounts{}, start.Add(time.Hour+time.Minute))
 }
 
+func seedStuckDownload(ctx context.Context, d *db.DB) error {
+	row := db.StuckRow{
+		App: string(stuckqueue.AppSonarr), DownloadID: "LC0102", State: string(stuckqueue.StateWaiting),
+		Offered: string(stuckqueue.OfferRemove), FirstSeen: time.Now().Add(-2 * day),
+	}
+	return d.ApplyStuck(ctx, row.App, []string{row.DownloadID},
+		func(map[string]*db.StuckRow) ([]db.StuckRow, []string, error) {
+			return []db.StuckRow{row}, nil, nil
+		})
+}
+
 func seedTargets(ctx context.Context, d *db.DB) error {
 	now := time.Now()
 	targets := []db.SweepTarget{
-		{Target: "s3:1", SeriesID: linkID, SeriesTitle: "Link Click", Streak: stuckStreak},
+		{Target: "s3:1", SeriesID: linkID, SeriesTitle: linkTitle, Streak: stuckStreak},
 		{Target: "s4:1", SeriesID: samuraiID, SeriesTitle: "Samurai Champloo", Streak: 1},
 		{Target: "s2:1", SeriesID: novaID, SeriesTitle: "NOVA"},
 	}

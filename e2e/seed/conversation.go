@@ -131,7 +131,7 @@ func seedRound(ctx context.Context, jr *journal.Journal, id string, round int, s
 
 func seedInvestigating(ctx context.Context, d *db.DB) (map[string]string, map[string]string, error) {
 	title := "Frieren S01E07 audio out of sync"
-	id, err := seedIncident(ctx, d, title, db.StatusInvestigating, nil)
+	id, err := seedIncident(ctx, d, title, whatPlayback, db.StatusInvestigating, nil)
 	if err != nil {
 		return nil, nil, err
 	}

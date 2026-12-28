@@ -2,20 +2,27 @@ import json
 import os
 import sys
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
 from shots import BASE, PAGES, SCHEMES, SEED, VIEWPORTS
 
-SONARR = "http://127.0.0.1:18989"
+SONARR = f"http://127.0.0.1:{os.environ.get('E2E_SONARR_PORT', '18989')}"
 SHOTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "shots")
 os.makedirs(SHOTS, exist_ok=True)
 
 EXPECT = {
     "incident": ["Link Click S01E02 will not play"],
     "monitoring": ["Samurai Champloo"],
-    "maintenance": ["Pack sweep", "Stuck queue", "Incident timers"],
+    "incident-audio": ["Bazarr offline", "Seerr degraded", "Current vs candidates", "Target file is readable", "+80"],
+    "maintenance": ["Pack sweep", "Stuck queue", "Grabs / 24 h", "Stuck seasons"],
+    "settings-sweep": ["Pack sweep", "Stuck queue", "Incident timers", "Max grabs"],
+    "settings-stuck": ["Import timeout"],
+    "settings-timers": ["Download tracking"],
+    "health": ["Capabilities", "Services", "Playback diagnosis", "Pack sweep", "Sonarr", "Deep tool check"],
+    "selftest": ["Capabilities", "Deep tool check"],
 }
 
 POLL_JS = """
@@ -96,6 +103,19 @@ def check(cond, msg):
         sys.exit(f"FAIL: {msg}")
 
 
+def armed_click(button):
+    el = button.element_handle()
+    el.click()
+    check("is-armed" in (el.get_attribute("class") or ""), "first click did not arm the confirm")
+    el.click()
+
+
+def expect_ok(pg, want):
+    pg.wait_for_selector("#notice p")
+    got = pg.inner_text("#notice")
+    check(want in got and pg.locator("#notice p.notice-ok").count() == 1, f"notice is {got!r}, want {want!r}")
+
+
 def writes():
     with urllib.request.urlopen(SONARR + "/_writes", timeout=5) as r:
         return json.load(r)
@@ -105,7 +125,7 @@ def import_and_grab(br):
     for scheme in SCHEMES:
         for tag, width in VIEWPORTS:
             pg = br.new_page(color_scheme=scheme, viewport={"width": width, "height": 900})
-            pg.on("dialog", lambda d: d.accept())
+            pg.set_default_timeout(10000)
             pg.goto(BASE + "/monitoring/3", wait_until="load")
             pg.locator("form[hx-post$='/import/propose'] button").first.click()
             pg.wait_for_selector("form[hx-post$='/import'] input[name=row]", timeout=10000)
@@ -116,31 +136,113 @@ def import_and_grab(br):
                 check(False, msg)
             pg.screenshot(path=f"{SHOTS}/proposal-{scheme}-{tag}.png", full_page=True)
             if (scheme, tag) == ("light", "desk"):
-                pg.click("button:has-text('Import selected files')")
-                pg.wait_for_selector("#notice p.notice-ok")
-                check("Import started" in pg.inner_text("#notice"), "import gave no 'Import started'")
+                armed_click(pg.locator("form[hx-post$='/import'] button[type=submit]"))
+                expect_ok(pg, "Import started")
                 imports = [w for w in writes() if w.get("name") == "ManualImport"]
                 check(len(imports) == 1, f"{len(imports)} ManualImport commands, want 1")
                 check(len(imports[0]["files"]) == 2, "ManualImport did not carry the two ticked files")
-            pg.locator("form[hx-post$='/releases'] button").first.click()
+            armed_click(pg.locator("form[hx-post$='/releases'] button").first)
             pg.wait_for_selector("#monitor-show table button:has-text('Grab'), #monitor-show .empty, #monitor-show .notice-err", timeout=15000)
             check(pg.locator("button:has-text('Grab')").count() > 0, "Find releases listed nothing to grab")
             for msg in layout(pg, f"releases {scheme} {tag}"):
                 check(False, msg)
+            height = pg.evaluate("document.documentElement.scrollHeight")
+            check(height < 5000, f"releases {scheme} {tag}: the list makes the page {height}px tall")
             pg.screenshot(path=f"{SHOTS}/releases-{scheme}-{tag}.png", full_page=True)
             if (scheme, tag) == ("light", "desk"):
-                pg.locator("button:has-text('Grab')").first.click()
-                pg.wait_for_selector("#notice p.notice-ok")
-                check("Grabbed." in pg.inner_text("#notice"), "grab gave no 'Grabbed.'")
+                armed_click(pg.locator("button:has-text('Grab')").first)
+                expect_ok(pg, "Grabbed.")
                 posts = [w for w in writes() if w.get("kind") == "release"]
                 check(len(posts) == 1, f"{len(posts)} release POSTs, want 1")
             pg.close()
 
 
+def maintenance_views(pg):
+    pg.goto(BASE + "/maintenance#settings-sweep", wait_until="load")
+    guard = pg.locator("#maint-guard")
+    grabs = pg.locator("#timer-max_grabs")
+    before = grabs.input_value()
+    grabs.fill("7")
+    pg.click("[data-maint-view=overview]")
+    check(guard.is_visible() and "Pack sweep" in guard.inner_text(), "leaving dirty settings shows no confirm")
+    check(grabs.is_visible(), "dirty settings were left without a confirm")
+    for msg in layout(pg, "dirty settings"):
+        check(False, msg)
+    pg.click("[data-guard=stay]")
+    check(not guard.is_visible() and grabs.input_value() == "7", "Keep editing lost the change")
+    pg.click("[data-maint-section=stuck]")
+    pg.click("[data-guard=discard]")
+    check(pg.locator("#timer-min_age_hours").is_visible(), "Discard did not open the other section")
+    check(grabs.input_value() == before, "Discard kept the change")
+
+    pg.click("[data-maint-view=overview]")
+    dry = pg.locator("#stuck-queue [data-proxy=dry_run]")
+    was = dry.is_checked()
+    pg.route("**/stuck-queue/settings", lambda r: r.abort())
+    dry.click()
+    pg.wait_for_selector("#notice p.notice-err")
+    check(dry.is_checked() == was and dry.is_enabled(), "a failed switch does not go back")
+    pg.unroute("**/stuck-queue/settings")
+    for want in (not was, was):
+        with pg.expect_response("**/stuck-queue/settings"):
+            dry.click()
+        pg.wait_for_selector("#notice p.notice-ok")
+        pg.reload(wait_until="load")
+        check(dry.is_checked() == want, "the overview switch was not saved")
+
+
+def health(pg):
+    pg.goto(BASE + "/health", wait_until="load")
+    held = []
+    pg.route("**/health/refresh", lambda r: held.append(r))
+    btn = pg.locator("button[hx-post$='/health/refresh']")
+    btn.click()
+    pg.wait_for_timeout(300)
+    check(btn.is_disabled() and len(held) == 1, "health Refresh not disabled while running")
+    with pg.expect_response("**/health/refresh") as got:
+        held[0].continue_()
+    check(got.value.status == 200, f"health refresh: HTTP {got.value.status}")
+    pg.wait_for_function("!document.querySelector(\"button[hx-post$='/health/refresh']\").disabled")
+    pg.unroute("**/health/refresh")
+    check(pg.locator("#health-status").count() == 1, "health refresh lost or doubled #health-status")
+    check(pg.locator("#health-status .cap").count() == 7, "health page does not list 7 capabilities")
+    check(pg.locator("#health-status tbody tr").count() == 9, "health page does not list 9 services")
+    check(not pg.locator("form[hx-post$='/selftest/run']").is_visible(), "the deep check is open by default")
+    pg.click("summary:has-text('Deep tool check')")
+    check(pg.locator("form[hx-post$='/selftest/run'] .switch").is_visible(), "the deep check has no writes switch")
+    for msg in layout(pg, "deep check"):
+        check(False, msg)
+
+
+def workbench(pg):
+    pg.goto(BASE + "/", wait_until="load")
+    rows = pg.locator("#incidents-list tr[data-row-id]:visible")
+    titles = lambda: [t.strip() for t in rows.locator(".row-link").all_inner_texts()]
+    check("/health" in (pg.locator("#health-card a").get_attribute("href") or ""), "no Health card on the workbench")
+    pg.select_option("#incident-sort", "title")
+    check(titles() == sorted(titles(), key=str.lower), f"not sorted by title: {titles()}")
+    pg.select_option("#incident-sort", "action")
+    check(rows.first.get_attribute("data-bucket") == "needs_action", "Needs action does not sort first")
+    pg.click("[data-group=show]")
+    heads = pg.locator(".group-row:visible")
+    check(any("Link Click" in h and "2" in h for h in heads.all_inner_texts()), "By show does not group Link Click")
+    for msg in layout(pg, "grouped incidents"):
+        check(False, msg)
+    pg.click("[data-filter-what=audio]")
+    check(rows.count() == 1 and "AUDIO" in rows.first.inner_text(), "the Audio chip does not leave one AUDIO row")
+    check(heads.count() == 1, "empty groups stay visible")
+    pg.reload(wait_until="load")
+    check(pg.locator("[data-group=show]").get_attribute("aria-pressed") == "true", "grouping lost on reload")
+    pg.click("[data-group=flat]")
+    pg.select_option("#incident-sort", "newest")
+    check(pg.locator(".group-row").count() == 0, "group rows left in the flat list")
+
+
 def interactions(br):
     pg = br.new_page(viewport={"width": 1280, "height": 900})
-    pg.on("dialog", lambda d: d.accept())
+    pg.set_default_timeout(10000)
     pg.goto(BASE + "/maintenance", wait_until="load")
+    check(pg.locator("#maint input[type=number]:visible").count() == 0, "the overview shows numeric inputs")
     held = []
     pg.route("**/stuck-queue/run", lambda r: held.append(r))
     btn = pg.locator("form[hx-post$='/stuck-queue/run'] button")
@@ -170,21 +272,30 @@ def interactions(br):
         pass
     check(pg.locator("#notice p").count() == 0, "a poll's own error notice stays after the poll recovers")
 
+    maintenance_views(pg)
+
     pg.goto(BASE + "/maintenance", wait_until="load")
+    pg.click("[data-maint-view=settings]")
+    pg.click("[data-maint-section=timers]")
+    check(pg.url.endswith("#settings-timers"), f"settings section not in the URL: {pg.url}")
     sent = []
     pg.on("request", lambda r: sent.append(r.url) if "incident-timers" in r.url else None)
+    save = pg.locator("#incident-timers button[type=submit]")
+    reset = pg.locator("#incident-timers [data-reset=stall_minutes]")
+    check(not save.is_visible() and not reset.is_visible(), "Save or Reset shown before any change")
     pg.fill("#timer-stall_minutes", "99")
-    pg.click("[data-reset=stall_minutes]")
+    check(save.is_visible(), "Save bar hidden with a changed field")
+    reset.click()
+    check(not save.is_visible() and not reset.is_visible(), "Save or Reset still shown after Reset")
     check(pg.input_value("#timer-stall_minutes") == "60", "timers Reset did not restore the default")
     check(not sent, f"timers Reset sent a request: {sent}")
     pg.fill("#timer-stall_minutes", "61")
     held = []
     pg.route("**/incident-timers/settings", lambda r: held.append(r))
-    save = pg.locator("#incident-timers button[type=submit]")
     save.click()
     pg.wait_for_timeout(300)
     check(save.is_disabled(), "timers Save not disabled while saving")
-    check(not pg.locator("#incident-timers [data-reset=stall_minutes]").is_disabled(), "timers Reset disabled by Save")
+    check(reset.is_visible() and not reset.is_disabled(), "timers Reset hidden or disabled by Save")
     check(len(held) == 1, "timers Save request was not held")
     held[0].continue_()
     pg.wait_for_selector("#notice p.notice-ok")
@@ -192,20 +303,26 @@ def interactions(br):
     check("Saved" in pg.inner_text("#notice"), "timers Save notice does not say Saved")
     box = pg.locator("#notice").bounding_box()
     check(box and 0 <= box["y"] < 900, "timers Save notice outside the viewport")
+    check(pg.locator("#incident-timers").is_visible(), "Save left the timers section")
 
     pg.click("#pause-toggle button")
     pg.wait_for_selector("#pause-toggle >> text=Resume")
-    check(pg.url.endswith("/media/maintenance"), f"Pause navigated away: {pg.url}")
+    check("/media/maintenance" in pg.url, f"Pause navigated away: {pg.url}")
     pg.click("#pause-toggle button")
     pg.wait_for_selector("#pause-toggle >> text=Pause agent")
-    check(pg.url.endswith("/media/maintenance"), f"Resume navigated away: {pg.url}")
+    check("/media/maintenance" in pg.url, f"Resume navigated away: {pg.url}")
+
+    health(pg)
+    workbench(pg)
 
     pg.goto(BASE + "/monitoring/3", wait_until="load")
     pg.route("**/explain", lambda r: r.fulfill(status=500, body="boom"))
-    pg.locator("form[hx-post$='/explain'] button").click()
+    explain = pg.locator("form[hx-post$='/explain'] button[type=submit]")
+    armed_click(explain)
     pg.wait_for_selector("#notice p.notice-err")
     check("boom" in pg.inner_text("#notice"), "explain 500 text not shown in #notice")
     check(pg.locator("form[hx-post$='/explain']").count() == 1, "explain card was replaced by the error")
+    check("is-armed" not in (explain.get_attribute("class") or ""), "Explain stays armed after it failed")
     pg.unroute("**/explain")
 
     import_and_grab(br)
@@ -214,8 +331,7 @@ def interactions(br):
     pg.locator("a", has_text="NOVA S01E01").first.click()
     pg.wait_for_load_state("load")
     pg.locator("button", has_text="Mark resolved").first.click()
-    pg.wait_for_selector("#notice p.notice-ok")
-    check("Marked resolved." in pg.inner_text("#notice"), "Resolve gave no 'Marked resolved.'")
+    expect_ok(pg, "Marked resolved.")
     check("?done=" not in pg.url, f"?done= left in the URL: {pg.url}")
     check(pg.locator("#notice").count() == 1, "more than one #notice after Resolve")
     check(pg.locator("nav").count() == 1, "more than one tabs nav after Resolve")
@@ -224,6 +340,7 @@ def interactions(br):
 
 def live_steps(br):
     pg = br.new_page(viewport={"width": 390, "height": 900})
+    pg.set_default_timeout(10000)
     pg.goto(BASE + PAGES["transcript-investigating"], wait_until="load")
     steps = pg.locator("#incident-transcript [data-step]")
     before = steps.count()
@@ -247,33 +364,73 @@ def live_steps(br):
     pg.close()
 
 
-def main():
+def open_states(pg, scheme, tag):
+    problems = []
+
+    def look(name):
+        pg.wait_for_timeout(300)
+        problems.extend(layout(pg, f"{name} {scheme} {tag}"))
+        pg.screenshot(path=f"{SHOTS}/{name}-{scheme}-{tag}.png")
+
+    pg.goto(BASE + "/maintenance", wait_until="load")
+    pg.click("[data-maint-view=settings]")
+    pg.fill("#timer-max_grabs", "7")
+    look("save-bar")
+    pg.click("[data-maint-view=overview]")
+    pg.wait_for_selector("#maint-guard", state="visible")
+    look("unsaved-confirm")
+    pg.goto(BASE + "/health", wait_until="load")
+    pg.click("summary:has-text('Deep tool check')")
+    look("deep-check")
+    pg.goto(BASE + "/", wait_until="load")
+    pg.click("[data-group=show]")
+    look("grouped")
+    pg.goto(BASE + PAGES["incident-audio"], wait_until="load")
+    pg.locator("button", has_text="Approve & Run").click()
+    look("armed-approve")
+    return problems
+
+
+def walk_pages(combo):
+    scheme, (tag, width) = combo
+    problems = []
     with sync_playwright() as pw:
         br = pw.chromium.launch()
-        problems = []
-        for scheme in SCHEMES:
-            for tag, width in VIEWPORTS:
-                pg = br.new_page(color_scheme=scheme, viewport={"width": width, "height": 900})
-                errors = []
-                pg.on("pageerror", lambda e: errors.append(str(e)))
-                pg.on("console", lambda m: m.type == "error" and errors.append(m.text))
-                for name, path in PAGES.items():
-                    where = f"{name} {scheme} {tag}"
-                    resp = pg.goto(BASE + path, wait_until="load")
-                    pg.wait_for_timeout(800)
-                    check(resp.status == 200, f"{where}: HTTP {resp.status}")
-                    check(not errors, f"{where}: console errors {errors}")
-                    text = pg.inner_text("body")
-                    for want in EXPECT.get(name, []):
-                        check(want in text, f"{where}: missing {want!r}")
-                    problems += layout(pg, where)
-                    if name == "incidents":
-                        rows = pg.locator("a[href*='/incidents/']").count()
-                        check(rows == 5, f"{where}: {rows} incident rows, want 5")
-                pg.close()
-        check(not problems, "layout:\n" + "\n".join(problems))
-        interactions(br)
+        pg = br.new_page(color_scheme=scheme, viewport={"width": width, "height": 900})
+        pg.set_default_timeout(10000)
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        for name, path in PAGES.items():
+            where = f"{name} {scheme} {tag}"
+            resp = pg.goto(BASE + path, wait_until="load")
+            pg.wait_for_timeout(800)
+            if resp and resp.status != 200:
+                problems.append(f"{where}: HTTP {resp.status}")
+            if errors:
+                problems.append(f"{where}: console errors {errors}")
+                errors.clear()
+            text = pg.inner_text("body")
+            problems += [f"{where}: missing {want!r}" for want in EXPECT.get(name, []) if want not in text]
+            problems += layout(pg, where)
+            if name == "incidents":
+                rows = pg.locator("a[href*='/incidents/']").count()
+                if rows != 6:
+                    problems.append(f"{where}: {rows} incident rows, want 6")
+        problems += open_states(pg, scheme, tag)
+        br.close()
+    return problems
+
+
+def main():
+    combos = [(scheme, view) for scheme in SCHEMES for view in VIEWPORTS]
+    with ThreadPoolExecutor(len(combos)) as pool:
+        problems = [p for found in pool.map(walk_pages, combos) for p in found]
+    check(not problems, "layout:\n" + "\n".join(problems))
+    with sync_playwright() as pw:
+        br = pw.chromium.launch()
         live_steps(br)
+        interactions(br)
         br.close()
     print("statuses:", sorted(SEED["statuses"].items()))
     print("walk ok")

@@ -29,7 +29,7 @@ type seeder struct {
 func (s seeder) decide(ev lifecycle.Event) db.Decide {
 	return func(cur lifecycle.Snapshot) (db.Decision, error) {
 		cur.In.Limits = s.l
-		ev.Gen = cur.Generation
+		ev.Gen, ev.Version, ev.HasVersion = cur.Generation, cur.Version, true
 		d, err := lifecycle.Next(cur, ev, time.Now())
 		return db.Decision{Decision: d}, err
 	}
@@ -41,14 +41,14 @@ func (s seeder) step(ctx context.Context, id string, ev lifecycle.Event) error {
 }
 
 func seedIncident(
-	ctx context.Context, d *db.DB, title string, st db.IncidentStatus, finding map[string]any,
+	ctx context.Context, d *db.DB, title, what string, st db.IncidentStatus, finding map[string]any,
 ) (string, error) {
 	s := seeder{d: d, l: seedLimits()}
 	if st == db.StatusBlocked {
 		s.l.SystemicThreshold = 0
 	}
 	a, err := d.CreateFromReport(ctx, &db.NewIncident{
-		Source: "discord", ReportedBy: "viewer", What: "playback", Title: title, Details: "Reported from the e2e seed.",
+		Source: "discord", ReportedBy: "viewer", What: what, Title: title, Details: "Reported from the e2e seed.",
 	}, s.decide(lifecycle.Event{Kind: lifecycle.Reported}))
 	if err != nil || st == db.StatusBlocked || st == db.StatusOpen {
 		return a.Snap.ID, err
@@ -64,11 +64,16 @@ func seedIncident(
 	if err = s.step(
 		ctx,
 		id,
-		lifecycle.Event{Kind: lifecycle.AttemptFinished, Finding: &lifecycle.Finding{JSON: b}},
+		lifecycle.Event{Kind: lifecycle.AttemptFinished, Finding: seedFinding(finding, b)},
 	); err != nil {
 		return id, err
 	}
 	return id, s.step(ctx, id, s.conclusion(st))
+}
+
+func seedFinding(finding map[string]any, raw []byte) *lifecycle.Finding {
+	action, _ := finding["escalate_action"].(string)
+	return &lifecycle.Finding{EscalateAction: action, JSON: raw}
 }
 
 func (s seeder) conclusion(st db.IncidentStatus) lifecycle.Event {
