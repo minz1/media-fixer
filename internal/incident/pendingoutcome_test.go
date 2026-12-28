@@ -1009,6 +1009,7 @@ func TestArmRadarrDownloadWake_MatchesTitleOrTmdbID(t *testing.T) {
 	}{
 		{"title", "tracked", 0, true},
 		{"tmdb id under another title", "Tracked: Director's Cut", 603, true},
+		{"same title different tmdb", "tracked", 604, false},
 		{"neither", "Nobody", 604, false},
 		{"empty", "", 0, false},
 	} {

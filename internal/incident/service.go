@@ -223,6 +223,9 @@ func newIncident(id string, r *Report) *db.NewIncident {
 }
 
 func (s *Service) HandleSeerrReopen(ctx context.Context, r *Report) (*db.Incident, error) {
+	if err := s.db.CancelPendingSeerrResolve(ctx, r.SeerrIssueID); err != nil {
+		s.log.WarnContext(ctx, "cancel pending seerr resolve", "issue", r.SeerrIssueID, "error", err)
+	}
 	id, err := s.db.FindIncidentIDBySeerrIssue(ctx, r.SeerrIssueID)
 	if errors.Is(err, db.ErrNotFound) {
 		return s.Handle(ctx, r)
@@ -262,17 +265,26 @@ func (s *Service) foldIntoLinked(ctx context.Context, id string, r *Report) (db.
 	return a, nil
 }
 
+type reopenSystemicError struct{}
+
+func (reopenSystemicError) Error() string {
+	return "reopen held back: systemic incident threshold reached"
+}
+
 func (s *Service) reopenLinked(ctx context.Context, inc *db.Incident, version int64, r *Report) {
-	open, err := s.db.CountOpenIncidents(ctx)
-	if err == nil && open < SystematicIncidentThreshold {
-		ev := lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: version, HasVersion: true}
-		if _, err = s.apply(ctx, inc.ID, ev, nil); err == nil {
-			s.log.InfoContext(ctx, "reopened incident for reopened seerr issue",
-				"incident", inc.ID, "issue", r.SeerrIssueID)
-			return
+	ev := lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: version, HasVersion: true}
+	_, err := s.applyGuarded(ctx, inc.ID, ev, nil, func(cur lifecycle.Snapshot) error {
+		if cur.In.ActiveCount >= SystematicIncidentThreshold {
+			return reopenSystemicError{}
 		}
+		return nil
+	})
+	if err == nil {
+		s.log.InfoContext(ctx, "reopened incident for reopened seerr issue",
+			"incident", inc.ID, "issue", r.SeerrIssueID)
+		return
 	}
-	if err != nil {
+	if !errors.As(err, new(reopenSystemicError)) {
 		s.log.WarnContext(ctx, "reopen incident for seerr issue", "incident", inc.ID, "error", err)
 	}
 	s.notifyFoldedReport(ctx, inc, r)

@@ -13,18 +13,27 @@ import (
 )
 
 const (
-	siblingLimit      = 10
-	episodeMinDigits  = 1
-	episodeMaxSeason  = 2
-	episodeMaxNumber  = 3
-	seerrTVMarker     = "[media_type:tv]"
-	familyPlayback    = "playback"
-	familySubtitles   = "subtitles"
-	familyStuckRead   = "stuck_read"
-	familyInfra       = "infra"
-	familyAudio       = "audio"
-	whatOther         = "other"
-	kindReporterAdded = "reporter_added"
+	siblingLimit                  = 10
+	episodeMinDigits              = 1
+	episodeMaxSeason              = 2
+	episodeMaxNumber              = 3
+	seerrTVMarker                 = "[media_type:tv]"
+	familyPlayback                = "playback"
+	familySubtitles               = "subtitles"
+	familyStuckRead               = "stuck_read"
+	familyInfra                   = "infra"
+	familyAudio                   = "audio"
+	whatOther                     = "other"
+	kindReporterAdded             = "reporter_added"
+	findBySeerrIssueForDedupQuery = `
+		SELECT id, created_at, updated_at, status, source, reported_by, what, title,
+		       COALESCE(jellyfin_item_id,''), COALESCE(details,''),
+		       COALESCE(finding,''), COALESCE(recommended_actions,''),
+		       action_count, autonomous_locked, version, generation, parked, COALESCE(reason, ''), stuck_read_reran
+		FROM incidents
+		WHERE id IN (SELECT incident_id FROM incident_seerr_issues WHERE issue_id = ?)
+		  AND status IN (SELECT value FROM json_each(?))
+		ORDER BY CASE WHEN status = 'manual_test_needed' THEN 1 ELSE 0 END, created_at DESC`
 	findByItemIDQuery = `
 		SELECT id, created_at, updated_at, status, source, reported_by, what, title,
 		       COALESCE(jellyfin_item_id,''), COALESCE(details,''),
@@ -287,6 +296,18 @@ func (d *DB) findMergeCandidate(ctx context.Context, tx *sql.Tx, r *NewIncident)
 	statuses, err := dedupStatusesJSON()
 	if err != nil {
 		return nil, err
+	}
+	if issueID := strings.TrimSpace(r.SeerrIssueID); issueID != "" {
+		candidates, qerr := queryIncidents(ctx, tx, findBySeerrIssueForDedupQuery, issueID, statuses)
+		if qerr != nil {
+			return nil, qerr
+		}
+		if len(candidates) > 0 {
+			if aerr := attachMedia(ctx, tx, candidates[0]); aerr != nil {
+				return nil, aerr
+			}
+			return candidates[0], nil
+		}
 	}
 	if itemID := strings.TrimSpace(r.JellyfinItemID); itemID != "" {
 		inc, ferr := pickMatchingIncident(ctx, tx, r, findByItemIDQuery, itemID, statuses)

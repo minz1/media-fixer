@@ -388,7 +388,7 @@ func addReport(ctx context.Context, tx *sql.Tx, id string, r *NewIncident) ([]*E
 		return nil, nil, err
 	}
 	if r.Media != nil {
-		if _, err = tx.ExecContext(ctx, insertMediaIfMissingQuery, mediaArgs(id, *r.Media)...); err != nil {
+		if _, err = tx.ExecContext(ctx, mergeMediaQuery, mediaArgs(id, *r.Media)...); err != nil {
 			return nil, nil, fmt.Errorf("record incident media: %w", err)
 		}
 	}

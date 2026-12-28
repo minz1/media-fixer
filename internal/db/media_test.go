@@ -224,3 +224,63 @@ func TestFindIncidentIDBySeerrIssue_PrefersUnfinished(t *testing.T) {
 		t.Fatalf("issues = %v (err %v)", linked, err)
 	}
 }
+
+func TestCreateFromReport_FoldBackfillsTmdbIDAndBlocksRemake(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	first, err := d.CreateFromReport(
+		ctx,
+		dedupReport("Dune", "cant_play", &db.MediaInfo{MediaType: db.MediaMovie}),
+		openDecide,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := d.CreateFromReport(
+		ctx,
+		dedupReport("Dune", "cant_play", &db.MediaInfo{MediaType: db.MediaMovie, TmdbID: 841}),
+		openDecide,
+	)
+	if err != nil || !second.Merged || second.Snap.ID != first.Snap.ID {
+		t.Fatalf(
+			"second merged=%v id=%s (err %v), want fold into %s",
+			second.Merged,
+			second.Snap.ID,
+			err,
+			first.Snap.ID,
+		)
+	}
+	media, err := d.GetIncidentMedia(ctx, first.Snap.ID)
+	if err != nil || media.TmdbID != 841 {
+		t.Fatalf("media = %+v (err %v), want tmdb 841", media, err)
+	}
+	remake, err := d.CreateFromReport(
+		ctx,
+		dedupReport("Dune", "cant_play", &db.MediaInfo{MediaType: db.MediaMovie, TmdbID: 438631}),
+		openDecide,
+	)
+	if err != nil || remake.Merged {
+		t.Fatalf("remake merged=%v (err %v), want separate incident", remake.Merged, err)
+	}
+}
+
+func TestCreateFromReport_SameSeerrIssueFoldsAcrossWhatChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	firstReq := dedupReport("Dune", "cant_play", nil)
+	firstReq.SeerrIssueID = "77"
+	first, err := d.CreateFromReport(ctx, firstReq, openDecide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryReq := dedupReport("Dune", "audio", nil)
+	retryReq.SeerrIssueID = "77"
+	retry, err := d.CreateFromReport(ctx, retryReq, openDecide)
+	if err != nil || !retry.Merged || retry.Snap.ID != first.Snap.ID {
+		t.Fatalf("retry merged=%v id=%s (err %v), want fold into %s", retry.Merged, retry.Snap.ID, err, first.Snap.ID)
+	}
+}

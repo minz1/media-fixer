@@ -59,12 +59,28 @@ func (s *Service) decide(ev lifecycle.Event, l lifecycle.Limits, extra eventsFor
 }
 
 func (s *Service) apply(ctx context.Context, id string, ev lifecycle.Event, extra eventsFor) (db.Applied, error) {
+	return s.applyGuarded(ctx, id, ev, extra, nil)
+}
+
+func (s *Service) applyGuarded(
+	ctx context.Context, id string, ev lifecycle.Event, extra eventsFor, guard func(lifecycle.Snapshot) error,
+) (db.Applied, error) {
 	release := s.runs.reserve(id)
 	defer release()
 	t := s.timers(ctx)
 	silent := s.db.IsIncidentSilent(ctx, id)
 	render, unclaim := s.render(t, "", silent)
-	a, err := s.db.ApplyIncident(ctx, id, s.decide(ev, s.limits(t), extra, render))
+	base := s.decide(ev, s.limits(t), extra, render)
+	decide := base
+	if guard != nil {
+		decide = func(cur lifecycle.Snapshot) (db.Decision, error) {
+			if err := guard(cur); err != nil {
+				return db.Decision{}, err
+			}
+			return base(cur)
+		}
+	}
+	a, err := s.db.ApplyIncident(ctx, id, decide)
 	if err != nil {
 		unclaim()
 		if errors.Is(err, lifecycle.ErrNoSpec) {

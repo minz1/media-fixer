@@ -115,10 +115,10 @@ func movieDownloadMatches(d *lifecycle.Download, media *db.MediaInfo, title stri
 	if d == nil || d.MediaType != db.MediaMovie {
 		return false
 	}
-	if title != "" && strings.EqualFold(d.Title, title) {
-		return true
+	if tmdbID > 0 && media != nil && media.MediaType == db.MediaMovie && media.TmdbID > 0 {
+		return media.TmdbID == tmdbID
 	}
-	return tmdbID > 0 && media != nil && media.MediaType == db.MediaMovie && media.TmdbID == tmdbID
+	return title != "" && strings.EqualFold(d.Title, title)
 }
 
 func downloadMatchesAny(d *lifecycle.Download, mediaType, title string, episodes []EpisodeRef) bool {

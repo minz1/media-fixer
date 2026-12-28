@@ -2083,3 +2083,28 @@ func TestHandleSeerrReopen_UnknownIssueOpensIncident(t *testing.T) {
 		t.Fatalf("issues = %v (err %v)", ids, err)
 	}
 }
+
+func TestHandleSeerrReopen_CancelsQueuedResolve(t *testing.T) {
+	t.Parallel()
+	env := newLifecycleEnv(t, nil)
+	seerr := &fakeSeerr{}
+	env.svc.SetSeerr(seerr)
+	s := seedLinked(t, env, lifecycle.Resolved)
+	now := time.Now()
+	if err := env.db.EnqueueOutbox(t.Context(), db.OutboxRow{
+		Key: "seerr-resolve:" + s.ID + ":31", IncidentID: s.ID, Target: "seerr:31", Kind: "seerr_resolve",
+		CreatedAt: now, NextAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.HandleSeerrReopen(t.Context(), linkedReopenReport()); err != nil {
+		t.Fatal(err)
+	}
+	env.svc.Outbox().Flush(t.Context(), now.Add(time.Minute))
+	seerr.mu.Lock()
+	resolved := len(seerr.resolved)
+	seerr.mu.Unlock()
+	if resolved != 0 {
+		t.Fatalf("seerr resolved %d times after reopen, want 0", resolved)
+	}
+}

@@ -29,8 +29,25 @@ type IncidentHealth struct {
 const (
 	insertMediaQuery = `INSERT INTO incident_media (incident_id, media_type, tmdb_id, season, episode)
 		VALUES (?, ?, ?, ?, ?)`
-	insertMediaIfMissingQuery = insertMediaQuery + ` ON CONFLICT(incident_id) DO NOTHING`
-	upsertMediaQuery          = insertMediaQuery + ` ON CONFLICT(incident_id) DO UPDATE SET
+	mergeMediaQuery = insertMediaQuery + ` ON CONFLICT(incident_id) DO UPDATE SET
+		tmdb_id = CASE
+			WHEN incident_media.tmdb_id = 0 AND excluded.tmdb_id > 0 AND incident_media.media_type = excluded.media_type
+			THEN excluded.tmdb_id
+			ELSE incident_media.tmdb_id
+		END,
+		season = CASE
+			WHEN incident_media.season IS NULL AND excluded.season IS NOT NULL
+				AND incident_media.media_type = 'tv' AND excluded.media_type = 'tv'
+			THEN excluded.season
+			ELSE incident_media.season
+		END,
+		episode = CASE
+			WHEN incident_media.season IS NULL AND excluded.season IS NOT NULL
+				AND incident_media.media_type = 'tv' AND excluded.media_type = 'tv'
+			THEN excluded.episode
+			ELSE incident_media.episode
+		END`
+	upsertMediaQuery = insertMediaQuery + ` ON CONFLICT(incident_id) DO UPDATE SET
 		media_type = excluded.media_type, tmdb_id = excluded.tmdb_id,
 		season = excluded.season, episode = excluded.episode`
 	mediaColumns  = `SELECT incident_id, media_type, tmdb_id, season, episode FROM incident_media`

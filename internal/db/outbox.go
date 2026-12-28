@@ -92,6 +92,17 @@ func (d *DB) ResetPendingDiscordOutbox(ctx context.Context, now time.Time) (int6
 	return res.RowsAffected()
 }
 
+func (d *DB) CancelPendingSeerrResolve(ctx context.Context, issueID string) error {
+	if issueID == "" {
+		return nil
+	}
+	return d.execOutbox(
+		ctx,
+		`DELETE FROM notify_outbox WHERE target = ? AND kind = 'seerr_resolve' AND sent_at IS NULL AND gave_up_at IS NULL`,
+		"seerr:"+issueID,
+	)
+}
+
 func (d *DB) GivenUpOwnerOutboxAfter(ctx context.Context, afterID int64, limit int) ([]OutboxRow, error) {
 	rows, err := d.read.QueryContext(ctx, `SELECT id, key, COALESCE(incident_id, ''), target, kind, body,
 		created_at, next_at, attempts FROM notify_outbox
