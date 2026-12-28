@@ -185,8 +185,6 @@ func (s *Server) incidentTranscript(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	turns, _ := data["Transcript"].([]transcriptTurn)
-	data["Transcript"] = s.withReporterFeedback(r.Context(), id, turns)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = s.tmpl.t.ExecuteTemplate(w, "transcript_page", data)
 }

@@ -81,6 +81,12 @@ func (s *Service) ReporterFeedbackHandler() card.Handler {
 	}
 }
 
+type staleFeedbackVersionError struct{}
+
+func (staleFeedbackVersionError) Error() string {
+	return "incident changed before reporter feedback resolved it"
+}
+
 func (s *Service) handleReporterWorks(ctx context.Context, inc *db.Incident, userID string) (card.Result, error) {
 	snap, err := s.db.GetIncidentSnapshot(ctx, inc.ID)
 	if err != nil {
@@ -98,13 +104,20 @@ func (s *Service) handleReporterWorks(ctx context.Context, inc *db.Incident, use
 	case lifecycle.None, lifecycle.Open, lifecycle.Reopened, lifecycle.Investigating,
 		lifecycle.AwaitingDownload, lifecycle.ManualTestNeeded, lifecycle.Blocked:
 	}
-	if !resolve && snap.Status != lifecycle.Resolved && !s.feedbackRecently(ctx, inc.ID, userID, verbWorks) {
-		s.recordFoldedNote(ctx, inc, userID, detailsWorks)
-	}
 	s.recordReporterFeedback(ctx, inc.ID, userID, verbWorks)
 	if resolve {
-		if err = s.Resolve(ctx, inc.ID, Version{N: snap.Version, Set: true}); err != nil &&
-			!errors.Is(err, ErrAlreadyResolved) {
+		ev := lifecycle.Event{Kind: lifecycle.OwnerResolve, Version: snap.Version, HasVersion: true}
+		_, err = s.applyGuarded(ctx, inc.ID, ev, nil, func(cur lifecycle.Snapshot) error {
+			if cur.Version != snap.Version ||
+				(cur.Status != lifecycle.AgentFixed && cur.Status != lifecycle.Verifying) {
+				return staleFeedbackVersionError{}
+			}
+			return nil
+		})
+		if errors.As(err, new(staleFeedbackVersionError)) {
+			return card.Result{Line: msgFeedbackWorksNoted}, nil
+		}
+		if err != nil && !errors.Is(err, ErrAlreadyResolved) {
 			return card.Result{}, err
 		}
 	}
@@ -126,7 +139,7 @@ func (s *Service) handleReporterBroken(ctx context.Context, inc *db.Incident, us
 	if lifecycle.IsActive(snap.Status) {
 		return card.Result{Line: msgFeedbackStillActive}, nil
 	}
-	if !s.paused.Load() {
+	if !s.paused.Load() && (snap.Status == lifecycle.Resolved || snap.Status == lifecycle.AgentFixed) {
 		ev := lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: snap.Version, HasVersion: true}
 		_, err = s.applyGuarded(ctx, inc.ID, ev, nil, belowSystemicThreshold)
 		if err == nil {
@@ -195,12 +208,22 @@ func (s *Service) appendReporterEvent(ctx context.Context, id, kind string, body
 }
 
 func (s *Service) feedbackRecently(ctx context.Context, id, userID, verb string) bool {
-	events, err := s.db.EventsByKinds(ctx, id, kindReporterFeedback)
+	events, err := s.db.EventsByKinds(ctx, id, kindReporterFeedback, "status_changed")
 	if err != nil {
 		return false
 	}
 	cutoff := time.Now().Add(-reporterBrokenCooldown)
 	for _, ev := range slices.Backward(events) {
+		if ev.Kind == "status_changed" {
+			var st struct {
+				Status lifecycle.State `json:"status"`
+			}
+			if json.Unmarshal(ev.Payload, &st) == nil &&
+				(st.Status == lifecycle.Resolved || st.Status == lifecycle.AgentFixed) {
+				return false
+			}
+			continue
+		}
 		var p reporterFeedbackPayload
 		if json.Unmarshal(ev.Payload, &p) != nil {
 			continue

@@ -156,10 +156,10 @@ func TestNoteFixed_AttachesReporterFeedbackButtons(t *testing.T) {
 	}
 }
 
-func feedbackClick(t *testing.T, svc *incident.Service, verb, incidentID, userID string) card.Result {
+func feedbackClick(t *testing.T, svc *incident.Service, verb, incidentID string) card.Result {
 	t.Helper()
 	res, err := svc.ReporterFeedbackHandler()(t.Context(), card.Action{
-		Kind: card.KindReporter, Verb: verb, Args: []string{incidentID}, UserID: userID,
+		Kind: card.KindReporter, Verb: verb, Args: []string{incidentID}, UserID: "90210",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,42 +181,74 @@ func TestReporterFeedback_WorksOnWaitingIncidentShowsOnOwnerCard(t *testing.T) {
 	env := newRoutingEnv(t, newGateAgent(blockOnCtx), nil, nil)
 	s := waitingIncident(t, env, "Confirmed By Name")
 
-	feedbackClick(t, env.svc, "works", s.ID, "90210")
-	feedbackClick(t, env.svc, "works", s.ID, "90210")
+	feedbackClick(t, env.svc, "works", s.ID)
+	feedbackClick(t, env.svc, "works", s.ID)
 
 	folded, err := env.db.ListFoldedReports(t.Context(), s.ID)
-	if err != nil || len(folded) != 1 {
-		t.Fatalf("folded = %+v (err %v), want one note for repeated clicks", folded, err)
-	}
-	if folded[0].Reporter != "Sam" || folded[0].Details != "Reporter clicked Works now" {
-		t.Errorf("folded = %+v, want Sam's Works now", folded[0])
+	if err != nil || len(folded) != 0 {
+		t.Fatalf("folded = %+v (err %v), want no inflated folded reports", folded, err)
 	}
 	r, err := env.svc.CardRenderer()(t.Context(), card.IncidentSubject(s.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(r.Update.Sections, func(f card.Field) bool {
-		return strings.Contains(f.Value, "latest by Sam: Reporter clicked Works now")
+		return f.Name == "Feedback" && f.Value == "Sam — Reporter clicked Works now"
 	}) {
-		t.Errorf("card sections = %+v, want the confirmation", r.Update.Sections)
+		t.Errorf("card sections = %+v, want Feedback section", r.Update.Sections)
+	}
+}
+
+func TestReporterFeedback_StillBrokenOnWaitingKeepsOwnerHandoff(t *testing.T) {
+	t.Parallel()
+	env := newRoutingEnv(t, newGateAgent(blockOnCtx), nil, nil)
+	s := waitingIncident(t, env, "Owner Pending")
+
+	res := feedbackClick(t, env.svc, "broken", s.ID)
+	if !strings.Contains(res.Line, "handed to the owner") {
+		t.Errorf("line = %q, want owner handoff", res.Line)
+	}
+	if got := env.snap(t, s.ID).Status; got != lifecycle.ManualTestNeeded {
+		t.Errorf("status = %s, want manual_test_needed preserved", got)
+	}
+}
+
+func TestReporterFeedback_BrokenCooldownResetsAfterResolve(t *testing.T) {
+	t.Parallel()
+	env := newRoutingEnv(t, newGateAgent(blockOnCtx), nil, nil)
+	s := waitingIncident(t, env, "Resolved Later")
+
+	feedbackClick(t, env.svc, "broken", s.ID)
+	if err := env.svc.Resolve(
+		t.Context(),
+		s.ID,
+		incident.Version{N: env.snap(t, s.ID).Version, Set: true},
+	); err != nil {
+		t.Fatal(err)
+	}
+	res := feedbackClick(t, env.svc, "broken", s.ID)
+	if !strings.Contains(res.Line, "taking another look") {
+		t.Errorf("line = %q, want reopen after new resolution", res.Line)
 	}
 }
 
 func TestReporterFeedback_StillBrokenUnderSystemicLoadNamesReporter(t *testing.T) {
 	t.Parallel()
 	env := newRoutingEnv(t, newGateAgent(blockOnCtx), nil, nil)
-	s := waitingIncident(t, env, "Held Back")
+	rep := lcReport("Held Back")
+	rep.ReportedBy, rep.ReporterDiscordID = "Sam", "90210"
+	s := lifecycletest.SeedReport(t, env.db, rep, lifecycletest.Spec{State: lifecycle.AgentFixed})
 	for i := range incident.SystematicIncidentThreshold {
 		lifecycletest.SeedReport(t, env.db, lcReport(fmt.Sprintf("Load %d", i)),
 			lifecycletest.Spec{State: lifecycle.Investigating})
 	}
 
-	res := feedbackClick(t, env.svc, "broken", s.ID, "90210")
+	res := feedbackClick(t, env.svc, "broken", s.ID)
 	if !strings.Contains(res.Line, "handed to the owner") {
 		t.Errorf("line = %q, want the owner handoff", res.Line)
 	}
-	if got := env.snap(t, s.ID).Status; got != lifecycle.ManualTestNeeded {
-		t.Errorf("status = %s, want manual_test_needed held by the systemic guard", got)
+	if got := env.snap(t, s.ID).Status; got != lifecycle.AgentFixed {
+		t.Errorf("status = %s, want agent_fixed held by the systemic guard", got)
 	}
 	env.svc.Outbox().Flush(t.Context(), time.Now())
 	cards := env.notif.ownerCards()

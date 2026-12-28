@@ -359,6 +359,7 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 		nextStep = turns[len(turns)-1].Round + 1
 	}
 	shown, hidden := condenseTurns(turns, full)
+	shown = s.withReporterFeedback(ctx, id, shown)
 	paused := s.isPaused(ctx)
 
 	timers, _ := incident.LoadTimers(ctx, s.db)

@@ -575,6 +575,8 @@ func reportReply(inc *db.Incident, merged, paused bool, title string) string {
 		ref += " for **" + title + "**"
 	}
 	switch {
+	case merged && (inc.Status == db.StatusManualTestNeeded || inc.Status == db.StatusBlocked):
+		return fmt.Sprintf("✅ Added to %s. Waiting on the owner.", ref)
 	case merged && (paused || inc.Parked):
 		return fmt.Sprintf("✅ Added to %s. Automatic fixes are paused; it's queued.", ref)
 	case merged:

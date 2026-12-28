@@ -97,7 +97,9 @@ func whatFamily(what string) string {
 		return familyStuckRead
 	case familyAudio:
 		return familyAudio
-	case "login_failed", whatOther:
+	case "login_failed":
+		return "login"
+	case whatOther:
 		return familyInfra
 	default:
 		return familyPlayback
@@ -322,6 +324,10 @@ func (d *DB) findMergeCandidate(ctx context.Context, tx *sql.Tx, r *NewIncident)
 		}
 	}
 	norm := d.normalizeTitle(r.Title)
+	if norm == "" && whatFamily(r.What) != "login" {
+		var none *Incident
+		return none, nil
+	}
 	return pickMatchingIncident(ctx, tx, r, findByTitleForDedupQuery, norm, likeEscape(norm), statuses)
 }
 

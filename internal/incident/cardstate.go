@@ -80,6 +80,7 @@ func (s *Service) cardUpdate(ctx context.Context, inc *db.Incident, snap lifecyc
 	}
 	up.Sections = append(up.Sections, s.siblingCardFields(ctx, inc)...)
 	up.Sections = append(up.Sections, s.foldedCardFields(ctx, inc.ID)...)
+	up.Sections = append(up.Sections, s.feedbackCardFields(ctx, inc.ID)...)
 	acts := lifecycle.Actions(snap, time.Now())
 	v := Version{N: snap.Version, Set: true}
 	up.Sections = append(up.Sections, nextSection(snap, acts)...)
@@ -181,6 +182,26 @@ func (s *Service) foldedCardFields(ctx context.Context, id string) []card.Field 
 		val += ": " + clipRunes(d, maxFoldedDetailClip)
 	}
 	return []card.Field{{Name: "Reports", Value: val}}
+}
+
+func (s *Service) feedbackCardFields(ctx context.Context, id string) []card.Field {
+	events, err := s.db.EventsByKinds(ctx, id, kindReporterFeedback)
+	if err != nil || len(events) == 0 {
+		return nil
+	}
+	for _, ev := range slices.Backward(events) {
+		var p reporterFeedbackPayload
+		if json.Unmarshal(ev.Payload, &p) != nil {
+			continue
+		}
+		label := detailsWorks
+		if p.Verb == verbBroken {
+			label = detailsBroken
+		}
+		name := s.reporterName(ctx, id, p.UserID)
+		return []card.Field{{Name: "Feedback", Value: fmt.Sprintf("%s — %s", name, label)}}
+	}
+	return nil
 }
 
 func clipRunes(s string, maxRunes int) string {

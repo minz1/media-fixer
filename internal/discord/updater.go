@@ -413,10 +413,12 @@ func (b *Bot) recordChannelRateLimit(
 	chRate[channelID] = st
 }
 
+const rateLimitUnknownFallback = 5 * time.Second
+
 func rateLimitRetryAfter(err error) time.Duration {
 	if limited, ok := errors.AsType[*discordgo.RateLimitError](err); ok &&
 		limited.RateLimit != nil && limited.TooManyRequests != nil {
-		return cmp.Or(max(limited.RetryAfter, 0), time.Second)
+		return cmp.Or(max(limited.RetryAfter, 0), rateLimitUnknownFallback)
 	}
 	if rest, ok := errors.AsType[*discordgo.RESTError](err); ok &&
 		rest.Response != nil && rest.Response.StatusCode == http.StatusTooManyRequests {

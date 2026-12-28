@@ -284,3 +284,32 @@ func TestCreateFromReport_SameSeerrIssueFoldsAcrossWhatChange(t *testing.T) {
 		t.Fatalf("retry merged=%v id=%s (err %v), want fold into %s", retry.Merged, retry.Snap.ID, err, first.Snap.ID)
 	}
 }
+
+func TestCreateFromReport_UntitledLoginAndOtherStaySeparate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	login1, err := d.CreateFromReport(ctx, dedupReport("", "login_failed", nil), openDecide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other1, err := d.CreateFromReport(ctx, dedupReport("", "other", nil), openDecide)
+	if err != nil || other1.Merged {
+		t.Fatalf("other1 merged=%v (err %v), want separate from login_failed", other1.Merged, err)
+	}
+	other2, err := d.CreateFromReport(ctx, dedupReport("", "other", nil), openDecide)
+	if err != nil || other2.Merged {
+		t.Fatalf("other2 merged=%v (err %v), want separate from other1", other2.Merged, err)
+	}
+	login2, err := d.CreateFromReport(ctx, dedupReport("", "login_failed", nil), openDecide)
+	if err != nil || !login2.Merged || login2.Snap.ID != login1.Snap.ID {
+		t.Fatalf(
+			"login2 merged=%v id=%s (err %v), want fold into %s",
+			login2.Merged,
+			login2.Snap.ID,
+			err,
+			login1.Snap.ID,
+		)
+	}
+}
