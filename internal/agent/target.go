@@ -140,7 +140,14 @@ func (a *Agent) captureBeforeMutation(
 	if t.target.title != "" {
 		title, season, episode = t.target.title, t.target.season, t.target.episode
 	}
-	sig, _ := a.captureBaselineForTarget(ctx, t.target.itemID, title, details, season, episode, episode >= 0)
+	sig, _ := a.captureBaselineForTarget(ctx, baselineTarget{
+		itemID:       t.target.itemID,
+		title:        title,
+		details:      details,
+		season:       season,
+		episode:      episode,
+		forceEpisode: episode >= 0,
+	})
 	if t.target.title != "" {
 		sig.ArrTitle = title
 	}

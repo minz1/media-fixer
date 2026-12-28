@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,13 +22,31 @@ const (
 )
 
 func readFDField(nr string) (int, bool) {
-	switch nr {
-	case "0", "17", "19", "187", "275", "295", "326", "327":
-		return firstArgField, true
-	case "40":
-		return secondArgField, true
+	return readFDFieldForArch(runtime.GOARCH, nr)
+}
+
+func readFDFieldForArch(arch, nr string) (int, bool) {
+	switch arch {
+	case "amd64":
+		switch nr {
+		case "0", "17", "19", "187", "275", "295", "327":
+			return firstArgField, true
+		case "40":
+			return secondArgField, true
+		}
+	case "arm64":
+		switch nr {
+		case "63", "65", "67", "69", "76", "213", "286":
+			return firstArgField, true
+		case "71":
+			return secondArgField, true
+		}
 	}
 	return 0, false
+}
+
+func knownSyscallArch(arch string) bool {
+	return arch == "amd64" || arch == "arm64"
 }
 
 func (o *RealOps) StuckReads() (*mediaagentapi.StuckReadsResult, error) {
@@ -133,7 +152,7 @@ func readFD(call []string) (string, bool) {
 
 func (o *RealOps) taskFile(pid int, taskDir string) (string, string) {
 	fdDir := filepath.Join(o.procRoot, strconv.Itoa(pid), "fd")
-	if call, blocked := blockedSyscall(taskDir); blocked {
+	if call, blocked := blockedSyscall(taskDir); blocked && knownSyscallArch(runtime.GOARCH) {
 		if n, reads := readFD(call); reads {
 			if p := o.mediaLink(filepath.Join(fdDir, n)); p != "" {
 				return p, "syscall"

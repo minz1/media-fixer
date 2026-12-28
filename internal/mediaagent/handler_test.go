@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/minz1/mendarr/internal/mediaagent"
@@ -350,5 +351,49 @@ func TestStuckReadsRoute(t *testing.T) {
 	}
 	if e.Error != "proc unreadable" {
 		t.Errorf("error = %q", e.Error)
+	}
+}
+
+func TestRealOps_DDTestAt_SeeksAndReportsSize(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ops := mediaagent.NewRealOps([]string{root})
+	path := filepath.Join(root, "video.mkv")
+	payload := make([]byte, 8192)
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := ops.DDTestAt(t.Context(), path, 2048)
+	if err != nil {
+		t.Fatalf("unexpected transport error: %v", err)
+	}
+	if result.Error != "" || result.NotFound {
+		t.Fatalf("unexpected error result: %+v", result)
+	}
+	if result.OffsetBytes != 2048 {
+		t.Errorf("OffsetBytes = %d, want 2048", result.OffsetBytes)
+	}
+	if result.FileSize != 8192 {
+		t.Errorf("FileSize = %d, want 8192", result.FileSize)
+	}
+	if result.BytesRead != 6144 {
+		t.Errorf("BytesRead = %d, want 6144", result.BytesRead)
+	}
+}
+
+func TestHandler_DDTest_NegativeOffsetRejected(t *testing.T) {
+	t.Parallel()
+	h := mediaagent.NewHandler(allowAllOps{}, "sekrit", slog.New(slog.DiscardHandler))
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/dd-test",
+		strings.NewReader(`{"path":"/mnt/a.mkv","offset_bytes":-1}`),
+	)
+	req.Header.Set("Authorization", "Bearer sekrit")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative offset status = %d, want 400", rec.Code)
 	}
 }

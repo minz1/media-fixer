@@ -841,3 +841,27 @@ func TestWatcher_WarnsOncePerRecurrence(t *testing.T) {
 		t.Fatalf("warn lines after a second recurrence = %d, want 2:\n%s", n, h.logs)
 	}
 }
+
+func TestWatcher_ClearMatchesLegacyTitleWithCategory(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	readers := []mediaagentapi.StuckReader{
+		{
+			PID: 100, TID: 1, Start: 10, Comm: "ffprobe", Switches: 5,
+			Path: "/data/downloads/sonarr/LegacyShow/e1.mkv", Via: "syscall",
+		},
+		{
+			PID: 100, TID: 2, Start: 10, Comm: "ffprobe", Switches: 5,
+			Path: "/data/downloads/sonarr/LegacyShow/e1.mkv", Via: "syscall",
+		},
+		{
+			PID: 100, TID: 3, Start: 10, Comm: "ffprobe", Switches: 5,
+			Path: "/data/downloads/sonarr/LegacyShow/e1.mkv", Via: "syscall",
+		},
+	}
+	h.poll(readers...)
+	h.poll(readers...)
+	if got := h.w.Clear("LegacyShow"); got != incident.ReadStuck {
+		t.Fatalf("Clear(LegacyShow) = %v, want ReadStuck", got)
+	}
+}

@@ -143,7 +143,9 @@ func TestCommandGone_HistoryDecidesTheOutcome(t *testing.T) {
 			started := e.clock.Now().Add(-10 * time.Minute)
 			e.sonarr.setHistory(map[string]any{"eventType": tc.event, "downloadId": tc.download})
 			e.tickAt(s, time.Minute)
-			if got, want := e.sonarr.historySince(), started.Add(-time.Minute).UTC().Format(time.RFC3339); got != want {
+			if got, want := e.sonarr.historySince(), started.Add(-5*time.Minute).
+				UTC().
+				Format(time.RFC3339); got != want {
 				t.Errorf("history read since %q, want %q", got, want)
 			}
 			if !tc.imported {
@@ -158,6 +160,37 @@ func TestCommandGone_HistoryDecidesTheOutcome(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommandGone_StillInQueueOrPartialImportStaysUnconfirmed(t *testing.T) {
+	t.Parallel()
+	t.Run("still in queue", func(t *testing.T) {
+		t.Parallel()
+		e, s := newSched(t)
+		disableSweep(t, e)
+		seedInflight(t, e, "D", 7, 10*time.Minute)
+		e.sonarr.set(map[string]any{
+			"id": 1, "downloadId": "d", "title": "Show.S01", "status": "completed",
+			"trackedDownloadState": "importPending",
+		})
+		e.sonarr.setHistory(map[string]any{"eventType": "downloadFolderImported", "downloadId": "D"})
+		e.tickAt(s, time.Minute)
+		wantNoted(t, e, "D", stuckqueue.ResultImportUnconfirmed)
+	})
+	t.Run("only one of two files imported", func(t *testing.T) {
+		t.Parallel()
+		e, s := newSched(t)
+		disableSweep(t, e)
+		started := e.clock.Now().Add(-10 * time.Minute)
+		seedRows(t, e.db, stuckqueue.ToRowForTest(stuckqueue.Snapshot{
+			Key: sonarrKey("D"), State: stuckqueue.StateImportInflight, FirstSeen: started.Add(-time.Hour),
+			NotifiedAt: started.Add(-30 * time.Minute),
+			Import:     &stuckqueue.ImportCmd{CommandID: 7, StartedAt: started, Files: stuckqueue.Files{N: 2, M: 2}},
+		}))
+		e.sonarr.setHistory(map[string]any{"eventType": "downloadFolderImported", "downloadId": "D"})
+		e.tickAt(s, time.Minute)
+		wantNoted(t, e, "D", stuckqueue.ResultImportUnconfirmed)
+	})
 }
 
 func TestCommandGone_UnreadableHistoryRetriesUntilTimeout(t *testing.T) {

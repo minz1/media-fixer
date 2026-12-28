@@ -213,7 +213,6 @@ func parseXPattern(low string) (int, int, bool) {
 
 func parseSeasonWordPattern(low string) (int, int, bool) {
 	const seasonWord = "season"
-	const epWord = "episode"
 	idx := 0
 	for {
 		pos := strings.Index(low[idx:], seasonWord)
@@ -230,17 +229,46 @@ func parseSeasonWordPattern(low string) (int, int, bool) {
 		if sn < 0 {
 			continue
 		}
-		k := skipSpaces(low, next)
-		if !strings.HasPrefix(low[k:], epWord) {
+		k := skipSeasonEpSeparators(low, next)
+		epEnd, ok := skipEpisodePrefix(low, k)
+		if !ok {
 			continue
 		}
-		m := skipSpaces(low, k+len(epWord))
+		m := skipSpaces(low, epEnd)
 		en, end := readDigits(low, m, episodeMaxNumber)
 		if en < 0 || (end < len(low) && isAlphaNum(low[end])) {
 			continue
 		}
 		return sn, en, true
 	}
+}
+
+func skipSeasonEpSeparators(s string, pos int) int {
+	for pos < len(s) && (s[pos] == ',' || s[pos] == '-' || s[pos] == ':' || s[pos] == ' ') {
+		pos++
+	}
+	return pos
+}
+
+func skipEpisodePrefix(low string, k int) (int, bool) {
+	const (
+		epWord  = "episode"
+		epShort = "ep"
+	)
+	if strings.HasPrefix(low[k:], epWord) {
+		return k + len(epWord), true
+	}
+	if strings.HasPrefix(low[k:], epShort) {
+		end := k + len(epShort)
+		if end < len(low) && isAlphaNum(low[end]) {
+			return 0, false
+		}
+		if end < len(low) && low[end] == '.' {
+			end++
+		}
+		return end, true
+	}
+	return 0, false
 }
 
 func readDigits(s string, pos, maxLen int) (int, int) {

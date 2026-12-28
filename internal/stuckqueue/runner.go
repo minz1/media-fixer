@@ -173,12 +173,19 @@ func (x *sweepRun) app(ctx context.Context, a App) AppResult {
 }
 
 func (x *sweepRun) observe(ctx context.Context, run *appRun) {
+	storedByLower := make(map[string]string, len(run.stored))
+	for id := range run.stored {
+		storedByLower[strings.ToLower(id)] = id
+	}
 	present := map[string]bool{}
 	for _, d := range Group(run.app, run.queue) {
 		if !d.Stuck() {
 			continue
 		}
-		present[d.DownloadID] = true
+		if prev, ok := storedByLower[strings.ToLower(d.DownloadID)]; ok {
+			d.DownloadID = prev
+		}
+		present[strings.ToLower(d.DownloadID)] = true
 		run.downloads = append(run.downloads, d)
 		it, offer := x.inspect(ctx, run, d)
 		run.observed[d.DownloadID] = it
@@ -188,7 +195,7 @@ func (x *sweepRun) observe(ctx context.Context, run *appRun) {
 		}
 	}
 	for id := range run.stored {
-		if !present[id] {
+		if !present[strings.ToLower(id)] {
 			run.events[Key{App: run.app, DownloadID: id}] = Event{Kind: EvMissed, At: x.now}
 		}
 	}

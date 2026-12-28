@@ -30,6 +30,9 @@ func escalateDesync(result *DiagnosticResult, streams *Alignment) {
 }
 
 func matchesReportedEpisode(inc *db.Incident, info *client.ItemInfo) bool {
+	if !matchesReportedSeries(inc.Title, info) {
+		return false
+	}
 	m := inc.Media
 	if m != nil && m.Season != nil && m.Episode != nil {
 		return info.Season == *m.Season && info.Episode == *m.Episode
@@ -38,6 +41,33 @@ func matchesReportedEpisode(inc *db.Incident, info *client.ItemInfo) bool {
 		return info.Season == season && info.Episode == episode
 	}
 	return m == nil || m.Season == nil || info.Season == *m.Season
+}
+
+func matchesReportedSeries(reportTitle string, info *client.ItemInfo) bool {
+	series := normalizeTitleWords(info.SeriesName)
+	report := normalizeTitleWords(reportTitle)
+	if series == "" || report == "" {
+		return true
+	}
+	return report == series || strings.HasPrefix(report, series+" ") || strings.HasPrefix(series, report+" ")
+}
+
+func normalizeTitleWords(s string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			if space && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteRune(r)
+			space = false
+		default:
+			space = true
+		}
+	}
+	return b.String()
 }
 
 func (a *Agent) ladderSucceeded(

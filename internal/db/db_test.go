@@ -936,3 +936,18 @@ func TestReporterNameByDiscordID(t *testing.T) {
 		}
 	}
 }
+
+func TestParseEpisodeRef_Separators(t *testing.T) {
+	t.Parallel()
+	for _, details := range []string{
+		"Season 2, Episode 5",
+		"Season 2 - Episode 5",
+		"Season 2: Episode 5",
+		"season 2 ep 5",
+	} {
+		s, e, ok := db.ParseEpisodeRef("Some Show", details)
+		if !ok || s != 2 || e != 5 {
+			t.Errorf("ParseEpisodeRef(%q) = (%d, %d, %v), want (2, 5, true)", details, s, e, ok)
+		}
+	}
+}

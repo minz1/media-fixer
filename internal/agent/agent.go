@@ -19,6 +19,7 @@ import (
 	"github.com/minz1/mendarr/internal/client"
 	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/journal"
+	"github.com/minz1/mendarr/internal/mediaagentapi"
 	"github.com/minz1/mendarr/internal/operation"
 )
 
@@ -769,9 +770,11 @@ type FixSignature struct {
 	// improvement against such a baseline.
 	ProbeFailed bool `json:"probe_failed,omitempty"`
 
-	Bitrate     int     `json:"bitrate,omitempty"`
-	DDSpeedMBs  float64 `json:"dd_speed_mb_s,omitempty"`
-	MinSpeedMBs float64 `json:"min_speed_mb_s,omitempty"`
+	Bitrate      int     `json:"bitrate,omitempty"`
+	FileSize     int64   `json:"file_size,omitempty"`
+	DDSpeedMBs   float64 `json:"dd_speed_mb_s,omitempty"`
+	MinSpeedMBs  float64 `json:"min_speed_mb_s,omitempty"`
+	VerifyOffset int64   `json:"verify_offset,omitempty"`
 
 	ItemID      string `json:"item_id,omitempty"`
 	Unprobed    bool   `json:"unprobed,omitempty"`
@@ -1016,7 +1019,7 @@ func (a *Agent) handleCompleteDiagnosis(
 		itemID = result.VerifyItemID
 	}
 
-	a.applySpeedOnlyBufferingFallback(ctx, inc, preFix, obs.Unreadable, &result)
+	a.applySpeedOnlyBufferingFallback(ctx, inc, preFix, obs.Unreadable, gate.Calls(), &result)
 	a.verifyFixNow(ctx, inc, itemID, result.PreFix, &result)
 
 	if err = CheckDiagnosis(&result); err != nil {
@@ -1724,34 +1727,57 @@ type baselineObs struct {
 	ddNotFound        bool
 }
 
+type baselineTarget struct {
+	itemID       string
+	title        string
+	details      string
+	season       int
+	episode      int
+	forceEpisode bool
+	ddOffset     int64
+}
+
 func (a *Agent) captureSignature(ctx context.Context, itemID, title string) *FixSignature {
-	sig, _ := a.captureBaselineForTarget(ctx, itemID, title, "", -1, -1, false)
+	sig, _ := a.captureBaselineForTarget(ctx, baselineTarget{
+		itemID:  itemID,
+		title:   title,
+		season:  -1,
+		episode: -1,
+	})
 	return sig
 }
 
 func (a *Agent) captureBaseline(ctx context.Context, itemID, title, details string) (*FixSignature, *baselineObs) {
-	return a.captureBaselineForTarget(ctx, itemID, title, details, -1, -1, false)
+	return a.captureBaselineForTarget(ctx, baselineTarget{
+		itemID:  itemID,
+		title:   title,
+		details: details,
+		season:  -1,
+		episode: -1,
+	})
 }
 
 func (a *Agent) captureBaselineForTarget(
-	ctx context.Context, itemID, title, details string, season, episode int, forceEpisode bool,
+	ctx context.Context, target baselineTarget,
 ) (*FixSignature, *baselineObs) {
 	sig := &FixSignature{}
 	obs := &baselineObs{sig: sig}
 	if a.disp == nil {
 		return sig, obs
 	}
-	if itemID == "" {
+	if target.itemID == "" {
 		sig.Unprobed = true
 	} else {
-		sig.ItemID = itemID
-		a.probeItemBaseline(ctx, itemID, sig, obs)
+		sig.ItemID = target.itemID
+		a.probeItemBaseline(ctx, target.itemID, target.ddOffset, sig, obs)
 	}
-	a.populateArrBaseline(ctx, sig, title, details, season, episode, forceEpisode)
+	a.populateArrBaseline(ctx, sig, target.title, target.details, target.season, target.episode, target.forceEpisode)
 	return sig, obs
 }
 
-func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSignature, obs *baselineObs) {
+func (a *Agent) probeItemBaseline(
+	ctx context.Context, itemID string, ddOffset int64, sig *FixSignature, obs *baselineObs,
+) {
 	obs.playbackChecked = true
 	if info, err := a.disp.Jellyfin.PlaybackInfo(ctx, itemID); err == nil {
 		sig.SourceCount = len(info.MediaSources)
@@ -1759,7 +1785,8 @@ func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSi
 		if sig.SourceCount > 0 {
 			sig.Path = info.MediaSources[0].Path
 			sig.AudioTracks = audioTracksOf(info.MediaSources[0].MediaStreams)
-			sig.Bitrate = info.MediaSources[0].Bitrate
+			sig.Bitrate = mediaSourceBitrate(info.MediaSources[0])
+			sig.FileSize = info.MediaSources[0].Size
 		}
 	} else {
 		obs.playbackErr = client.RedactCredentials(err.Error())
@@ -1772,18 +1799,38 @@ func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSi
 		obs.episodesErr = client.RedactCredentials(err.Error())
 		sig.ProbeFailed = sig.ProbeFailed || !client.JellyfinRejected(err)
 	}
-	if sig.Path != "" && a.disp.MediaAgent != nil {
-		obs.ddProbed = true
-		if dd, err := a.disp.MediaAgent.DDReadabilityTest(ctx, sig.Path); err == nil {
-			sig.DDBytesRead = dd.BytesRead
-			sig.DDError = dd.Error
-			sig.DDSpeedMBs = dd.SpeedMBs
-			obs.ddNotFound = dd.NotFound
-		} else {
-			sig.DDError = err.Error()
-			sig.ProbeFailed = true
-		}
+	a.probeReadabilityBaseline(ctx, ddOffset, sig, obs)
+}
+
+func (a *Agent) probeReadabilityBaseline(
+	ctx context.Context, ddOffset int64, sig *FixSignature, obs *baselineObs,
+) {
+	if sig.Path == "" || a.disp.MediaAgent == nil {
+		return
 	}
+	obs.ddProbed = true
+	var (
+		dd  *mediaagentapi.DDTestResult
+		err error
+	)
+	if ddOffset > 0 {
+		dd, err = a.disp.MediaAgent.DDReadabilityTestAt(ctx, sig.Path, ddOffset)
+	} else {
+		dd, err = a.disp.MediaAgent.DDReadabilityTest(ctx, sig.Path)
+	}
+	if err != nil {
+		sig.DDError = err.Error()
+		sig.ProbeFailed = true
+		return
+	}
+	sig.DDBytesRead = dd.BytesRead
+	sig.DDError = dd.Error
+	sig.DDSpeedMBs = dd.SpeedMBs
+	sig.VerifyOffset = dd.OffsetBytes
+	if sig.FileSize == 0 && dd.FileSize > 0 {
+		sig.FileSize = dd.FileSize
+	}
+	obs.ddNotFound = dd.NotFound
 }
 
 func (a *Agent) isSeries(ctx context.Context, itemID string) bool {
@@ -1815,7 +1862,8 @@ func (a *Agent) populateArrBaseline(
 }
 
 func (a *Agent) applySpeedOnlyBufferingFallback(
-	ctx context.Context, inc *db.Incident, preFix *FixSignature, unreadable bool, result *DiagnosticResult,
+	ctx context.Context, inc *db.Incident, preFix *FixSignature, unreadable bool,
+	calls []CallRecord, result *DiagnosticResult,
 ) {
 	if result.Outcome.Kind != DiagnosisFixNow && result.Outcome.Kind != DiagnosisDeferredVerify {
 		return
@@ -1823,11 +1871,14 @@ func (a *Agent) applySpeedOnlyBufferingFallback(
 	if !isSpeedOnlyBufferingBaseline(inc.What, inc.JellyfinItemID, preFix, unreadable) {
 		return
 	}
-	if result.PrimaryAction == toolRefreshLinks && hasSpeedBaseline(preFix) {
-		gated := *preFix
-		gated.MinSpeedMBs = max(requiredReadMBs(preFix), preFix.DDSpeedMBs*readSpeedGain)
-		result.PreFix = &gated
-		return
+	if result.PrimaryAction == toolRefreshLinks && appliedRefreshLinks(calls) && hasSpeedBaseline(preFix) {
+		if verifyOffset, ok := uncachedVerifyOffset(preFix); ok {
+			gated := *preFix
+			gated.MinSpeedMBs = max(requiredReadMBs(preFix), preFix.DDSpeedMBs*readSpeedGain)
+			gated.VerifyOffset = verifyOffset
+			result.PreFix = &gated
+			return
+		}
 	}
 	a.log.InfoContext(ctx, "speed-only buffering fix needs playback confirmation; no read speed to compare",
 		"incident", inc.ID)
@@ -1837,6 +1888,19 @@ func (a *Agent) applySpeedOnlyBufferingFallback(
 	result.PrimaryReason = "autonomous fix applied; there is no read speed to compare, so owner/reporter " +
 		"playback confirmation is needed; " + result.PrimaryReason
 	result.Outcome = DiagnosisOutcome{Kind: DiagnosisManual, Reason: result.PrimaryReason}
+}
+
+func appliedRefreshLinks(calls []CallRecord) bool {
+	return slices.ContainsFunc(calls, func(c CallRecord) bool {
+		return c.Tool == toolRefreshLinks && c.Status == outcomeApplied
+	})
+}
+
+func uncachedVerifyOffset(sig *FixSignature) (int64, bool) {
+	if sig == nil || sig.FileSize < verifyWindowCount*ddReadBytes {
+		return 0, false
+	}
+	return min(sig.FileSize/verifyWindowCount, sig.FileSize-ddReadBytes), true
 }
 
 func isSpeedOnlyBufferingBaseline(what, incItemID string, pre *FixSignature, observedUnreadable bool) bool {
@@ -1862,12 +1926,52 @@ const (
 	readHeadroom      = 1.5
 	bitsPerByte       = 8
 	bytesPerMiB       = 1 << 20
+	ddReadBytes       = 100 * bytesPerMiB
+	verifyWindowCount = 2
 	bitrate720p       = 5_000_000
 	bitrate1080p      = 10_000_000
 	bitrate1080pRemux = 35_000_000
 	bitrate2160p      = 25_000_000
 	bitrate2160pRemux = 80_000_000
+	streamTypeVideo   = "Video"
+	height2160p       = 2160
+	height1080p       = 1080
 )
+
+func mediaSourceBitrate(src client.MediaSource) int {
+	if src.Bitrate > 0 {
+		return src.Bitrate
+	}
+	var videoBitrate, audioBitrate, videoHeight int
+	for _, s := range src.MediaStreams {
+		switch s.Type {
+		case streamTypeVideo:
+			videoBitrate = max(videoBitrate, s.BitRate)
+			videoHeight = max(videoHeight, s.Height)
+		case streamTypeAudio:
+			audioBitrate = max(audioBitrate, s.BitRate)
+		}
+	}
+	if videoBitrate > 0 {
+		return videoBitrate + audioBitrate
+	}
+	if videoHeight > 0 {
+		remux := strings.Contains(strings.ToLower(src.Path), "remux")
+		switch {
+		case videoHeight >= height2160p && remux:
+			return bitrate2160pRemux
+		case videoHeight >= height2160p:
+			return bitrate2160p
+		case videoHeight >= height1080p && remux:
+			return bitrate1080pRemux
+		case videoHeight >= height1080p:
+			return bitrate1080p
+		default:
+			return bitrate720p
+		}
+	}
+	return 0
+}
 
 func typicalBitrate(path string) int {
 	lower := strings.ToLower(path)
@@ -1931,6 +2035,26 @@ func (a *Agent) arrHasFileForTitle(ctx context.Context, title string) (bool, boo
 	return false, false
 }
 
+func verifyTarget(itemID, title string, pre *FixSignature) (baselineTarget, bool) {
+	target := baselineTarget{itemID: itemID, title: title, season: -1, episode: -1}
+	if pre == nil {
+		return target, true
+	}
+	if pre.MinSpeedMBs > 0 {
+		if pre.VerifyOffset <= 0 {
+			return baselineTarget{}, false
+		}
+		target.ddOffset = pre.VerifyOffset
+	}
+	if pre.ArrTitle != "" {
+		target.title = pre.ArrTitle
+	}
+	if pre.ArrPerEpisode {
+		target.season, target.episode, target.forceEpisode = pre.ArrSeason, pre.ArrEpisode, true
+	}
+	return target, true
+}
+
 // VerifyResolved reports whether a playback problem looks resolved for an
 // item. Two independent requirements, both needed:
 //
@@ -1944,15 +2068,11 @@ func (a *Agent) arrHasFileForTitle(ctx context.Context, title string) (bool, boo
 //     identical-or-worse signature used to pass as long as it merely
 //     differed from pre in any direction, including a lower episode count.
 func (a *Agent) VerifyResolved(ctx context.Context, itemID, title string, pre *FixSignature) bool {
-	var post *FixSignature
-	if pre != nil && pre.ArrTitle != "" {
-		title = pre.ArrTitle
+	target, ok := verifyTarget(itemID, title, pre)
+	if !ok {
+		return false
 	}
-	if pre != nil && pre.ArrPerEpisode {
-		post, _ = a.captureBaselineForTarget(ctx, itemID, title, "", pre.ArrSeason, pre.ArrEpisode, true)
-	} else {
-		post = a.captureSignature(ctx, itemID, title)
-	}
+	post, _ := a.captureBaselineForTarget(ctx, target)
 
 	if post.ArrChecked && !post.ArrHasFile {
 		return false
@@ -1976,10 +2096,13 @@ func (a *Agent) VerifyResolved(ctx context.Context, itemID, title string, pre *F
 		return true
 	}
 	if pre.MinSpeedMBs > 0 {
-		return post.Path == pre.Path && hasSpeedBaseline(post) && post.DDSpeedMBs >= pre.MinSpeedMBs
+		return post.Path == pre.Path &&
+			post.VerifyOffset == pre.VerifyOffset &&
+			hasSpeedBaseline(post) &&
+			post.DDSpeedMBs >= pre.MinSpeedMBs
 	}
 	if itemID != "" && (pre.Unprobed || (pre.ItemID != "" && pre.ItemID != itemID)) {
-		return a.changedSinceBaseline(ctx, title, pre, post)
+		return a.changedSinceBaseline(ctx, target.title, pre, post)
 	}
 	// A baseline whose probes errored is all zeros, which improved() reads as
 	// "it was completely broken before" — so any healthy post-state passed as

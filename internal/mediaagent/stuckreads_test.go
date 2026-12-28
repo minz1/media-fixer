@@ -131,6 +131,7 @@ func TestStuckReadsSyscalls(t *testing.T) {
 		{"1 0x3 0x0 0x0", 0, ""},
 		{"74 0x3 0x0 0x0", 0, ""},
 		{"257 0x3 0x0 0x0", 0, ""},
+		{"326 0x3 0x0 0x0", 0, ""},
 	}
 	for _, tc := range cases {
 		proc, mount := fakeProc(t)

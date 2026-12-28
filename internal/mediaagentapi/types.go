@@ -2,14 +2,17 @@ package mediaagentapi
 
 // DDTestRequest is the body for POST /dd-test.
 type DDTestRequest struct {
-	Path string `json:"path"`
+	Path        string `json:"path"`
+	OffsetBytes int64  `json:"offset_bytes,omitempty"`
 }
 
 // DDTestResult is the response from POST /dd-test.
 type DDTestResult struct {
-	BytesRead int64   `json:"bytes_read"`
-	SpeedMBs  float64 `json:"speed_mb_s"`
-	Error     string  `json:"error,omitempty"`
+	BytesRead   int64   `json:"bytes_read"`
+	SpeedMBs    float64 `json:"speed_mb_s"`
+	OffsetBytes int64   `json:"offset_bytes,omitempty"`
+	FileSize    int64   `json:"file_size,omitempty"`
+	Error       string  `json:"error,omitempty"`
 	// NotFound is true when Error is specifically "the path does not exist"
 	// (ENOENT — on the file itself, or on a parent directory component,
 	// which os.IsNotExist reports identically) rather than an I/O error on a

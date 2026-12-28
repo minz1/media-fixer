@@ -50,20 +50,7 @@ func NewHandler(ops Ops, apiKey string, log *slog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, mediaagentapi.RestartResult{Status: "ok"})
 	})
 
-	r.Post("/dd-test", func(w http.ResponseWriter, req *http.Request) {
-		var body mediaagentapi.DDTestRequest
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Path == "" {
-			writeJSON(w, http.StatusBadRequest, mediaagentapi.ErrorResponse{Error: errPathRequired})
-			return
-		}
-		result, err := ops.DDTest(req.Context(), body.Path)
-		if err != nil {
-			log.ErrorContext(req.Context(), "dd-test failed", "path", body.Path, "error", err)
-			writeJSON(w, http.StatusInternalServerError, mediaagentapi.ErrorResponse{Error: err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	})
+	r.Post("/dd-test", ddTestHandler(ops, log))
 
 	r.Post("/probe", func(w http.ResponseWriter, req *http.Request) {
 		var body mediaagentapi.ProbeRequest
@@ -109,6 +96,43 @@ func NewHandler(ops Ops, apiKey string, log *slog.Logger) http.Handler {
 	})
 
 	return r
+}
+
+type ddOffsetOps interface {
+	DDTestAt(ctx context.Context, path string, offsetBytes int64) (*mediaagentapi.DDTestResult, error)
+}
+
+func ddTestHandler(ops Ops, log *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		var body mediaagentapi.DDTestRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Path == "" {
+			writeJSON(w, http.StatusBadRequest, mediaagentapi.ErrorResponse{Error: errPathRequired})
+			return
+		}
+		if body.OffsetBytes < 0 {
+			writeJSON(w, http.StatusBadRequest, mediaagentapi.ErrorResponse{Error: "offset_bytes must be non-negative"})
+			return
+		}
+		var (
+			result *mediaagentapi.DDTestResult
+			err    error
+		)
+		if body.OffsetBytes > 0 {
+			if atOps, ok := ops.(ddOffsetOps); ok {
+				result, err = atOps.DDTestAt(req.Context(), body.Path, body.OffsetBytes)
+			} else {
+				result, err = ops.DDTest(req.Context(), body.Path)
+			}
+		} else {
+			result, err = ops.DDTest(req.Context(), body.Path)
+		}
+		if err != nil {
+			log.ErrorContext(req.Context(), "dd test failed", "path", body.Path, "error", err)
+			writeJSON(w, http.StatusInternalServerError, mediaagentapi.ErrorResponse{Error: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}
 }
 
 func diskHandler(disk *diskFlight, ops Ops, log *slog.Logger) http.HandlerFunc {
@@ -217,6 +241,10 @@ const (
 )
 
 func (o *RealOps) DDTest(ctx context.Context, path string) (*mediaagentapi.DDTestResult, error) {
+	return o.DDTestAt(ctx, path, 0)
+}
+
+func (o *RealOps) DDTestAt(ctx context.Context, path string, offsetBytes int64) (*mediaagentapi.DDTestResult, error) {
 	// Same allowlist as ListDir: this one had none at all, so an
 	// LLM-supplied path made it an arbitrary-file readability oracle for the
 	// whole filesystem.
@@ -248,6 +276,13 @@ func (o *RealOps) DDTest(ctx context.Context, path string) (*mediaagentapi.DDTes
 	}
 	defer f.Close()
 
+	size := info.Size()
+	if offsetBytes > 0 {
+		if _, seekErr := f.Seek(offsetBytes, io.SeekStart); seekErr != nil {
+			return &mediaagentapi.DDTestResult{OffsetBytes: offsetBytes, FileSize: size, Error: seekErr.Error()}, nil
+		}
+	}
+
 	buf := make([]byte, ddBlockSize)
 	var total int64
 	start := time.Now()
@@ -258,7 +293,9 @@ func (o *RealOps) DDTest(ctx context.Context, path string) (*mediaagentapi.DDTes
 		// context each block means a client disconnect (or the client's own
 		// timeout) ends the loop instead of parking the goroutine forever.
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return &mediaagentapi.DDTestResult{BytesRead: total, Error: ctxErr.Error()}, nil
+			return &mediaagentapi.DDTestResult{
+				BytesRead: total, OffsetBytes: offsetBytes, FileSize: size, Error: ctxErr.Error(),
+			}, nil
 		}
 		n, readErr := f.Read(buf)
 		total += int64(n)
@@ -266,7 +303,9 @@ func (o *RealOps) DDTest(ctx context.Context, path string) (*mediaagentapi.DDTes
 			if readErr == io.EOF {
 				break
 			}
-			return &mediaagentapi.DDTestResult{BytesRead: total, Error: readErr.Error()}, nil
+			return &mediaagentapi.DDTestResult{
+				BytesRead: total, OffsetBytes: offsetBytes, FileSize: size, Error: readErr.Error(),
+			}, nil
 		}
 	}
 
@@ -275,7 +314,9 @@ func (o *RealOps) DDTest(ctx context.Context, path string) (*mediaagentapi.DDTes
 	if elapsed > 0 {
 		speed = float64(total) / elapsed / bytesPerMiB
 	}
-	return &mediaagentapi.DDTestResult{BytesRead: total, SpeedMBs: speed}, nil
+	return &mediaagentapi.DDTestResult{
+		BytesRead: total, SpeedMBs: speed, OffsetBytes: offsetBytes, FileSize: size,
+	}, nil
 }
 
 func (o *RealOps) Restart(ctx context.Context, service string) error {

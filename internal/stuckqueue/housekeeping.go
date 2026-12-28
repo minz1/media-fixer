@@ -13,7 +13,7 @@ import (
 
 const (
 	importedEventType = "downloadFolderImported"
-	historySlack      = time.Minute
+	historySlack      = 5 * time.Minute
 )
 
 func (s *Scheduler) housekeep(now time.Time, timeout time.Duration) {
@@ -65,18 +65,37 @@ func (s *Scheduler) readCommand(ctx context.Context, c *client.ArrClient, row db
 }
 
 func (s *Scheduler) readGoneCommand(ctx context.Context, c *client.ArrClient, row db.StuckRow) (CmdStatus, bool) {
-	history, err := c.HistorySince(ctx, row.ImportStartedAt.Add(-historySlack))
-	imported := func(h client.HistoryRecord) bool {
-		return h.EventType == importedEventType && strings.EqualFold(h.DownloadID, row.DownloadID)
-	}
-	switch {
-	case ctx.Err() != nil:
+	queue, err := c.QueueEntries(ctx)
+	if ctx.Err() != nil {
 		return "", false
-	case err != nil:
+	}
+	if err != nil {
+		s.r.logger().WarnContext(ctx, "stuck-queue: reading queue for gone command failed",
+			"app", row.App, "download", row.DownloadID, "err", err)
+		return CmdUnreadable, true
+	}
+	if slices.ContainsFunc(queue, func(e client.QueueEntry) bool {
+		return strings.EqualFold(e.DownloadID, row.DownloadID)
+	}) {
+		return CmdGone, true
+	}
+	history, err := c.HistorySince(ctx, row.ImportStartedAt.Add(-historySlack))
+	if ctx.Err() != nil {
+		return "", false
+	}
+	if err != nil {
 		s.r.logger().WarnContext(ctx, "stuck-queue: reading import history failed",
 			"app", row.App, "download", row.DownloadID, "err", err)
 		return CmdUnreadable, true
-	case slices.ContainsFunc(history, imported):
+	}
+	importedCount := 0
+	for _, h := range history {
+		if h.EventType == importedEventType && strings.EqualFold(h.DownloadID, row.DownloadID) {
+			importedCount++
+		}
+	}
+	need := max(1, row.ImportFiles)
+	if importedCount >= need {
 		return CmdCompleted, true
 	}
 	return CmdGone, true

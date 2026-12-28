@@ -162,7 +162,19 @@ func TestBuffering_DeferredVerifyKeepsTheReadSpeedFloor(t *testing.T) {
 	}
 }
 
+const testSlowFileSize = 500 << 20
+
 func newSlowPlaybackJellyfin(t *testing.T, calls *atomic.Int32, bitrate int) *httptest.Server {
+	t.Helper()
+	return newSlowPlaybackJellyfinSource(t, calls, client.MediaSource{
+		ID:      "s1",
+		Path:    "/mnt/decypharr/__all__/slow.mkv",
+		Size:    testSlowFileSize,
+		Bitrate: bitrate,
+	})
+}
+
+func newSlowPlaybackJellyfinSource(t *testing.T, calls *atomic.Int32, src client.MediaSource) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -171,9 +183,7 @@ func newSlowPlaybackJellyfin(t *testing.T, calls *atomic.Int32, bitrate int) *ht
 		case strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
 			calls.Add(1)
 			_ = json.NewEncoder(w).Encode(client.PlaybackInfoResult{
-				MediaSources: []client.MediaSource{
-					{ID: "s1", Path: "/mnt/decypharr/__all__/slow.mkv", Bitrate: bitrate},
-				},
+				MediaSources: []client.MediaSource{src},
 			})
 		case strings.HasSuffix(r.URL.Path, "/Episodes"):
 			_ = json.NewEncoder(w).Encode(client.ItemsResponse{})
@@ -187,19 +197,204 @@ func newSlowPlaybackJellyfin(t *testing.T, calls *atomic.Int32, bitrate int) *ht
 
 func newSpeedMediaAgent(t *testing.T, calls *atomic.Int32, speeds ...float64) *httptest.Server {
 	t.Helper()
+	return newSpeedMediaAgentOpts(t, calls, true, testSlowFileSize, speeds...)
+}
+
+func newSpeedMediaAgentOpts(
+	t *testing.T, calls *atomic.Int32, honorOffset bool, fileSize int64, speeds ...float64,
+) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/dd-test" {
+			var req mediaagentapi.DDTestRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
 			n := min(int(calls.Add(1)), len(speeds))
-			_ = json.NewEncoder(w).Encode(mediaagentapi.DDTestResult{
+			res := mediaagentapi.DDTestResult{
 				BytesRead: 104_857_600,
 				SpeedMBs:  speeds[n-1],
-			})
+				FileSize:  fileSize,
+			}
+			if honorOffset {
+				res.OffsetBytes = req.OffsetBytes
+			}
+			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestBuffering_SmallFileOrOldSidecarEscalatesInsteadOfCacheHit(t *testing.T) {
+	t.Parallel()
+	t.Run("file smaller than two read windows", func(t *testing.T) {
+		t.Parallel()
+		var playbackCalls, ddCalls atomic.Int32
+		_, srv := newCallServer(t)
+		jf := newSlowPlaybackJellyfinSource(t, &playbackCalls, client.MediaSource{
+			ID:   "s1",
+			Path: "/mnt/decypharr/__all__/short.mkv",
+			Size: 150 << 20,
+		})
+		ma := newSpeedMediaAgentOpts(t, &ddCalls, true, 150<<20, 0.5, 40)
+		ag, database, inc := newRig(t, srv.URL, []string{
+			toolCallResponse("refresh_decypharr_links", `{}`),
+			toolCallResponse("complete_diagnosis", refreshSlowLinkNow),
+		}, rigOpts{disp: func(d *agent.Dispatcher) {
+			d.Jellyfin = client.NewJellyfin(jf.URL, "k")
+			d.MediaAgent = client.NewMediaAgent(ma.URL, "k")
+		}})
+		inc.What = agent.WhatBuffering
+		inc.JellyfinItemID = "item-short"
+
+		exit := runGated(context.Background(), t, ag, database, inc, newRecGate(database, inc))
+		if exit.State != agent.RunConcluded || exit.Finding == nil {
+			t.Fatalf("exit %s: %v", exit.State, exit.Err)
+		}
+		assertSpeedOnlyManualOutcome(t, exit.Finding)
+		if got := ddCalls.Load(); got != 1 {
+			t.Errorf("DDReadabilityTest calls = %d, want 1 (should not re-read overlapping range)", got)
+		}
+	})
+	t.Run("old sidecar ignoring offset_bytes", func(t *testing.T) {
+		t.Parallel()
+		var playbackCalls, ddCalls atomic.Int32
+		_, srv := newCallServer(t)
+		jf := newSlowPlaybackJellyfin(t, &playbackCalls, 0)
+		ma := newSpeedMediaAgentOpts(t, &ddCalls, false, testSlowFileSize, 0.5, 40)
+		ag, database, inc := newRig(t, srv.URL, []string{
+			toolCallResponse("refresh_decypharr_links", `{}`),
+			toolCallResponse("complete_diagnosis", refreshSlowLinkNow),
+		}, rigOpts{disp: func(d *agent.Dispatcher) {
+			d.Jellyfin = client.NewJellyfin(jf.URL, "k")
+			d.MediaAgent = client.NewMediaAgent(ma.URL, "k")
+		}})
+		inc.What = agent.WhatBuffering
+		inc.JellyfinItemID = "item-old-agent"
+
+		exit := runGated(context.Background(), t, ag, database, inc, newRecGate(database, inc))
+		if exit.State != agent.RunConcluded || exit.Finding == nil {
+			t.Fatalf("exit %s: %v", exit.State, exit.Err)
+		}
+		assertSpeedOnlyManualOutcome(t, exit.Finding)
+	})
+}
+
+func TestBuffering_StreamBitrateAndHeightFloorUsedWhenAggregateBitrateMissing(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		streams  []client.MediaStream
+		after    float64
+		verified bool
+	}{
+		{
+			name: "video plus audio stream bitrate rejects 5 MB/s",
+			streams: []client.MediaStream{
+				{Type: "Video", BitRate: 40_000_000, Height: 2160},
+				{Type: "Audio", BitRate: 1_500_000},
+			},
+			after:    5,
+			verified: false,
+		},
+		{
+			name: "video height 2160p rejects 3 MB/s",
+			streams: []client.MediaStream{
+				{Type: "Video", Height: 2160},
+			},
+			after:    3,
+			verified: false,
+		},
+		{
+			name: "video height 2160p accepts 8 MB/s",
+			streams: []client.MediaStream{
+				{Type: "Video", Height: 2160},
+			},
+			after:    8,
+			verified: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var playbackCalls, ddCalls atomic.Int32
+			_, srv := newCallServer(t)
+			jf := newSlowPlaybackJellyfinSource(t, &playbackCalls, client.MediaSource{
+				ID:           "s1",
+				Path:         "/mnt/decypharr/__all__/movie.mkv",
+				Size:         testSlowFileSize,
+				MediaStreams: tc.streams,
+			})
+			ma := newSpeedMediaAgent(t, &ddCalls, 0.5, tc.after)
+			ag, database, inc := newRig(t, srv.URL, []string{
+				toolCallResponse("refresh_decypharr_links", `{}`),
+				toolCallResponse("complete_diagnosis", refreshSlowLinkNow),
+			}, rigOpts{disp: func(d *agent.Dispatcher) {
+				d.Jellyfin = client.NewJellyfin(jf.URL, "k")
+				d.MediaAgent = client.NewMediaAgent(ma.URL, "k")
+			}})
+			inc.What = agent.WhatBuffering
+			inc.JellyfinItemID = "item-stream-meta"
+
+			exit := runGated(context.Background(), t, ag, database, inc, newRecGate(database, inc))
+			if exit.State != agent.RunConcluded || exit.Finding == nil {
+				t.Fatalf("exit %s: %v", exit.State, exit.Err)
+			}
+			if tc.verified {
+				if exit.Finding.Outcome.Kind != agent.DiagnosisFixNow || exit.Finding.RequiresApproval {
+					t.Errorf("finding = %+v, want verified DiagnosisFixNow", exit.Finding)
+				}
+			} else {
+				assertSpeedOnlyManualOutcome(t, exit.Finding)
+			}
+		})
+	}
+}
+
+func TestBuffering_UnappliedRefreshLinksCannotSpeedVerify(t *testing.T) {
+	t.Parallel()
+	var playbackCalls, ddCalls atomic.Int32
+	_, srv := newCallServer(t)
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"Id": "admin-1"}})
+		case strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
+			playbackCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(client.PlaybackInfoResult{
+				MediaSources: []client.MediaSource{
+					{ID: "s1", Path: "/mnt/decypharr/__all__/slow.mkv", Size: testSlowFileSize},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/Episodes"):
+			_ = json.NewEncoder(w).Encode(client.ItemsResponse{})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/Refresh"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(jf.Close)
+	ma := newSpeedMediaAgent(t, &ddCalls, 0.5, 40)
+	ag, database, inc := newRig(t, srv.URL, []string{
+		toolCallResponse("jellyfin_refresh_item", `{"item_id":"item-no-refresh"}`),
+		toolCallResponse("complete_diagnosis", refreshSlowLinkNow),
+	}, rigOpts{disp: func(d *agent.Dispatcher) {
+		d.Jellyfin = client.NewJellyfin(jf.URL, "k")
+		d.MediaAgent = client.NewMediaAgent(ma.URL, "k")
+	}})
+	inc.What = agent.WhatBuffering
+	inc.JellyfinItemID = "item-no-refresh"
+
+	exit := runGated(context.Background(), t, ag, database, inc, newRecGate(database, inc))
+	if exit.State != agent.RunConcluded || exit.Finding == nil {
+		t.Fatalf("exit %s: %v", exit.State, exit.Err)
+	}
+	assertSpeedOnlyManualOutcome(t, exit.Finding)
+	if got := ddCalls.Load(); got != 1 {
+		t.Errorf("DDReadabilityTest calls = %d, want 1", got)
+	}
 }
 
 func assertSpeedOnlyManualOutcome(t *testing.T, f *agent.DiagnosticResult) {

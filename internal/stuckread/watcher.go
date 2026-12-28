@@ -87,7 +87,16 @@ func (w *Watcher) Clear(title string) incident.ReadState {
 	if w.failing || w.okPolls < clearPolls || w.now().Sub(w.lastGood) > staleAfter {
 		return incident.ReadUnknown
 	}
-	if w.okPolls-w.lastStuck[title] >= clearPolls {
+	last := w.lastStuck[title]
+	if !strings.HasSuffix(title, "]") {
+		prefix := title + " ["
+		for k, poll := range w.lastStuck {
+			if strings.HasPrefix(k, prefix) && strings.HasSuffix(k, "]") && poll > last {
+				last = poll
+			}
+		}
+	}
+	if w.okPolls-last >= clearPolls {
 		return incident.ReadClear
 	}
 	return incident.ReadStuck
