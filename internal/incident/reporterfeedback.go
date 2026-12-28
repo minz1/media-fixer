@@ -29,6 +29,8 @@ const (
 	msgFeedbackStillActive  = "🔁 We're already working on this — we'll update you here."
 	msgFeedbackReopened     = "🔁 Sorry it's still broken — taking another look now!"
 	msgFeedbackHandedOwner  = "🔁 Noted — handed to the owner to take a look."
+	detailsWorks            = "Reporter clicked Works now"
+	detailsBroken           = "Reporter clicked Still broken"
 )
 
 type reporterFeedbackPayload struct {
@@ -70,7 +72,7 @@ func (s *Service) ReporterFeedbackHandler() card.Handler {
 		}
 		switch a.Verb {
 		case verbWorks:
-			return s.handleReporterWorks(ctx, id, a.UserID)
+			return s.handleReporterWorks(ctx, inc, a.UserID)
 		case verbBroken:
 			return s.handleReporterBroken(ctx, inc, a.UserID)
 		default:
@@ -79,36 +81,42 @@ func (s *Service) ReporterFeedbackHandler() card.Handler {
 	}
 }
 
-func (s *Service) handleReporterWorks(ctx context.Context, id, userID string) (card.Result, error) {
-	s.recordReporterFeedback(ctx, id, userID, verbWorks)
-	snap, err := s.db.GetIncidentSnapshot(ctx, id)
+func (s *Service) handleReporterWorks(ctx context.Context, inc *db.Incident, userID string) (card.Result, error) {
+	snap, err := s.db.GetIncidentSnapshot(ctx, inc.ID)
 	if err != nil {
 		return card.Result{}, err
 	}
+	line := msgFeedbackWorksNoted
+	resolve := false
 	switch snap.Status {
 	case lifecycle.Resolved:
-		return card.Result{Line: msgFeedbackAlreadyFixed}, nil
-	case lifecycle.ExecutingPlan:
-		return card.Result{Line: msgFeedbackPlanRunning}, nil
+		line = msgFeedbackAlreadyFixed
 	case lifecycle.AgentFixed, lifecycle.Verifying:
-		if err = s.Resolve(ctx, id, Version{N: snap.Version, Set: true}); err != nil &&
+		line, resolve = msgFeedbackWorksDone, true
+	case lifecycle.ExecutingPlan:
+		line = msgFeedbackPlanRunning
+	case lifecycle.None, lifecycle.Open, lifecycle.Reopened, lifecycle.Investigating,
+		lifecycle.AwaitingDownload, lifecycle.ManualTestNeeded, lifecycle.Blocked:
+	}
+	if !resolve && snap.Status != lifecycle.Resolved && !s.feedbackRecently(ctx, inc.ID, userID, verbWorks) {
+		s.recordFoldedNote(ctx, inc, userID, detailsWorks)
+	}
+	s.recordReporterFeedback(ctx, inc.ID, userID, verbWorks)
+	if resolve {
+		if err = s.Resolve(ctx, inc.ID, Version{N: snap.Version, Set: true}); err != nil &&
 			!errors.Is(err, ErrAlreadyResolved) {
 			return card.Result{}, err
 		}
-		return card.Result{Line: msgFeedbackWorksDone}, nil
-	case lifecycle.None, lifecycle.Open, lifecycle.Reopened, lifecycle.Investigating,
-		lifecycle.AwaitingDownload, lifecycle.ManualTestNeeded, lifecycle.Blocked:
-		return card.Result{Line: msgFeedbackWorksNoted}, nil
 	}
-	return card.Result{Line: msgFeedbackWorksNoted}, nil
+	return card.Result{Line: line}, nil
 }
 
 func (s *Service) handleReporterBroken(ctx context.Context, inc *db.Incident, userID string) (card.Result, error) {
-	if s.brokenFeedbackRecently(ctx, inc.ID) {
+	if s.feedbackRecently(ctx, inc.ID, "", verbBroken) {
 		return card.Result{Line: msgFeedbackRateLimited}, nil
 	}
+	s.recordFoldedNote(ctx, inc, userID, detailsBroken)
 	s.recordReporterFeedback(ctx, inc.ID, userID, verbBroken)
-	s.recordBrokenFoldedNote(ctx, inc, userID)
 	_ = s.db.SetIncidentSilent(ctx, inc.ID, false)
 
 	snap, err := s.db.GetIncidentSnapshot(ctx, inc.ID)
@@ -119,63 +127,74 @@ func (s *Service) handleReporterBroken(ctx context.Context, inc *db.Incident, us
 		return card.Result{Line: msgFeedbackStillActive}, nil
 	}
 	if !s.paused.Load() {
-		if open, cerr := s.db.CountOpenIncidents(ctx); cerr == nil && open < SystematicIncidentThreshold {
-			if _, rerr := s.apply(
-				ctx,
-				inc.ID,
-				lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: snap.Version, HasVersion: true},
-				nil,
-			); rerr == nil {
-				return card.Result{Line: msgFeedbackReopened}, nil
-			}
+		ev := lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: snap.Version, HasVersion: true}
+		_, err = s.applyGuarded(ctx, inc.ID, ev, nil, belowSystemicThreshold)
+		if err == nil {
+			return card.Result{Line: msgFeedbackReopened}, nil
+		}
+		if !errors.As(err, new(reopenSystemicError)) {
+			s.log.WarnContext(ctx, "reopen incident for reporter feedback", "incident", inc.ID, "error", err)
 		}
 	}
 	s.notifyFoldedReport(ctx, inc, &Report{
 		Source:     sourceDiscord,
-		ReportedBy: userID,
-		Details:    "Reporter clicked Still broken",
+		ReportedBy: s.reporterName(ctx, inc.ID, userID),
+		Details:    detailsBroken,
 	})
 	return card.Result{Line: msgFeedbackHandedOwner}, nil
 }
 
-func (s *Service) recordReporterFeedback(ctx context.Context, id, userID, verb string) {
-	payload, err := json.Marshal(reporterFeedbackPayload{UserID: userID, Verb: verb, At: time.Now().UTC()})
-	if err != nil {
-		return
+func belowSystemicThreshold(cur lifecycle.Snapshot) error {
+	if cur.In.ActiveCount >= SystematicIncidentThreshold {
+		return reopenSystemicError{}
 	}
-	if err = s.db.AppendEvents(ctx, &db.Event{
-		IncidentID: id,
-		Kind:       kindReporterFeedback,
-		Payload:    payload,
-	}); err != nil {
-		s.log.WarnContext(ctx, "record reporter feedback", "incident", id, "verb", verb, "error", err)
-	}
+	return nil
 }
 
-func (s *Service) recordBrokenFoldedNote(ctx context.Context, inc *db.Incident, userID string) {
-	payload, err := json.Marshal(db.FoldedReport{
-		Reporter:       userID,
+func (s *Service) reporterName(ctx context.Context, id, userID string) string {
+	name, err := s.db.ReporterNameByDiscordID(ctx, id, userID)
+	if err == nil {
+		return name
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		s.log.WarnContext(ctx, "look up reporter name", "incident", id, "error", err)
+	}
+	return userID
+}
+
+func (s *Service) recordReporterFeedback(ctx context.Context, id, userID, verb string) {
+	s.appendReporterEvent(ctx, id, kindReporterFeedback,
+		reporterFeedbackPayload{UserID: userID, Verb: verb, At: time.Now().UTC()})
+}
+
+func (s *Service) recordFoldedNote(ctx context.Context, inc *db.Incident, userID, details string) {
+	s.appendReporterEvent(ctx, inc.ID, kindReporterAddedEvent, db.FoldedReport{
+		Reporter:       s.reporterName(ctx, inc.ID, userID),
 		Source:         sourceDiscord,
 		DiscordUserID:  userID,
 		What:           inc.What,
 		Title:          inc.Title,
-		Details:        "Reporter clicked Still broken",
+		Details:        details,
 		JellyfinItemID: inc.JellyfinItemID,
 		At:             time.Now().UTC(),
 	})
-	if err != nil {
-		return
-	}
-	if err = s.db.AppendEvents(ctx, &db.Event{
-		IncidentID: inc.ID,
-		Kind:       kindReporterAddedEvent,
-		Payload:    payload,
-	}); err != nil {
-		s.log.WarnContext(ctx, "record broken folded note", "incident", inc.ID, "error", err)
-	}
 }
 
-func (s *Service) brokenFeedbackRecently(ctx context.Context, id string) bool {
+func (s *Service) appendReporterEvent(ctx context.Context, id, kind string, body any) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		s.log.WarnContext(ctx, "encode reporter event", "incident", id, "kind", kind, "error", err)
+		return
+	}
+	ev := &db.Event{IncidentID: id, Kind: kind, Payload: payload}
+	if err = s.db.AppendEvents(ctx, ev); err != nil {
+		s.log.WarnContext(ctx, "record reporter event", "incident", id, "kind", kind, "error", err)
+		return
+	}
+	s.journal.Publish(ev)
+}
+
+func (s *Service) feedbackRecently(ctx context.Context, id, userID, verb string) bool {
 	events, err := s.db.EventsByKinds(ctx, id, kindReporterFeedback)
 	if err != nil {
 		return false
@@ -190,7 +209,7 @@ func (s *Service) brokenFeedbackRecently(ctx context.Context, id string) bool {
 		if at.IsZero() {
 			at = ev.At
 		}
-		if p.Verb == verbBroken && at.After(cutoff) {
+		if p.Verb == verb && (userID == "" || p.UserID == userID) && at.After(cutoff) {
 			return true
 		}
 	}

@@ -174,9 +174,7 @@ func (s *Service) reporterNote(inc *db.Incident, e lifecycle.Effect, t Timers) (
 				body += "\nIf they are still out of sync, report it again."
 			}
 		}
-		c := reporterCard(card.Success, body)
-		c.Buttons = reporterFeedbackButtons(inc.ID)
-		return c, 0, true
+		return withFeedbackButtons(reporterCard(card.Success, body), inc.ID), 0, true
 	case lifecycle.NoteSearching:
 		return reporterCard(card.Info, fmt.Sprintf(
 			"🔎 Searching for **%s** — we'll let you know once it's downloading.", inc.Title)), 0, true
@@ -187,19 +185,25 @@ func (s *Service) reporterNote(inc *db.Incident, e lifecycle.Effect, t Timers) (
 		c := reporterCard(card.Info, fmt.Sprintf(
 			"🔧 We're still rebuilding the library for **%s** — it should be playable in about %d minute(s). "+
 				"Give it a try then!", inc.Title, e.ETAMinutes))
-		c.Buttons = reporterFeedbackButtons(inc.ID)
-		return c, 0, true
+		return withFeedbackButtons(c, inc.ID), 0, true
 	case lifecycle.NoteHanded:
-		return reporterCard(card.Info,
-			fmt.Sprintf("🧑‍🔧 Handed **%s** to minz1. You'll hear back here.", inc.Title)), 0, true
+		c := reporterCard(card.Info,
+			fmt.Sprintf("🧑‍🔧 Handed **%s** to minz1. You'll hear back here.", inc.Title))
+		return withFeedbackButtons(c, inc.ID), 0, true
 	case lifecycle.NoteAnotherLook:
 		return reporterCard(card.Info, fmt.Sprintf("🔁 Taking another look at **%s**.", inc.Title)),
 			s.minutes(t.RerunNoteGapMinutes), true
 	case lifecycle.NoteResolved:
-		return reporterCard(card.Success,
-			fmt.Sprintf("✅ Your report for **%s** has been resolved. Give it a try!", inc.Title)), 0, true
+		c := reporterCard(card.Success,
+			fmt.Sprintf("✅ Your report for **%s** has been resolved. Give it a try!", inc.Title))
+		return withFeedbackButtons(c, inc.ID), 0, true
 	}
 	return card.Card{}, 0, false
+}
+
+func withFeedbackButtons(c card.Card, incidentID string) card.Card {
+	c.Buttons = reporterFeedbackButtons(incidentID)
+	return c
 }
 
 func (s *Service) ownerNotice(

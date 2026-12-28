@@ -457,6 +457,17 @@ func (d *DB) ListDiscordReporterIDs(ctx context.Context, incidentID string) ([]s
 	return out, rows.Err()
 }
 
+func (d *DB) ReporterNameByDiscordID(ctx context.Context, incidentID, discordUserID string) (string, error) {
+	var name string
+	err := d.read.QueryRowContext(ctx,
+		`SELECT reporter FROM incident_reporters WHERE incident_id = ? AND discord_user_id = ?`,
+		incidentID, discordUserID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return name, err
+}
+
 func (d *DB) AddSeerrIssue(ctx context.Context, incidentID, issueID string) (bool, error) {
 	res, err := d.write.ExecContext(ctx,
 		`INSERT OR IGNORE INTO incident_seerr_issues (incident_id, issue_id, added_at) VALUES (?, ?, ?)`,

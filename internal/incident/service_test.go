@@ -1732,7 +1732,7 @@ func TestEscalateToOwner_Cards(t *testing.T) {
 		owner.Path != "/incidents/"+inc.ID || !slices.Equal(owner.Verbs, want) {
 		t.Errorf("owner card = %+v", owner)
 	}
-	if rep := notif.users[0]; rep.Subject != "" || rep.Path != "" || len(rep.Verbs) != 0 || len(rep.Buttons) != 0 {
+	if rep := notif.users[0]; rep.Subject != "" || rep.Path != "" || len(rep.Verbs) != 0 || !onlyFeedbackButtons(rep) {
 		t.Errorf("reporter card carries owner parts: %+v", rep)
 	}
 }

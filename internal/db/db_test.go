@@ -909,3 +909,30 @@ func TestFindUnresolvedByTitle(t *testing.T) {
 		}
 	})
 }
+
+func TestReporterNameByDiscordID(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	ctx := context.Background()
+	inc := &db.Incident{
+		Status: db.StatusOpen, Source: "discord", ReportedBy: "x", What: "cant_play", Title: "T",
+	}
+	lifecycletest.Incident(t, d, inc)
+	if err := d.AddReporter(ctx, inc.ID, "Sam", "discord", "90210"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.ReporterNameByDiscordID(ctx, inc.ID, "90210")
+	if err != nil || got != "Sam" {
+		t.Errorf("name = %q (err %v), want Sam", got, err)
+	}
+	for name, args := range map[string][2]string{
+		"unknown user":     {inc.ID, "1"},
+		"unknown incident": {"nope", "90210"},
+		"empty user":       {inc.ID, ""},
+	} {
+		if _, err = d.ReporterNameByDiscordID(ctx, args[0], args[1]); !errors.Is(err, db.ErrNotFound) {
+			t.Errorf("%s: err = %v, want ErrNotFound", name, err)
+		}
+	}
+}

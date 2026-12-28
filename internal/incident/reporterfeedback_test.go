@@ -2,12 +2,15 @@ package incident_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/minz1/mendarr/internal/agent"
 	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/incident"
 	"github.com/minz1/mendarr/internal/incident/lifecycle"
 	"github.com/minz1/mendarr/internal/incident/lifecycletest"
 )
@@ -150,5 +153,80 @@ func TestNoteFixed_AttachesReporterFeedbackButtons(t *testing.T) {
 	last := cards[len(cards)-1]
 	if len(last.Buttons) != 2 || last.Buttons[0].Label != "Works now" || last.Buttons[1].Label != "Still broken" {
 		t.Errorf("fixed card buttons = %+v, want [Works now, Still broken]", last.Buttons)
+	}
+}
+
+func feedbackClick(t *testing.T, svc *incident.Service, verb, incidentID, userID string) card.Result {
+	t.Helper()
+	res, err := svc.ReporterFeedbackHandler()(t.Context(), card.Action{
+		Kind: card.KindReporter, Verb: verb, Args: []string{incidentID}, UserID: userID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func waitingIncident(t *testing.T, env *lcEnv, title string) lifecycle.Snapshot {
+	t.Helper()
+	rep := lcReport(title)
+	rep.ReportedBy, rep.ReporterDiscordID = "Sam", "90210"
+	return lifecycletest.SeedReport(t, env.db, rep, lifecycletest.Spec{
+		State: lifecycle.ManualTestNeeded, Reason: lifecycle.ReasonNeedsOwner,
+	})
+}
+
+func TestReporterFeedback_WorksOnWaitingIncidentShowsOnOwnerCard(t *testing.T) {
+	t.Parallel()
+	env := newRoutingEnv(t, newGateAgent(blockOnCtx), nil, nil)
+	s := waitingIncident(t, env, "Confirmed By Name")
+
+	feedbackClick(t, env.svc, "works", s.ID, "90210")
+	feedbackClick(t, env.svc, "works", s.ID, "90210")
+
+	folded, err := env.db.ListFoldedReports(t.Context(), s.ID)
+	if err != nil || len(folded) != 1 {
+		t.Fatalf("folded = %+v (err %v), want one note for repeated clicks", folded, err)
+	}
+	if folded[0].Reporter != "Sam" || folded[0].Details != "Reporter clicked Works now" {
+		t.Errorf("folded = %+v, want Sam's Works now", folded[0])
+	}
+	r, err := env.svc.CardRenderer()(t.Context(), card.IncidentSubject(s.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(r.Update.Sections, func(f card.Field) bool {
+		return strings.Contains(f.Value, "latest by Sam: Reporter clicked Works now")
+	}) {
+		t.Errorf("card sections = %+v, want the confirmation", r.Update.Sections)
+	}
+}
+
+func TestReporterFeedback_StillBrokenUnderSystemicLoadNamesReporter(t *testing.T) {
+	t.Parallel()
+	env := newRoutingEnv(t, newGateAgent(blockOnCtx), nil, nil)
+	s := waitingIncident(t, env, "Held Back")
+	for i := range incident.SystematicIncidentThreshold {
+		lifecycletest.SeedReport(t, env.db, lcReport(fmt.Sprintf("Load %d", i)),
+			lifecycletest.Spec{State: lifecycle.Investigating})
+	}
+
+	res := feedbackClick(t, env.svc, "broken", s.ID, "90210")
+	if !strings.Contains(res.Line, "handed to the owner") {
+		t.Errorf("line = %q, want the owner handoff", res.Line)
+	}
+	if got := env.snap(t, s.ID).Status; got != lifecycle.ManualTestNeeded {
+		t.Errorf("status = %s, want manual_test_needed held by the systemic guard", got)
+	}
+	env.svc.Outbox().Flush(t.Context(), time.Now())
+	cards := env.notif.ownerCards()
+	if len(cards) == 0 {
+		t.Fatal("no owner card")
+	}
+	last := cards[len(cards)-1]
+	if !slices.ContainsFunc(last.Fields, func(f card.Field) bool {
+		return f.Name == "Reporter" && f.Value == "Sam (discord)"
+	}) {
+		t.Errorf("owner card fields = %+v, want the display name", last.Fields)
 	}
 }

@@ -511,7 +511,7 @@ func assertUntracked(t *testing.T, cards []card.Card, text string) {
 			continue
 		}
 		found = true
-		if c.Subject != "" || len(c.Buttons) > 0 || len(c.Verbs) > 0 {
+		if c.Subject != "" || !onlyFeedbackButtons(c) || len(c.Verbs) > 0 {
 			t.Errorf("card %q: subject %q, buttons %v, verbs %v; want untracked with no actions",
 				text, c.Subject, c.Buttons, c.Verbs)
 		}
@@ -542,8 +542,8 @@ func TestReporterCard_HasNoSubject(t *testing.T) {
 		t.Fatal("no reporter card sent")
 	}
 	for _, c := range notif.users {
-		if c.Subject != "" || len(c.Buttons) > 0 || len(c.Verbs) > 0 {
-			t.Errorf("reporter card %+v carries a subject or buttons", c)
+		if c.Subject != "" || !onlyFeedbackButtons(c) || len(c.Verbs) > 0 {
+			t.Errorf("reporter card %+v carries a subject or owner buttons", c)
 		}
 	}
 }
@@ -584,4 +584,11 @@ func TestRenderer_PlanSectionStuckReadNotProbed(t *testing.T) {
 	if got := renderInc(t, svc, inc.ID).Sections[0].Value; got != "Not probed: reading a stuck file would hang" {
 		t.Errorf("readability = %q, want the not-probed line", got)
 	}
+}
+
+func onlyFeedbackButtons(c card.Card) bool {
+	return !slices.ContainsFunc(c.Buttons, func(b card.Button) bool {
+		a, err := card.Decode(b.ID)
+		return err != nil || a.Kind != card.KindReporter
+	})
 }
