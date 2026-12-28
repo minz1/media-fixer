@@ -74,6 +74,7 @@ type Server struct {
 
 	seerrWebhookSecret  string
 	sonarrWebhookSecret string
+	radarrWebhookSecret string
 
 	bazarrWebhookSecret string
 	bazarrWaits         *agent.BazarrWaits
@@ -156,6 +157,7 @@ func New(
 
 	r.Post("/ingest/seerr", s.handleSeerrWebhook)
 	r.Post("/ingest/sonarr", s.handleSonarrWebhook)
+	r.Post("/ingest/radarr", s.handleRadarrWebhook)
 	r.Post("/ingest/bazarr", s.handleBazarrWebhook)
 
 	r.Route(baseURL, func(r chi.Router) {

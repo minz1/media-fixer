@@ -176,6 +176,7 @@ func applyEnvOverrides(cfg *Config) {
 	envOverride("MENDARR_SEERR_API_KEY", &cfg.Seerr.APIKey)
 	envOverride("MENDARR_SEERR_WEBHOOK_SECRET", &cfg.Seerr.WebhookSecret)
 	envOverride("MENDARR_SONARR_WEBHOOK_SECRET", &cfg.Sonarr.WebhookSecret)
+	envOverride("MENDARR_RADARR_WEBHOOK_SECRET", &cfg.Radarr.WebhookSecret)
 	envOverride("MENDARR_BAZARR_API_KEY", &cfg.Bazarr.APIKey)
 	envOverride("MENDARR_BAZARR_WEBHOOK_SECRET", &cfg.Bazarr.WebhookSecret)
 

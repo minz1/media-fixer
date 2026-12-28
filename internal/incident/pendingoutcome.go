@@ -73,6 +73,20 @@ func (s *Service) ArmSonarrDownloadWakeBatch(
 	if len(episodes) == 0 {
 		return nil
 	}
+	return s.armDownloadWake(ctx, "sonarr", func(_ *db.Incident, d *lifecycle.Download) bool {
+		return downloadMatchesAny(d, mediaType, title, episodes)
+	})
+}
+
+func (s *Service) ArmRadarrDownloadWake(ctx context.Context, title string, tmdbID int) error {
+	return s.armDownloadWake(ctx, "radarr", func(inc *db.Incident, d *lifecycle.Download) bool {
+		return movieDownloadMatches(d, inc.Media, title, tmdbID)
+	})
+}
+
+func (s *Service) armDownloadWake(
+	ctx context.Context, app string, matches func(*db.Incident, *lifecycle.Download) bool,
+) error {
 	incs, err := s.db.FindByStatus(ctx, lifecycle.AwaitingDownload)
 	if err != nil {
 		return err
@@ -80,10 +94,10 @@ func (s *Service) ArmSonarrDownloadWakeBatch(
 	for _, inc := range incs {
 		snap, loadErr := s.db.GetIncidentSnapshot(ctx, inc.ID)
 		if loadErr != nil {
-			s.log.ErrorContext(ctx, "sonarr wake: load incident", "incident", inc.ID, "error", loadErr)
+			s.log.ErrorContext(ctx, app+" wake: load incident", "incident", inc.ID, "error", loadErr)
 			continue
 		}
-		if !downloadMatchesAny(snap.Download, mediaType, title, episodes) {
+		if !matches(inc, snap.Download) {
 			continue
 		}
 		s.scheduleCheckEarlier(inc.ID, lifecycle.Effect{
@@ -95,6 +109,16 @@ func (s *Service) ArmSonarrDownloadWakeBatch(
 		})
 	}
 	return nil
+}
+
+func movieDownloadMatches(d *lifecycle.Download, media *db.MediaInfo, title string, tmdbID int) bool {
+	if d == nil || d.MediaType != db.MediaMovie {
+		return false
+	}
+	if title != "" && strings.EqualFold(d.Title, title) {
+		return true
+	}
+	return tmdbID > 0 && media != nil && media.MediaType == db.MediaMovie && media.TmdbID == tmdbID
 }
 
 func downloadMatchesAny(d *lifecycle.Download, mediaType, title string, episodes []EpisodeRef) bool {

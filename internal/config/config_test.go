@@ -87,3 +87,18 @@ func TestRS2_ResyncMaxGBDefault(t *testing.T) {
 		t.Errorf("configured = %d", got)
 	}
 }
+
+func TestLoad_RadarrWebhookSecretFromEnv(t *testing.T) {
+	t.Setenv("MENDARR_RADARR_WEBHOOK_SECRET", "sec")
+	path := filepath.Join(t.TempDir(), "c.toml")
+	if err := os.WriteFile(path, []byte("[radarr]\nurl = \"http://r\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Radarr.WebhookSecret != "sec" {
+		t.Fatalf("radarr webhook secret = %q", cfg.Radarr.WebhookSecret)
+	}
+}

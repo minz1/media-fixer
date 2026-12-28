@@ -999,3 +999,52 @@ func TestArmSonarrDownloadWakeBatch_EmptyEpisodesSkipsDB(t *testing.T) {
 		t.Fatalf("empty episode batch touched DB: %v", err)
 	}
 }
+
+func TestArmRadarrDownloadWake_MatchesTitleOrTmdbID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, title string
+		tmdb        int
+		wakes       bool
+	}{
+		{"title", "tracked", 0, true},
+		{"tmdb id under another title", "Tracked: Director's Cut", 603, true},
+		{"neither", "Nobody", 604, false},
+		{"empty", "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			po := freshTrack()
+			po.MediaType, po.Season, po.Episode = "movie", -1, -1
+			f := newDLFixture(t, statusAwaiting, po)
+			if err := f.db.SetIncidentMedia(t.Context(), f.inc.ID,
+				db.MediaInfo{MediaType: db.MediaMovie, TmdbID: 603}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.svc.ArmRadarrDownloadWake(t.Context(), tc.title, tc.tmdb); err != nil {
+				t.Fatal(err)
+			}
+			if _, armed := f.svc.ArmedAtForTest(f.inc.ID); !armed && f.checks.Load() == 0 {
+				if tc.wakes {
+					t.Fatal("the matching download was not woken")
+				}
+				return
+			}
+			if !tc.wakes {
+				t.Fatal("an unrelated movie woke the download")
+			}
+			eventually(t, "the woken download check", func() bool { return f.checks.Load() >= 1 })
+		})
+	}
+}
+
+func TestArmRadarrDownloadWake_IgnoresTVDownloads(t *testing.T) {
+	t.Parallel()
+	f := newDLFixture(t, statusAwaiting, freshTrack())
+	if err := f.svc.ArmRadarrDownloadWake(t.Context(), "Tracked", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, armed := f.svc.ArmedAtForTest(f.inc.ID); armed {
+		t.Fatal("a movie event woke a tv download")
+	}
+}

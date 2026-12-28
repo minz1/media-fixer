@@ -97,6 +97,7 @@ in {
           MENDARR_SEERR_API_KEY  # optional, with seerr.url
           MENDARR_SEERR_WEBHOOK_SECRET  # /ingest/seerr returns 503 without it
           MENDARR_SONARR_WEBHOOK_SECRET  # /ingest/sonarr returns 503 without it
+          MENDARR_RADARR_WEBHOOK_SECRET  # optional, /ingest/radarr returns 503 without it
           MENDARR_BAZARR_API_KEY  # optional, with bazarr.url
           MENDARR_BAZARR_WEBHOOK_SECRET  # /ingest/bazarr returns 503 without it
 
