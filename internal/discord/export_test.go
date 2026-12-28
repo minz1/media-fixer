@@ -24,8 +24,8 @@ func ReportCommandForTest() *discordgo.ApplicationCommand { return reportCommand
 
 func PlainTextForTest(c card.Card) string { return plainText(c) }
 
-func ReportReplyForTest(inc *db.Incident, merged bool, title string) string {
-	return reportReply(inc, merged, title)
+func ReportReplyForTest(inc *db.Incident, merged, paused bool, title string) string {
+	return reportReply(inc, merged, paused, title)
 }
 
 func NewWithSenderForTest(log *slog.Logger, api sender, ownerID, publicURL string) *Bot {

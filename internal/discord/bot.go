@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -21,6 +22,10 @@ const (
 	connectRetryCap   = 5 * time.Minute
 	connectLogEvery   = time.Hour
 	connErrUnknown    = "open failed"
+
+	whatLoginFailed = "login_failed"
+	whatOther       = "other"
+	msgNeedsTitle   = "Please add the movie or show title and send /report again."
 )
 
 type ConnState string
@@ -329,16 +334,11 @@ func reportCommand() *discordgo.ApplicationCommand {
 					{Name: "Can't play", Value: "cant_play"},
 					{Name: "It plays but buffers / low quality", Value: "buffering"},
 					{Name: "Subtitles", Value: "subtitles"},
-					{Name: "Login failed", Value: "login_failed"},
+					{Name: "Audio", Value: "audio"},
+					{Name: "Login failed", Value: whatLoginFailed},
 					{Name: "Missing media", Value: "missing_media"},
-					{Name: "Other", Value: "other"},
+					{Name: "Other", Value: whatOther},
 				},
-			},
-			{
-				Type:        discordgo.ApplicationCommandOptionString,
-				Name:        "title",
-				Description: "Show or movie title",
-				Required:    true,
 			},
 			{
 				Type:        discordgo.ApplicationCommandOptionString,
@@ -346,8 +346,17 @@ func reportCommand() *discordgo.ApplicationCommand {
 				Description: "Describe what you're seeing",
 				Required:    true,
 			},
+			{
+				Type:        discordgo.ApplicationCommandOptionString,
+				Name:        "title",
+				Description: "Show or movie title",
+			},
 		},
 	}
+}
+
+func titleOptional(what string) bool {
+	return what == whatLoginFailed || what == whatOther
 }
 
 func (b *Bot) openAndRegister() error {
@@ -514,8 +523,13 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 func (b *Bot) onReport(ctx context.Context, i *discordgo.InteractionCreate) {
 	opts := optionMap(i.ApplicationCommandData().Options)
 	what := optStr(opts, "what")
-	title := optStr(opts, "title")
+	title := strings.TrimSpace(optStr(opts, "title"))
 	details := optStr(opts, "details")
+
+	if title == "" && !titleOptional(what) {
+		b.ephemeral(ctx, i, msgNeedsTitle)
+		return
+	}
 
 	_ = b.api.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
@@ -547,7 +561,7 @@ func (b *Bot) onReport(ctx context.Context, i *discordgo.InteractionCreate) {
 		b.log.ErrorContext(ctx, "handle report", "error", err)
 		content = "❌ Failed to create incident. Please try again."
 	} else {
-		content = reportReply(inc, merged, title)
+		content = reportReply(inc, merged, b.svc.AutonomousPaused(), title)
 	}
 
 	_, _ = b.api.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
@@ -555,17 +569,22 @@ func (b *Bot) onReport(ctx context.Context, i *discordgo.InteractionCreate) {
 	})
 }
 
-func reportReply(inc *db.Incident, merged bool, title string) string {
-	switch {
-	case merged:
-		return fmt.Sprintf("✅ Added to **#%s** for **%s**, already being worked on.", inc.ShortID(), title)
-	case inc.Status == db.StatusBlocked:
-		return fmt.Sprintf("✅ Logged as **#%s** for **%s**. The owner will pick it up.", inc.ShortID(), title)
-	case inc.Parked:
-		return fmt.Sprintf("✅ Logged as **#%s** for **%s**. Automatic fixes are paused; the owner will pick it up.",
-			inc.ShortID(), title)
+func reportReply(inc *db.Incident, merged, paused bool, title string) string {
+	ref := "**#" + inc.ShortID() + "**"
+	if title != "" {
+		ref += " for **" + title + "**"
 	}
-	return fmt.Sprintf("✅ Logged as **#%s** for **%s**. Looking into it now.", inc.ShortID(), title)
+	switch {
+	case merged && (paused || inc.Parked):
+		return fmt.Sprintf("✅ Added to %s. Automatic fixes are paused; it's queued.", ref)
+	case merged:
+		return fmt.Sprintf("✅ Added to %s, already being worked on.", ref)
+	case inc.Status == db.StatusBlocked:
+		return fmt.Sprintf("✅ Logged as %s. The owner will pick it up.", ref)
+	case inc.Parked:
+		return fmt.Sprintf("✅ Logged as %s. Automatic fixes are paused; the owner will pick it up.", ref)
+	}
+	return fmt.Sprintf("✅ Logged as %s. Looking into it now.", ref)
 }
 
 func (b *Bot) isClosing() bool {

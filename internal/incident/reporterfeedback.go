@@ -196,3 +196,5 @@ func (s *Service) brokenFeedbackRecently(ctx context.Context, id string) bool {
 	}
 	return false
 }
+
+func (s *Service) AutonomousPaused() bool { return s.paused.Load() }

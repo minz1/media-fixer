@@ -339,23 +339,34 @@ func TestF14_ReportReplyFollowsStatus(t *testing.T) {
 		name   string
 		inc    db.Incident
 		merged bool
+		paused bool
+		title  string
 		want   string
 	}{
 		{"launched", db.Incident{ID: "abcdef12-x", Status: db.StatusInvestigating},
-			false, "✅ Logged as **#abcdef12** for **Dune**. Looking into it now."},
+			false, false, "Dune", "✅ Logged as **#abcdef12** for **Dune**. Looking into it now."},
 		{"open", db.Incident{ID: "abcdef12-x", Status: db.StatusOpen},
-			false, "✅ Logged as **#abcdef12** for **Dune**. Looking into it now."},
+			false, false, "Dune", "✅ Logged as **#abcdef12** for **Dune**. Looking into it now."},
 		{"merged", db.Incident{ID: "abcdef12-x", Status: db.StatusInvestigating},
-			true, "✅ Added to **#abcdef12** for **Dune**, already being worked on."},
+			true, false, "Dune", "✅ Added to **#abcdef12** for **Dune**, already being worked on."},
+		{"merged while paused", db.Incident{ID: "abcdef12-x", Status: db.StatusInvestigating},
+			true, true, "Dune", "✅ Added to **#abcdef12** for **Dune**. Automatic fixes are paused; it's queued."},
+		{"merged into parked", db.Incident{ID: "abcdef12-x", Status: db.StatusOpen, Parked: true},
+			true, false, "Dune", "✅ Added to **#abcdef12** for **Dune**. Automatic fixes are paused; it's queued."},
 		{"blocked", db.Incident{ID: "abcdef12-x", Status: db.StatusBlocked},
-			false, "✅ Logged as **#abcdef12** for **Dune**. The owner will pick it up."},
+			false, false, "Dune", "✅ Logged as **#abcdef12** for **Dune**. The owner will pick it up."},
 		{"parked", db.Incident{ID: "abcdef12-x", Status: db.StatusOpen, Parked: true},
-			false, "✅ Logged as **#abcdef12** for **Dune**. Automatic fixes are paused; the owner will pick it up."},
+			false, true, "Dune",
+			"✅ Logged as **#abcdef12** for **Dune**. Automatic fixes are paused; the owner will pick it up."},
+		{"no title", db.Incident{ID: "abcdef12-x", Status: db.StatusOpen},
+			false, false, "", "✅ Logged as **#abcdef12**. Looking into it now."},
+		{"no title merged", db.Incident{ID: "abcdef12-x", Status: db.StatusOpen},
+			true, false, "", "✅ Added to **#abcdef12**, already being worked on."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if got := discord.ReportReplyForTest(&c.inc, c.merged, "Dune"); got != c.want {
+			if got := discord.ReportReplyForTest(&c.inc, c.merged, c.paused, c.title); got != c.want {
 				t.Errorf("got  %q\nwant %q", got, c.want)
 			}
 		})

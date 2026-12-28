@@ -368,3 +368,29 @@ func TestRerunNote_SavedGap(t *testing.T) {
 		t.Errorf("rerun notes = %d, want 1 with a saved 5 minute gap; msgs %q", n, notif.msgs)
 	}
 }
+
+func TestTitlelessReportNotesNameTheProblem(t *testing.T) {
+	t.Parallel()
+	for what, want := range map[string]string{"login_failed": "**Login**", "other": "**Other problem**"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			svc, _, notif := newTestService(t)
+			ctx := context.Background()
+			inc, err := svc.Handle(ctx, &incident.Report{
+				Source: "discord", ReportedBy: "alice", ReporterDiscordID: "discord-alice", What: what,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = svc.Resolve(ctx, inc.ID, svc.CurrentVersion(ctx, inc.ID)); err != nil {
+				t.Fatal(err)
+			}
+			svc.FlushOutboxForTest(ctx, time.Now())
+
+			all := strings.Join(notif.msgs, "\n")
+			if !strings.Contains(all, "Your report for "+want+" has been resolved") || strings.Contains(all, "****") {
+				t.Errorf("msgs = %q, want the problem named %s", notif.msgs, want)
+			}
+		})
+	}
+}

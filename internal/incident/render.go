@@ -82,6 +82,7 @@ func (s *Service) render(t Timers, seerrIssue string, silentReporters bool) (db.
 	var before, after int64
 	r := func(inc *db.Incident, snap lifecycle.Snapshot, effects []lifecycle.Effect) db.Outgoing {
 		var o db.Outgoing
+		inc = titled(inc)
 		before = s.lockAlertAt.Load()
 		base := fmt.Sprintf("inc:%s:g%d:v%d:%d", snap.ID, snap.Generation, snap.Version, time.Now().UnixNano())
 		for i, e := range effects {
@@ -95,6 +96,18 @@ func (s *Service) render(t Timers, seerrIssue string, silentReporters bool) (db.
 			s.lockAlertAt.CompareAndSwap(after, before)
 		}
 	}
+}
+
+func titled(inc *db.Incident) *db.Incident {
+	if strings.TrimSpace(inc.Title) != "" {
+		return inc
+	}
+	out := *inc
+	out.Title = "Other problem"
+	if inc.What == agent.WhatLoginFailed {
+		out.Title = "Login"
+	}
+	return &out
 }
 
 func (s *Service) renderEffect(

@@ -41,3 +41,24 @@ func TestG1_ReportOffersSubtitles(t *testing.T) {
 	}
 	t.Fatal("report command has no what option")
 }
+
+func TestReportCommand_OffersAudioAndOptionalTitle(t *testing.T) {
+	t.Parallel()
+	cmd := discord.ReportCommandForTest()
+	optionalSeen, audio := false, false
+	for _, opt := range cmd.Options {
+		if opt.Required && optionalSeen {
+			t.Errorf("required option %q follows an optional one; Discord rejects that", opt.Name)
+		}
+		optionalSeen = optionalSeen || !opt.Required
+		if opt.Name == "title" && opt.Required {
+			t.Error("title must be optional")
+		}
+		for _, c := range opt.Choices {
+			audio = audio || (c.Name == "Audio" && c.Value == "audio")
+		}
+	}
+	if !audio {
+		t.Error("what has no Audio choice")
+	}
+}
