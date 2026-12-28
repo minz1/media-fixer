@@ -387,22 +387,51 @@ func TestDiscoverTorrentNames_PrefersNonNZB(t *testing.T) {
 	}
 }
 
-func TestDiscoverTorrentAndSample_SkipsUnmountedEntry(t *testing.T) {
+func TestDiscoverTorrentNames_SkipsErroredBlankAndPrefersCompletedVideo(t *testing.T) {
 	t.Parallel()
+	fx := discoverTorrentNamesFromJSON(t, `{"torrents":[`+
+		`{"name":"Book","protocol":"nzb","state":"error","status":"error","bad":false},`+
+		`{"name":"fe772fb57467a9b1259c7c96a7573f43057d65be","protocol":"torrent","state":"error","status":"error","progress":0,"bad":false},`+
+		`{"name":"","original_filename":"","protocol":"torrent","state":"pausedUP","status":"downloaded","bad":false},`+
+		`{"name":"Audiobook.MP3","category":"bindery","protocol":"torrent","state":"pausedUP","status":"downloaded","progress":1,"bad":false},`+
+		`{"name":"Dragon Ball Recut (Complete) v2","category":"custom-tv","protocol":"torrent","state":"pausedUP","status":"downloaded","progress":1,"bad":false}`+
+		`],"total":5}`)
+	if fx.TorrentName != "Dragon Ball Recut (Complete) v2" {
+		t.Errorf("TorrentName = %q, want completed video torrent", fx.TorrentName)
+	}
+}
+
+func TestDiscoverTorrentAndSample_IndexesAllOnceBeyondFiveMisses(t *testing.T) {
+	t.Parallel()
+	var allCalls int
+	var probed []string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/decypharr/api/torrents", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"torrents":[` +
-			`{"name":"Missing.On.Mount","original_filename":"Missing.On.Mount","bad":false},` +
-			`{"name":"Mounted.Show.S01","original_filename":"Mounted.Show.S01","bad":false}],"total":2}`))
+			`{"name":"Missing.1","status":"downloaded","bad":false},` +
+			`{"name":"Missing.2","status":"downloaded","bad":false},` +
+			`{"name":"Missing.3","status":"downloaded","bad":false},` +
+			`{"name":"Missing.4","status":"downloaded","bad":false},` +
+			`{"name":"Missing.5","status":"downloaded","bad":false},` +
+			`{"name":"Missing.6","status":"downloaded","bad":false},` +
+			`{"name":"Mounted.Show.S01","status":"downloaded","bad":false}],"total":7}`))
 	})
 	mux.HandleFunc("/ls", func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Query().Get("path")
+		probed = append(probed, p)
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Query().Get("path") == "/mnt/decypharr/__all__/Mounted.Show.S01" {
-			_, _ = w.Write([]byte(`{"entries":[{"name":"ep01.mkv","is_dir":false}]}`))
-			return
+		switch p {
+		case "/mnt/decypharr/__all__":
+			allCalls++
+			_, _ = w.Write([]byte(`{"entries":[{"name":"Mounted.Show.S01","is_dir":true}]}`))
+		case "/mnt/decypharr/__all__/Mounted.Show.S01":
+			_, _ = w.Write(
+				[]byte(`{"entries":[{"name":"readme.nfo","is_dir":false},{"name":"ep01.mkv","is_dir":false}]}`),
+			)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
 		}
-		http.Error(w, "not found", http.StatusNotFound)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -414,7 +443,50 @@ func TestDiscoverTorrentAndSample_SkipsUnmountedEntry(t *testing.T) {
 	var fx livecheck.Fixtures
 	livecheck.DiscoverTorrentAndSampleForTest(t.Context(), disp, &fx)
 	if fx.TorrentName != "Mounted.Show.S01" || fx.SamplePath != "/mnt/decypharr/__all__/Mounted.Show.S01/ep01.mkv" {
-		t.Errorf("fx = %+v, want Mounted.Show.S01 + ep01.mkv", fx)
+		t.Errorf("fx = %+v, want Mounted.Show.S01 + ep01.mkv (preferring video over .nfo)", fx)
+	}
+	if allCalls != 1 {
+		t.Errorf("__all__ listed %d times, want 1 (probed: %v)", allCalls, probed)
+	}
+	if slices.Contains(probed, "/mnt/decypharr/__all__/Missing.2") {
+		t.Errorf("probed unmounted Missing.2 despite __all__ index: %v", probed)
+	}
+}
+
+func TestDiscoverTorrentAndSample_FastPathSkipsAllRootListing(t *testing.T) {
+	t.Parallel()
+	var allCalls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/decypharr/api/torrents", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"torrents":[{"name":"Top.Show.S01","status":"downloaded","bad":false}],"total":1}`))
+	})
+	mux.HandleFunc("/ls", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("path") {
+		case "/mnt/decypharr/__all__":
+			allCalls++
+			_, _ = w.Write([]byte(`{"entries":[]}`))
+		case "/mnt/decypharr/__all__/Top.Show.S01":
+			_, _ = w.Write([]byte(`{"entries":[{"name":"ep01.mkv","is_dir":false}]}`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	disp := &agent.Dispatcher{
+		Decypharr:  client.NewDecypharr(srv.URL+"/decypharr", "token"),
+		MediaAgent: client.NewMediaAgent(srv.URL, "key"),
+	}
+	var fx livecheck.Fixtures
+	livecheck.DiscoverTorrentAndSampleForTest(t.Context(), disp, &fx)
+	if fx.SamplePath != "/mnt/decypharr/__all__/Top.Show.S01/ep01.mkv" {
+		t.Errorf("SamplePath = %q, want ep01.mkv", fx.SamplePath)
+	}
+	if allCalls != 0 {
+		t.Errorf("__all__ listed %d times, want 0 on direct hit", allCalls)
 	}
 }
 

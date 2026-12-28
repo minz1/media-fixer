@@ -219,7 +219,7 @@ func discoverTorrentAndSample(ctx context.Context, disp *agent.Dispatcher, fx *F
 	}
 }
 
-const maxTorrentSampleCandidates = 5
+const maxLegacySampleCandidates = 5
 
 func discoverTorrentAndSampleFromList(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) {
 	torrents := listDecypharrTorrents(ctx, disp, fx)
@@ -228,41 +228,162 @@ func discoverTorrentAndSampleFromList(ctx context.Context, disp *agent.Dispatche
 	}
 	candidates := goodTorrentCandidates(torrents)
 	if len(candidates) == 0 {
-		fx.missing("every decypharr torrent on the newest page is marked bad")
+		fx.missing(noCandidateReason(torrents))
 		return
 	}
 	if !disp.MediaAgent.Configured() {
-		fx.TorrentName = candidates[0].Name
-		fx.TorrentFolder = candidates[0].OriginalFilename
+		setTorrentFixture(fx, candidates[0])
 		if fx.SamplePath == "" {
 			fx.missing("mendarr-agent not configured, cannot discover sample file")
 		}
 		return
 	}
 	if fx.SamplePath != "" {
-		fx.TorrentName = candidates[0].Name
-		fx.TorrentFolder = candidates[0].OriginalFilename
+		setTorrentFixture(fx, candidates[0])
 		if _, ok := singleFileTorrentPath(ctx, disp, fx); ok {
 			fx.TorrentIsFile = true
 		}
 		return
 	}
-	// Try several non-bad entries so an unmounted entry (e.g. an audiobook
-	// .nzb) at the top of the list does not starve list_directory / dd_test.
-	limit := min(len(candidates), maxTorrentSampleCandidates)
+	if matchCandidateSample(ctx, disp, candidates, fx) {
+		return
+	}
+	setTorrentFixture(fx, candidates[0])
+	fx.missing("no readable file found under torrent directory for " + fx.TorrentName)
+}
+
+func setTorrentFixture(fx *Fixtures, t *client.TorrentEntry) {
+	fx.TorrentName = t.Name
+	fx.TorrentFolder = t.OriginalFilename
+}
+
+func matchCandidateSample(
+	ctx context.Context, disp *agent.Dispatcher, candidates []*client.TorrentEntry, fx *Fixtures,
+) bool {
+	// Fast path: probe the top candidate's directory directly under __all__ so
+	// we avoid listing the ~8k-entry __all__ root when candidate #1 is mounted.
+	tried := make(map[string]bool)
+	if tryDirectAllDir(ctx, disp, candidates[0], fx, tried) {
+		return true
+	}
+	if matchFromAllIndex(ctx, disp, candidates, fx, tried) {
+		return true
+	}
+	// Legacy layout fallback: /mnt/decypharr/<name> without __all__.
+	limit := min(len(candidates), maxLegacySampleCandidates)
 	for _, t := range candidates[:limit] {
-		probe := Fixtures{TorrentName: t.Name, TorrentFolder: t.OriginalFilename}
-		if findSamplePath(ctx, disp, &probe) {
-			fx.TorrentName = probe.TorrentName
-			fx.TorrentFolder = probe.TorrentFolder
-			fx.SamplePath = probe.SamplePath
-			fx.TorrentIsFile = probe.TorrentIsFile
-			return
+		if tryLegacyDir(ctx, disp, t, fx) {
+			return true
 		}
 	}
-	fx.TorrentName = candidates[0].Name
-	fx.TorrentFolder = candidates[0].OriginalFilename
-	fx.missing("no readable file found under torrent directory for " + fx.TorrentName)
+	return false
+}
+
+func tryDirectAllDir(
+	ctx context.Context, disp *agent.Dispatcher, t *client.TorrentEntry, fx *Fixtures, tried map[string]bool,
+) bool {
+	for _, name := range candidateNames(t.OriginalFilename, t.Name) {
+		dir := decypharrAllDir + "/" + name
+		tried[dir] = true
+		if path, ok := firstFileInDir(ctx, disp, dir); ok {
+			setTorrentFixture(fx, t)
+			fx.SamplePath = path
+			return true
+		}
+	}
+	return false
+}
+
+func matchFromAllIndex(
+	ctx context.Context, disp *agent.Dispatcher, candidates []*client.TorrentEntry, fx *Fixtures, tried map[string]bool,
+) bool {
+	index := listAllDirIndex(ctx, disp)
+	if len(index) == 0 {
+		return false
+	}
+	for _, t := range candidates {
+		if matchCandidateInIndex(ctx, disp, t, index, fx, tried) {
+			return true
+		}
+	}
+	return false
+}
+
+func listAllDirIndex(ctx context.Context, disp *agent.Dispatcher) map[string]mediaagentapi.ListDirEntry {
+	result, err := disp.MediaAgent.ListDirectory(ctx, decypharrAllDir)
+	if err != nil || result == nil {
+		return nil
+	}
+	index := make(map[string]mediaagentapi.ListDirEntry, len(result.Entries))
+	for _, e := range result.Entries {
+		if e.Name != "" {
+			index[e.Name] = e
+		}
+	}
+	return index
+}
+
+func matchCandidateInIndex(
+	ctx context.Context,
+	disp *agent.Dispatcher,
+	t *client.TorrentEntry,
+	index map[string]mediaagentapi.ListDirEntry,
+	fx *Fixtures,
+	tried map[string]bool,
+) bool {
+	for _, name := range candidateNames(t.OriginalFilename, t.Name) {
+		entry, ok := index[name]
+		if !ok {
+			continue
+		}
+		if !entry.IsDir {
+			setTorrentFixture(fx, t)
+			fx.SamplePath = entryPath(decypharrAllDir, entry)
+			fx.TorrentIsFile = true
+			return true
+		}
+		dir := decypharrAllDir + "/" + entry.Name
+		if tried[dir] {
+			continue
+		}
+		tried[dir] = true
+		if path, found := firstFileInDir(ctx, disp, dir); found {
+			setTorrentFixture(fx, t)
+			fx.SamplePath = path
+			return true
+		}
+	}
+	return false
+}
+
+func tryLegacyDir(ctx context.Context, disp *agent.Dispatcher, t *client.TorrentEntry, fx *Fixtures) bool {
+	for _, name := range candidateNames(t.OriginalFilename, t.Name) {
+		if path, ok := firstFileInDir(ctx, disp, "/mnt/decypharr/"+name); ok {
+			setTorrentFixture(fx, t)
+			fx.SamplePath = path
+			return true
+		}
+	}
+	return false
+}
+
+func firstFileInDir(ctx context.Context, disp *agent.Dispatcher, dir string) (string, bool) {
+	result, err := disp.MediaAgent.ListDirectory(ctx, dir)
+	if err != nil || result == nil {
+		return "", false
+	}
+	return firstFilePath(dir, result.Entries)
+}
+
+func candidateNames(folder, name string) []string {
+	var names []string
+	for _, n := range []string{folder, name} {
+		if n == "" || slices.Contains(names, n) {
+			continue
+		}
+		names = append(names, n)
+	}
+	return names
 }
 
 func listDecypharrTorrents(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) []*client.TorrentEntry {
@@ -287,33 +408,79 @@ func discoverTorrentNames(ctx context.Context, disp *agent.Dispatcher, fx *Fixtu
 }
 
 func goodTorrentCandidates(torrents []*client.TorrentEntry) []*client.TorrentEntry {
-	var primary, fallback []*client.TorrentEntry
+	var completedVideo, completedOther, other, nzb []*client.TorrentEntry
 	for _, t := range torrents {
-		if t.Bad {
+		if !isUsableTorrent(t) {
 			continue
 		}
-		if isNZBEntry(t) {
-			fallback = append(fallback, t)
-		} else {
-			primary = append(primary, t)
+		switch {
+		case isNZBEntry(t):
+			nzb = append(nzb, t)
+		case isCompletedTorrent(t) && !isNonVideoCategory(t.Category):
+			completedVideo = append(completedVideo, t)
+		case isCompletedTorrent(t):
+			completedOther = append(completedOther, t)
+		default:
+			other = append(other, t)
 		}
 	}
-	return append(primary, fallback...)
+	out := make([]*client.TorrentEntry, 0, len(completedVideo)+len(completedOther)+len(other)+len(nzb))
+	out = append(out, completedVideo...)
+	out = append(out, completedOther...)
+	out = append(out, other...)
+	return append(out, nzb...)
+}
+
+func isUsableTorrent(t *client.TorrentEntry) bool {
+	if t.Bad {
+		return false
+	}
+	if strings.TrimSpace(t.Name) == "" && strings.TrimSpace(t.OriginalFilename) == "" {
+		return false
+	}
+	if strings.EqualFold(t.State, "error") || strings.EqualFold(t.Status, "error") {
+		return false
+	}
+	return true
+}
+
+func isCompletedTorrent(t *client.TorrentEntry) bool {
+	return strings.EqualFold(t.Status, "downloaded") ||
+		strings.EqualFold(t.State, "pausedUP") ||
+		t.Progress >= 1
+}
+
+func isNonVideoCategory(cat string) bool {
+	switch strings.ToLower(strings.TrimSpace(cat)) {
+	case "bindery", "audiobook", "audiobooks", "books", "music":
+		return true
+	default:
+		return false
+	}
 }
 
 func isNZBEntry(t *client.TorrentEntry) bool {
-	return strings.HasSuffix(strings.ToLower(t.Name), ".nzb") ||
+	return strings.EqualFold(t.Protocol, "nzb") ||
+		strings.HasSuffix(strings.ToLower(t.Name), ".nzb") ||
 		strings.HasSuffix(strings.ToLower(t.OriginalFilename), ".nzb")
+}
+
+func noCandidateReason(torrents []*client.TorrentEntry) string {
+	for _, t := range torrents {
+		if !t.Bad {
+			return "no usable decypharr torrent found on the newest page"
+		}
+	}
+	return "every decypharr torrent on the newest page is marked bad"
 }
 
 func pickTorrentFixture(fx *Fixtures, torrents []*client.TorrentEntry) {
 	candidates := goodTorrentCandidates(torrents)
 	if len(candidates) == 0 {
-		fx.missing("every decypharr torrent on the newest page is marked bad")
+		fx.missing(noCandidateReason(torrents))
 		return
 	}
-	fx.TorrentName = candidates[0].Name
-	fx.TorrentFolder = candidates[0].OriginalFilename
+	setTorrentFixture(fx, candidates[0])
 }
 
 const decypharrAllDir = "/mnt/decypharr/__all__"
@@ -323,10 +490,7 @@ const decypharrAllDir = "/mnt/decypharr/__all__"
 // /data/library entries are symlinks into /mnt/decypharr/__all__/<torrent>/).
 func decypharrCandidateDirs(folder, name string) []string {
 	var dirs []string
-	for _, n := range []string{folder, name} {
-		if n == "" || slices.Contains(dirs, decypharrAllDir+"/"+n) {
-			continue
-		}
+	for _, n := range candidateNames(folder, name) {
 		dirs = append(dirs, decypharrAllDir+"/"+n, "/mnt/decypharr/"+n)
 	}
 	return dirs
@@ -375,23 +539,47 @@ func singleFileTorrentPath(ctx context.Context, disp *agent.Dispatcher, fx *Fixt
 			continue
 		}
 		if entry.Name == fx.TorrentFolder || entry.Name == fx.TorrentName {
-			return decypharrAllDir + "/" + entry.Name, true
+			return entryPath(decypharrAllDir, entry), true
 		}
 	}
 	return "", false
 }
 
-// firstFilePath returns the first non-directory entry's path, following a
-// symlink to its target when present.
+func entryPath(dir string, entry mediaagentapi.ListDirEntry) string {
+	if entry.IsSymlink && entry.Target != "" {
+		return entry.Target
+	}
+	return dir + "/" + entry.Name
+}
+
+func isVideoFile(name string) bool {
+	lower := strings.ToLower(name)
+	for _, ext := range []string{".mkv", ".mp4", ".avi", ".ts", ".m4v", ".mov", ".webm"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstFilePath returns the first video file's path if present, otherwise the
+// first non-directory entry's path, following a symlink to its target.
 func firstFilePath(dir string, entries []mediaagentapi.ListDirEntry) (string, bool) {
+	var fallback string
 	for _, entry := range entries {
 		if entry.IsDir {
 			continue
 		}
-		if entry.IsSymlink && entry.Target != "" {
-			return entry.Target, true
+		p := entryPath(dir, entry)
+		if isVideoFile(entry.Name) {
+			return p, true
 		}
-		return dir + "/" + entry.Name, true
+		if fallback == "" {
+			fallback = p
+		}
+	}
+	if fallback != "" {
+		return fallback, true
 	}
 	return "", false
 }

@@ -33,7 +33,9 @@ type TorrentEntry struct {
 	OriginalFilename string    `json:"original_filename,omitempty"`
 	InfoHash         string    `json:"info_hash"`
 	Category         string    `json:"category"`
+	Protocol         string    `json:"protocol,omitempty"`
 	State            string    `json:"state"`
+	Status           string    `json:"status,omitempty"`
 	Size             int64     `json:"size"`
 	Progress         float64   `json:"progress"`
 	AddedOn          time.Time `json:"added_on"`

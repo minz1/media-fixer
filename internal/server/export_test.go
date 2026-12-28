@@ -72,6 +72,8 @@ func LiveTurnsForTest(msgs []openai.ChatCompletionMessage) []transcriptTurn {
 
 func (s *Server) SetSelftestTimeoutForTest(d time.Duration) { s.selftestTimeout = d }
 
+func (s *Server) WaitSelftestForTest() { s.selftestWG.Wait() }
+
 func (s *Server) BeginShutdownForTest() { close(s.shutdown) }
 
 func ParseSonarrForTest(body []byte) (SonarrEventForTest, error) {

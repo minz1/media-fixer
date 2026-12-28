@@ -774,34 +774,39 @@
         {{end}}
         <details class="pane fold" data-details-key="deep-check"{{if .Running}} data-default-open="1" open{{end}}>
           <summary>Deep tool check {{template "info" "Drives every agent tool against the real configured services and reports whether each one works."}}</summary>
-          <div class="stack">
-            {{if not .Configured}}
-            <p class="notice notice-err">Live checks not configured.</p>
-            {{else}}
-            <form
-              hx-post="{{.BaseURL}}/selftest/run"
-              hx-target="#selftest-results"
-              hx-swap="innerHTML"
-              hx-disable="find button[type=submit]"
-              hx-indicator="this, #progress"
-              data-timeout="10m"
-              class="cluster"
-            >
-              <label class="switch-label"><span>Include safe writes</span><input type="checkbox" role="switch" class="switch" name="write" /></label>
-              <button type="submit" class="btn btn-primary">Run checks</button>
-            </form>
-
-            <div id="selftest-results">
-              {{if .Running}}<p class="cluster-sm">{{template "status_dot" (dict "Tone" "blue" "Word" "Running…")}}</p>{{end}}
-              {{if .Report}} {{template "selftest_table" .Report}} {{else if not .Running}}
-              {{template "empty" "No checks run yet."}}
-              {{end}}
-            </div>
-            {{end}}
-          </div>
+          {{if not .Configured}}
+          <p class="notice notice-err">Live checks not configured.</p>
+          {{else}}
+          {{template "selftest_panel" .}}
+          {{end}}
         </details>
       </div>
 {{template "page_bottom"}}{{end}}
+
+{{define "selftest_panel"}}
+<div id="selftest-panel" class="stack"
+  {{if .Running}}hx-get="{{.BaseURL}}/selftest/status" hx-trigger="every 2s" hx-swap="outerHTML"{{end}}>
+  <form
+    hx-post="{{.BaseURL}}/selftest/run"
+    hx-target="#selftest-panel"
+    hx-swap="outerHTML"
+    hx-disable="find button[type=submit]"
+    hx-indicator="this, #progress"
+    class="cluster"
+  >
+    <label class="switch-label"><span>Include safe writes</span><input type="checkbox" role="switch" class="switch" name="write" data-preserve-check="selftest-write" /></label>
+    <button type="submit" class="btn btn-primary"{{if .Running}} disabled{{end}}>{{if .Running}}Running…{{else}}Run checks{{end}}</button>
+  </form>
+
+  <div id="selftest-results" class="stack-sm">
+    {{if .Running}}<p class="cluster-sm">{{template "status_dot" (dict "Tone" "blue" "Word" "Running…")}}</p>{{end}}
+    {{with .Error}}<p class="notice notice-err">{{.}}</p>{{end}}
+    {{if .Report}}{{template "selftest_table" .Report}}{{else if and (not .Running) (not .Error)}}
+    {{template "empty" "No checks run yet."}}
+    {{end}}
+  </div>
+</div>
+{{end}}
 
 {{define "health_status"}}
 <div id="health-status" class="stack">

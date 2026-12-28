@@ -71,11 +71,10 @@ func TestSelftestRun_Unconfigured(t *testing.T) {
 	}
 }
 
-// TestSelftestRun_Configured verifies the full route wiring — form decoding,
-// building a livecheck.Runner from the checker, and rendering the results
-// fragment — against a stub backend that answers every request with an
-// empty JSON object/array, without asserting on individual tool outcomes
-// (those are livecheck's own unit tests' job).
+// TestSelftestRun_Configured verifies the full async route wiring: POST starts
+// the run and returns the polling panel fragment immediately, and once the
+// background run completes, GET /selftest/status renders the report table
+// without further polling.
 func TestSelftestRun_Configured(t *testing.T) {
 	t.Parallel()
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +114,28 @@ func TestSelftestRun_Configured(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", resp.StatusCode, body)
 	}
-	if !strings.Contains(string(body), "write=false") {
-		t.Errorf("expected rendered report table, got: %s", body)
+	for _, want := range []string{`id="selftest-panel"`, `hx-get="/media/selftest/status"`, `hx-trigger="every 2s"`, "Running…", "disabled"} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("POST /selftest/run response missing %q:\n%s", want, body)
+		}
+	}
+
+	srv.WaitSelftestForTest()
+
+	statusResp, err := ts.Client().Get(ts.URL + "/media/selftest/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statusResp.Body.Close()
+	statusBody, _ := io.ReadAll(statusResp.Body)
+	if statusResp.StatusCode != http.StatusOK {
+		t.Fatalf("status endpoint code = %d, body = %s", statusResp.StatusCode, statusBody)
+	}
+	if !strings.Contains(string(statusBody), "write=false") {
+		t.Errorf("expected rendered report table, got: %s", statusBody)
+	}
+	if strings.Contains(string(statusBody), `hx-trigger="every`) || strings.Contains(string(statusBody), "Running…") {
+		t.Errorf("completed status fragment still polls or shows Running…: %s", statusBody)
 	}
 }
 
@@ -173,19 +192,16 @@ func TestSelftestRun_ConcurrentRequestsAreSingleFlighted(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	firstStatus := make(chan int, 1)
-	go func() {
-		resp, postErr := ts.Client().Post(ts.URL+"/media/selftest/run", "application/x-www-form-urlencoded", nil)
-		if postErr != nil {
-			t.Error(postErr)
-			firstStatus <- 0
-			return
-		}
-		defer resp.Body.Close()
-		firstStatus <- resp.StatusCode
-	}()
+	resp1, err := ts.Client().Post(ts.URL+"/media/selftest/run", "application/x-www-form-urlencoded", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", resp1.StatusCode)
+	}
 
-	<-started // the first request is now blocked inside Run()
+	<-started // the background run is now blocked inside Run()
 
 	resp2, err := ts.Client().Post(ts.URL+"/media/selftest/run", "application/x-www-form-urlencoded", nil)
 	if err != nil {
@@ -196,11 +212,8 @@ func TestSelftestRun_ConcurrentRequestsAreSingleFlighted(t *testing.T) {
 		t.Errorf("second concurrent request status = %d, want 409", resp2.StatusCode)
 	}
 
-	close(release) // let the first request finish
-
-	if got := <-firstStatus; got != http.StatusOK {
-		t.Errorf("first request status = %d, want 200", got)
-	}
+	close(release) // let the background run finish
+	srv.WaitSelftestForTest()
 }
 
 type blockedSelftest struct {
@@ -270,6 +283,17 @@ func (b *blockedSelftest) page(t *testing.T) string {
 	return string(body)
 }
 
+func (b *blockedSelftest) status(t *testing.T) string {
+	t.Helper()
+	resp, err := b.ts.Client().Get(b.ts.URL + "/media/selftest/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
 func TestD6_6_SelftestRunSurvivesClosedTab(t *testing.T) {
 	t.Parallel()
 	b := newBlockedSelftest(t, false)
@@ -277,17 +301,16 @@ func TestD6_6_SelftestRunSurvivesClosedTab(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/media/selftest/run", nil)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		b.srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
-	}()
+	rec := httptest.NewRecorder()
+	b.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /selftest/run status = %d, body = %s", rec.Code, rec.Body.String())
+	}
 
 	<-b.started
 	cancel()
-	time.Sleep(50 * time.Millisecond)
 	close(b.release)
-	<-done
+	b.srv.WaitSelftestForTest()
 
 	body := b.page(t)
 	if !strings.Contains(body, `sonarr="Korra"`) || strings.Contains(body, "context canceled") {
@@ -306,10 +329,21 @@ func TestD6_6_TimedOutRunIsNotStored(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	runBody, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(runBody), `class="notice notice-err"`) {
-		t.Errorf("timed-out run rendered as a report: %s", runBody)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(runBody), "Running…") {
+		t.Fatalf("initial POST = %d, body = %s", resp.StatusCode, runBody)
 	}
-	if body := b.page(t); !strings.Contains(body, "No checks run yet.") {
+
+	b.srv.WaitSelftestForTest()
+
+	statusBody := b.status(t)
+	if !strings.Contains(statusBody, `class="notice notice-err"`) ||
+		!strings.Contains(statusBody, "check run timed out") {
+		t.Errorf("timed-out status fragment missing timeout notice: %s", statusBody)
+	}
+	if strings.Contains(statusBody, `hx-trigger="every`) || strings.Contains(statusBody, "write=false") {
+		t.Errorf("timed-out status fragment still polls or rendered a report: %s", statusBody)
+	}
+	if body := b.page(t); strings.Contains(body, "write=false") {
 		t.Errorf("timed-out run was stored as the last report: %s", resultsSection(body))
 	}
 }
@@ -318,24 +352,52 @@ func TestD6_1_IndexShowsRunInProgress(t *testing.T) {
 	t.Parallel()
 	b := newBlockedSelftest(t, false)
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		resp, err := b.ts.Client().Post(b.ts.URL+"/media/selftest/run", "application/x-www-form-urlencoded", nil)
-		if err == nil {
-			resp.Body.Close()
-		}
-	}()
+	resp, err := b.ts.Client().Post(b.ts.URL+"/media/selftest/run", "application/x-www-form-urlencoded", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /selftest/run status = %d", resp.StatusCode)
+	}
+
 	<-b.started
 	running := b.page(t)
 	close(b.release)
-	<-done
+	b.srv.WaitSelftestForTest()
 
-	if !strings.Contains(running, "Running…") {
-		t.Errorf("page does not show the run in progress: %s", resultsSection(running))
+	if !strings.Contains(running, "Running…") || !strings.Contains(running, `hx-trigger="every 2s"`) {
+		t.Errorf("page does not show the run in progress and polling: %s", resultsSection(running))
 	}
-	if idle := b.page(t); strings.Contains(idle, "Running…") {
-		t.Errorf("page still shows a run in progress after it finished")
+	idle := b.page(t)
+	if strings.Contains(idle, "Running…") || strings.Contains(idle, `hx-trigger="every 2s"`) {
+		t.Errorf("page still shows a run in progress after it finished: %s", resultsSection(idle))
+	}
+}
+
+func TestSelftestRun_ShutdownAbortsWithoutStoring(t *testing.T) {
+	t.Parallel()
+	b := newBlockedSelftest(t, true)
+
+	resp, err := b.ts.Client().Post(b.ts.URL+"/media/selftest/run", "application/x-www-form-urlencoded", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /selftest/run status = %d", resp.StatusCode)
+	}
+
+	<-b.started
+	b.srv.BeginShutdownForTest()
+	b.srv.WaitSelftestForTest()
+
+	statusBody := b.status(t)
+	if !strings.Contains(statusBody, "No checks run yet.") {
+		t.Errorf("expected empty state after shutdown-aborted run, got: %s", statusBody)
+	}
+	if strings.Contains(statusBody, "check run timed out") || strings.Contains(statusBody, "write=false") {
+		t.Errorf("shutdown-aborted run stored an error or report: %s", statusBody)
 	}
 }
 
@@ -400,7 +462,7 @@ func TestSelftestTable_PopulatedFixturesRendersCleanly(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ExecuteTemplate(health) error: %v", err)
 	}
-	for _, want := range []string{`data-timeout="10m"`, "</html>", "list_directory"} {
+	for _, want := range []string{`id="selftest-panel"`, `data-preserve-check="selftest-write"`, "</html>", "list_directory"} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("health page missing %q", want)
 		}

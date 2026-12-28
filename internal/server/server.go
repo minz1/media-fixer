@@ -54,9 +54,10 @@ type Server struct {
 	// nil until SetChecker is called (e.g. if the media-agent dependency
 	// isn't configured at all), in which case the page reports live checks
 	// as unavailable rather than 500ing.
-	checker    *agent.Dispatcher
-	reportMu   sync.Mutex
-	lastReport *livecheck.Report
+	checker       *agent.Dispatcher
+	reportMu      sync.Mutex
+	lastReport    *livecheck.Report
+	lastReportErr string
 	// checkRunning single-flights selftestRun: two overlapping runs (a
 	// double-click, a page retry) would each independently call
 	// refresh_decypharr_links/decypharr_repair_sweep and race each other
@@ -66,6 +67,7 @@ type Server struct {
 	// showing two runs 5s apart from the same source.
 	checkRunning    atomic.Bool
 	selftestTimeout time.Duration
+	selftestWG      sync.WaitGroup
 
 	// shutdown is closed once Start begins shutting down, telling the
 	// long-lived SSE handlers to return so Shutdown can drain. Closed exactly
@@ -193,6 +195,7 @@ func New(
 		r.Post("/health/refresh", s.healthRefresh)
 		r.Get("/selftest", s.healthPage)
 		r.Post("/selftest/run", s.selftestRun)
+		r.Get("/selftest/status", s.selftestStatus)
 		r.Post("/pause", s.actionPause)
 		r.Post("/resume", s.actionResume)
 		r.Get("/maintenance", s.maintenanceIndex)
@@ -257,8 +260,10 @@ func (s *Server) Start(ctx context.Context) error {
 		close(s.shutdown)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()
-		if err := s.http.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("%w: %w", ErrDrainTimeout, err)
+		shutdownErr := s.http.Shutdown(shutdownCtx)
+		s.selftestWG.Wait()
+		if shutdownErr != nil {
+			return fmt.Errorf("%w: %w", ErrDrainTimeout, shutdownErr)
 		}
 		return nil
 	}

@@ -9,20 +9,42 @@ import (
 	"github.com/minz1/mendarr/internal/livecheck"
 )
 
+type selftestView struct {
+	BaseURL    string
+	Configured bool
+	Running    bool
+	Report     *livecheck.Report
+	Error      string
+}
+
+func (s *Server) selftestStateLocked() selftestView {
+	return selftestView{
+		BaseURL:    s.baseURL,
+		Configured: s.checker != nil,
+		Running:    s.checkRunning.Load(),
+		Report:     s.lastReport,
+		Error:      s.lastReportErr,
+	}
+}
+
+func (s *Server) selftestState() selftestView {
+	s.reportMu.Lock()
+	defer s.reportMu.Unlock()
+	return s.selftestStateLocked()
+}
+
 // healthPage renders the health page, also served at /selftest: the cached
 // health reading, the last cached report (if any) and the run form. Nothing is
 // executed on a plain page load, so opening the page never itself hits the
 // live services.
 func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
-	s.reportMu.Lock()
-	report := s.lastReport
-	s.reportMu.Unlock()
-
+	st := s.selftestState()
 	data := map[string]any{
-		tplKeyBaseURL: s.baseURL,
-		"Configured":  s.checker != nil,
-		"Report":      report,
-		"Running":     s.checkRunning.Load(),
+		tplKeyBaseURL: st.BaseURL,
+		"Configured":  st.Configured,
+		"Report":      st.Report,
+		"Running":     st.Running,
+		"Error":       st.Error,
 		tplKeyPaused:  s.isPaused(r.Context()),
 	}
 	if m := s.healthMonitor(); m != nil {
@@ -31,8 +53,9 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 	s.renderHTML(w, r, http.StatusOK, "health", data)
 }
 
-// selftestRun executes the live-check suite and returns the results table
-// fragment for htmx to swap in. Disruptive checks are never reachable from
+// selftestRun starts the live-check suite in the background and immediately
+// returns the polling panel fragment so long-running write checks never hit
+// client or proxy POST timeouts. Disruptive checks are never reachable from
 // the web — only the CLI can pass -disruptive. "Include safe writes" maps to
 // AllowWrite.
 //
@@ -45,24 +68,35 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 // plain [http.Error] text: htmx 2 didn't swap non-2xx responses by default, so
 // the old plain-text body was invisible; htmx 4 swaps everything but
 // 204/304, so an unstyled plain-text error would otherwise land directly in
-// #selftest-results.
+// the page.
 func (s *Server) selftestRun(w http.ResponseWriter, r *http.Request) {
 	if s.checker == nil {
 		s.selftestRunError(w, r, http.StatusServiceUnavailable, "live checks not configured")
 		return
 	}
+	opts := livecheck.Options{AllowWrite: r.FormValue("write") == "on"}
+
+	s.reportMu.Lock()
 	if !s.checkRunning.CompareAndSwap(false, true) {
+		s.reportMu.Unlock()
 		s.selftestRunError(w, r, http.StatusConflict, "a check run is already in progress")
 		return
 	}
-	opts := livecheck.Options{AllowWrite: r.FormValue("write") == "on"}
-	report, ok := s.runSelftest(r.Context(), opts)
-	if !ok {
-		s.selftestRunError(w, r, http.StatusGatewayTimeout, "check run timed out")
+	s.lastReportErr = ""
+	view := s.selftestStateLocked()
+	s.reportMu.Unlock()
+
+	s.startSelftest(r.Context(), opts)
+	s.renderHTML(w, r, http.StatusOK, "selftest_panel", view)
+}
+
+// selftestStatus returns the current deep-check panel fragment for htmx polling.
+func (s *Server) selftestStatus(w http.ResponseWriter, r *http.Request) {
+	if s.checker == nil {
+		s.selftestRunError(w, r, http.StatusServiceUnavailable, "live checks not configured")
 		return
 	}
-
-	s.renderHTML(w, r, http.StatusOK, "selftest_table", report)
+	s.renderHTML(w, r, http.StatusOK, "selftest_panel", s.selftestState())
 }
 
 // selftestRunError writes the styled error fragment at the given status code.
@@ -93,16 +127,36 @@ func (s *Server) selftestBound() time.Duration {
 	return selftestRunTimeout
 }
 
-func (s *Server) runSelftest(parent context.Context, opts livecheck.Options) (*livecheck.Report, bool) {
-	defer s.checkRunning.Store(false)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), s.selftestBound())
-	defer cancel()
+func (s *Server) startSelftest(parent context.Context, opts livecheck.Options) {
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), s.selftestBound())
+	s.selftestWG.Go(func() {
+		defer cancel()
+		s.runSelftest(runCtx, cancel, opts)
+	})
+}
+
+func (s *Server) runSelftest(ctx context.Context, cancel context.CancelFunc, opts livecheck.Options) {
+	stopDone := make(chan struct{})
+	runDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		select {
+		case <-s.shutdown:
+			cancel()
+		case <-runDone:
+		}
+	}()
 	report := livecheck.New(s.checker, opts).Run(ctx)
-	if ctx.Err() != nil {
-		return nil, false
-	}
+	close(runDone)
+	<-stopDone
+
 	s.reportMu.Lock()
-	s.lastReport = report
+	if ctx.Err() == nil {
+		s.lastReport = report
+		s.lastReportErr = ""
+	} else if !s.closing() {
+		s.lastReportErr = "check run timed out"
+	}
+	s.checkRunning.Store(false)
 	s.reportMu.Unlock()
-	return report, true
 }
