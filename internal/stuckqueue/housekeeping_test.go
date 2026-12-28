@@ -123,6 +123,95 @@ func TestQ1_18_CommandGoneIsUnconfirmed(t *testing.T) {
 	wantNoted(t, e, "D", stuckqueue.ResultImportUnconfirmed)
 }
 
+func TestCommandGone_HistoryDecidesTheOutcome(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, event, download string
+		imported              bool
+	}{
+		{"imported", "downloadFolderImported", "D", true},
+		{"imported under another case", "downloadFolderImported", "d", true},
+		{"only grabbed", "grabbed", "D", false},
+		{"another download imported", "downloadFolderImported", "OTHER", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, s := newSched(t)
+			disableSweep(t, e)
+			seedInflight(t, e, "D", 7, 10*time.Minute)
+			started := e.clock.Now().Add(-10 * time.Minute)
+			e.sonarr.setHistory(map[string]any{"eventType": tc.event, "downloadId": tc.download})
+			e.tickAt(s, time.Minute)
+			if got, want := e.sonarr.historySince(), started.Add(-time.Minute).UTC().Format(time.RFC3339); got != want {
+				t.Errorf("history read since %q, want %q", got, want)
+			}
+			if !tc.imported {
+				wantNoted(t, e, "D", stuckqueue.ResultImportUnconfirmed)
+				return
+			}
+			got, ok := rowOf(t, e, "D")
+			if !ok || got.State != stuckqueue.StateActed || got.Acted == nil ||
+				got.Acted.Action != stuckqueue.ActionImport || got.Acted.Result != stuckqueue.ResultOK ||
+				got.Acted.Files != (stuckqueue.Files{N: 1, M: 2}) {
+				t.Fatalf("row = %+v (stored %v), want acted import ok", got, ok)
+			}
+		})
+	}
+}
+
+func TestCommandGone_UnreadableHistoryRetriesUntilTimeout(t *testing.T) {
+	t.Parallel()
+	e, s := newSched(t)
+	disableSweep(t, e)
+	seedInflight(t, e, "D", 7, 10*time.Minute)
+	e.sonarr.failHistory(http.StatusInternalServerError)
+	e.tickAt(s, time.Minute)
+	wantInflight(t, e, "D")
+	e.sonarr.failHistory(0)
+	e.sonarr.setHistory(map[string]any{"eventType": "downloadFolderImported", "downloadId": "D"})
+	e.tickAt(s, time.Minute)
+	if got, _ := rowOf(t, e, "D"); got.State != stuckqueue.StateActed {
+		t.Fatalf("state %s, want acted once history reads", got.State)
+	}
+
+	seedInflight(t, e, "E", 8, 61*time.Minute)
+	e.sonarr.failHistory(http.StatusInternalServerError)
+	e.tickAt(s, time.Minute)
+	wantNoted(t, e, "E", stuckqueue.ResultImportUnconfirmed)
+}
+
+func TestOrphanedNotifiedRowIsPruned(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		notified time.Duration
+		runs     int
+	}{
+		{"migrated row", -time.Hour, 2},
+		{"row notified before it was first seen", -9 * time.Hour, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, s := newSched(t)
+			now := e.clock.Now()
+			seedRows(t, e.db, stuckqueue.ToRowForTest(stuckqueue.Snapshot{
+				Key: sonarrKey("ORPHAN"), State: stuckqueue.StateNotified,
+				FirstSeen: now.Add(-8 * time.Hour), NotifiedAt: now.Add(tc.notified),
+			}))
+			for run := 1; run <= tc.runs; run++ {
+				if _, ok := rowOf(t, e, "ORPHAN"); !ok {
+					t.Fatalf("row pruned before run %d", run)
+				}
+				e.tickAt(s, 2*time.Hour)
+			}
+			if got, ok := rowOf(t, e, "ORPHAN"); ok {
+				t.Fatalf("row kept after %d runs without its download: %+v", tc.runs, got)
+			}
+		})
+	}
+}
+
 func TestQ1_18_UnknownStatusIsRunning(t *testing.T) {
 	t.Parallel()
 	e, s := newSched(t)

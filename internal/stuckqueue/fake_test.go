@@ -40,6 +40,8 @@ type fakeArr struct {
 	deleteCode   int
 	deleteLands  bool
 	history      []map[string]any
+	historyCode  int
+	historyDate  string
 	movies       []int
 	failEpisodes bool
 	arrived      int
@@ -112,7 +114,7 @@ func (f *fakeArr) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v3/queue/"):
 		f.serveDelete(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v3/history/"):
-		_ = json.NewEncoder(w).Encode(f.history)
+		f.serveHistory(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v3/series/"):
 		_, _ = io.WriteString(w, `{"id":1}`)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v3/movie":
@@ -128,6 +130,27 @@ func (f *fakeArr) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (f *fakeArr) serveHistory(w http.ResponseWriter, r *http.Request) {
+	f.historyDate = r.URL.Query().Get("date")
+	if f.historyCode != 0 {
+		w.WriteHeader(f.historyCode)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(f.history)
+}
+
+func (f *fakeArr) failHistory(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.historyCode = code
+}
+
+func (f *fakeArr) historySince() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.historyDate
 }
 
 func (f *fakeArr) serveCommand(w http.ResponseWriter, r *http.Request) {

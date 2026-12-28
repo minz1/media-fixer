@@ -3,10 +3,17 @@ package stuckqueue
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/minz1/mendarr/internal/client"
 	"github.com/minz1/mendarr/internal/db"
+)
+
+const (
+	importedEventType = "downloadFolderImported"
+	historySlack      = time.Minute
 )
 
 func (s *Scheduler) housekeep(now time.Time, timeout time.Duration) {
@@ -50,11 +57,29 @@ func (s *Scheduler) readCommand(ctx context.Context, c *client.ArrClient, row db
 	case ctx.Err() != nil:
 		return "", false
 	case errors.Is(err, client.ErrNotFound):
-		return CmdGone, true
+		return s.readGoneCommand(ctx, c, row)
 	case err != nil:
 		return CmdUnreadable, true
 	}
 	return cmdStatusOf(status), true
+}
+
+func (s *Scheduler) readGoneCommand(ctx context.Context, c *client.ArrClient, row db.StuckRow) (CmdStatus, bool) {
+	history, err := c.HistorySince(ctx, row.ImportStartedAt.Add(-historySlack))
+	imported := func(h client.HistoryRecord) bool {
+		return h.EventType == importedEventType && strings.EqualFold(h.DownloadID, row.DownloadID)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return "", false
+	case err != nil:
+		s.r.logger().WarnContext(ctx, "stuck-queue: reading import history failed",
+			"app", row.App, "download", row.DownloadID, "err", err)
+		return CmdUnreadable, true
+	case slices.ContainsFunc(history, imported):
+		return CmdCompleted, true
+	}
+	return CmdGone, true
 }
 
 func cmdStatusOf(status string) CmdStatus {

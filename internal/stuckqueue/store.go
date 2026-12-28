@@ -113,7 +113,7 @@ func (r *Runner) stepRows(
 }
 
 func (r *Runner) prunedAsIllegal(ctx context.Context, before Snapshot, ev Event) bool {
-	if ev.Kind != EvExpire && ev.Kind != EvCommandObserved {
+	if ev.Kind != EvExpire && ev.Kind != EvCommandObserved && ev.Kind != EvMissed {
 		return false
 	}
 	err := Check(before)
