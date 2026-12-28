@@ -2,6 +2,7 @@ package journal_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -627,5 +628,92 @@ func TestActionAttempts_FiltersUnrelatedEventsInSQL(t *testing.T) {
 	if len(got.Attempts) != 1 || got.Attempts[0].Tool != "refresh_links" || len(got.Applied) != 0 ||
 		got.OwnerRerun != 0 {
 		t.Fatalf("ActionAttempts = %+v", got)
+	}
+}
+
+type liftStep struct {
+	status string
+	ranAt  int64
+}
+
+func seedLift(t *testing.T, j *journal.Journal, id string, diagnoseOnly bool, steps []liftStep) {
+	t.Helper()
+	marker, err := journal.OwnerRerunEventWithOptions(id, 4, journal.OwnerRerunOptions{DiagnoseOnly: diagnoseOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = j.Append(t.Context(), marker); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range steps {
+		if st.status == "" {
+			err = j.RunStartedGen(t.Context(), id, st.ranAt, nil)
+		} else {
+			payload, _ := json.Marshal(map[string]string{"status": st.status})
+			err = j.Append(t.Context(), &db.Event{
+				IncidentID: id, Kind: string(journal.KindStatusChanged), Payload: payload,
+			})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOwnerRerunLift_CarriedUntilARunUsesIt(t *testing.T) {
+	t.Parallel()
+	reopened, claimed := liftStep{status: "reopened"}, liftStep{status: "investigating"}
+	for _, tc := range []struct {
+		name     string
+		steps    []liftStep
+		want     int64
+		diagnose map[int64]bool
+	}{
+		{"launched at once", []liftStep{reopened, claimed, {ranAt: 4}}, 4, map[int64]bool{4: true, 5: false}},
+		{
+			"paused then resumed",
+			[]liftStep{reopened, reopened, claimed, {ranAt: 5}},
+			5, map[int64]bool{5: true, 6: false},
+		},
+		{
+			"resumed but not started yet",
+			[]liftStep{reopened, reopened},
+			4, map[int64]bool{4: true, 5: true, 6: false},
+		},
+		{
+			"claimed, then the process died before the run started",
+			[]liftStep{reopened, claimed, reopened, claimed, {ranAt: 5}},
+			5, map[int64]bool{5: true},
+		},
+		{
+			"a later run after the lift was used",
+			[]liftStep{reopened, claimed, {ranAt: 4}, reopened, claimed, {ranAt: 5}},
+			4, map[int64]bool{4: true, 5: false},
+		},
+		{
+			"another outcome in between ends it",
+			[]liftStep{reopened, {status: "manual_test_needed"}, reopened, claimed, {ranAt: 5}},
+			4, map[int64]bool{5: false},
+		},
+		{"a generation nothing explains", []liftStep{reopened, claimed, {ranAt: 6}}, 4, map[int64]bool{6: false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			j, d := openTestJournal(t)
+			inc := mustCreateIncident(t, d, "T")
+			seedLift(t, j, inc.ID, true, tc.steps)
+			log, err := j.ActionAttempts(t.Context(), inc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if log.OwnerRerun != tc.want {
+				t.Errorf("owner rerun generation = %d, want %d", log.OwnerRerun, tc.want)
+			}
+			for gen, want := range tc.diagnose {
+				if got := j.IsDiagnosisOnlyGeneration(t.Context(), inc.ID, gen); got != want {
+					t.Errorf("diagnosis only at generation %d = %v, want %v", gen, got, want)
+				}
+			}
+		})
 	}
 }

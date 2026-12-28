@@ -3,10 +3,12 @@ package journal
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"time"
 
+	openai "github.com/sashabaranov/go-openai"
+
 	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 )
 
 type actionAttemptedPayload struct {
@@ -71,21 +73,91 @@ func OwnerRerunEventWithOptions(incidentID string, generation int64, opts OwnerR
 	return &db.Event{IncidentID: incidentID, At: time.Now(), Kind: string(KindOwnerRerun), Payload: payload}, nil
 }
 
+type runStartedGenPayload struct {
+	Seed       []openai.ChatCompletionMessage `json:"seed"`
+	Generation int64                          `json:"generation"`
+}
+
+func (j *Journal) RunStartedGen(
+	ctx context.Context, incidentID string, generation int64, seed []openai.ChatCompletionMessage,
+) error {
+	payload, err := json.Marshal(runStartedGenPayload{Seed: seed, Generation: generation})
+	if err != nil {
+		return err
+	}
+	return j.Append(ctx, &db.Event{IncidentID: incidentID, Kind: string(KindRunStarted), Payload: payload})
+}
+
+type rerunLift struct {
+	marker     ownerRerunPayload
+	relaunches int64
+	ended      bool
+	ranAt      int64
+}
+
+func rerunKinds() []string {
+	return []string{string(KindOwnerRerun), string(KindRunStarted), string(KindStatusChanged)}
+}
+
+func (l *rerunLift) see(e *db.Event) {
+	var p struct {
+		ownerRerunPayload
+
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(e.Payload, &p) != nil {
+		return
+	}
+	switch {
+	case e.Kind == string(KindOwnerRerun):
+		if p.Generation >= l.marker.Generation {
+			*l = rerunLift{marker: p.ownerRerunPayload, relaunches: -1}
+		}
+	case l.marker.Generation == 0 || l.ended:
+	case e.Kind == string(KindRunStarted):
+		l.ended, l.ranAt = true, p.Generation
+	case e.Kind == string(KindStatusChanged):
+		l.move(lifecycle.State(p.Status))
+	}
+}
+
+func (l *rerunLift) move(st lifecycle.State) {
+	if st == lifecycle.Reopened {
+		l.relaunches++
+		return
+	}
+	l.ended = st != lifecycle.Investigating
+}
+
+func (l *rerunLift) carried(generation int64) bool {
+	moved := generation - l.marker.Generation
+	return moved > 0 && moved <= l.relaunches
+}
+
+func (l *rerunLift) generation() int64 {
+	if l.carried(l.ranAt) {
+		return l.ranAt
+	}
+	return l.marker.Generation
+}
+
+func (l *rerunLift) covers(generation int64) bool {
+	return generation == l.generation() || (!l.ended && l.carried(generation))
+}
+
 func (j *Journal) DiagnosisOnlyGeneration(ctx context.Context, incidentID string, generation int64) (bool, error) {
 	if j == nil || generation <= 0 {
 		return false, nil
 	}
-	events, err := j.db.EventsByKinds(ctx, incidentID, string(KindOwnerRerun))
+	events, err := j.db.EventsByKinds(ctx, incidentID, rerunKinds()...)
 	if err != nil {
 		return false, err
 	}
-	for _, ev := range slices.Backward(events) {
-		var p ownerRerunPayload
-		if json.Unmarshal(ev.Payload, &p) == nil && p.Generation == generation {
-			return p.DiagnoseOnly, nil
-		}
+	var lift rerunLift
+	for _, ev := range events {
+		lift.see(ev)
 	}
-	return false, nil
+	return lift.marker.DiagnoseOnly && lift.covers(generation), nil
 }
 
 func (j *Journal) IsDiagnosisOnlyGeneration(ctx context.Context, incidentID string, generation int64) bool {
@@ -121,11 +193,12 @@ func (j *Journal) LatestRunIsDiagnosisOnly(ctx context.Context, incidentID strin
 
 func (j *Journal) ActionAttempts(ctx context.Context, incidentID string) (AttemptLog, error) {
 	events, err := j.db.EventsByKinds(ctx, incidentID,
-		string(KindActionAttempted), string(KindActionApplied), string(KindOwnerRerun))
+		append(rerunKinds(), string(KindActionAttempted), string(KindActionApplied))...)
 	if err != nil {
 		return AttemptLog{}, err
 	}
 	var out AttemptLog
+	var lift rerunLift
 	for _, e := range events {
 		switch e.Kind {
 		case string(KindActionAttempted):
@@ -147,13 +220,11 @@ func (j *Journal) ActionAttempts(ctx context.Context, incidentID string) (Attemp
 					Generation: p.Generation, Action: p.Action, Params: p.Params, Status: p.Status,
 				})
 			}
-		case string(KindOwnerRerun):
-			var p ownerRerunPayload
-			if json.Unmarshal(e.Payload, &p) == nil {
-				out.OwnerRerun = max(out.OwnerRerun, p.Generation)
-			}
+		default:
+			lift.see(e)
 		}
 	}
+	out.OwnerRerun = lift.generation()
 	return out, nil
 }
 
