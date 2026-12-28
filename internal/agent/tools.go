@@ -54,6 +54,8 @@ const (
 	toolSonarrRescan         = "sonarr_rescan"
 	toolRadarrRescan         = "radarr_rescan"
 	toolClearJellyfinCache   = "clear_jellyfin_cache"
+	toolJellyfinRefreshItem  = "jellyfin_refresh_item"
+	toolCompareReleases      = "compare_releases"
 	toolBazarrSearch         = "bazarr_search_subtitles"
 	toolListDirectory        = "list_directory"
 	toolGetDiskInfo          = "get_disk_info"
@@ -180,7 +182,12 @@ const (
 	scopeSubtitles
 	scopeStuckRead
 	scopeInfra
-	scopeAll = scopePlayback | scopeSubtitles | scopeStuckRead | scopeInfra
+	scopeAudio
+	scopeCantPlay
+	scopeAll = scopePlayback | scopeSubtitles | scopeStuckRead | scopeInfra | scopeAudio | scopeCantPlay
+
+	scopeItem   = scopePlayback | scopeSubtitles | scopeAudio
+	scopeTracks = scopeSubtitles | scopeAudio | scopeCantPlay
 )
 
 type toolSpec struct {
@@ -225,6 +232,10 @@ func toolGroups() []toolGroup {
 			build: arrReadToolSpecs,
 		},
 		{
+			names: []string{toolCompareReleases},
+			build: func() []toolSpec { return []toolSpec{compareReleasesSpec()} },
+		},
+		{
 			names: []string{toolRepairStatus, toolRepairHealth},
 			build: repairReadToolSpecs,
 		},
@@ -239,6 +250,10 @@ func toolGroups() []toolGroup {
 		{
 			names: []string{toolSonarrRescan, toolRadarrRescan, toolClearJellyfinCache, toolArrSearchMissing},
 			build: arrActionToolSpecs,
+		},
+		{
+			names: []string{toolJellyfinRefreshItem},
+			build: func() []toolSpec { return []toolSpec{refreshItemSpec()} },
 		},
 		{
 			names: []string{toolBazarrSearch},
@@ -261,24 +276,24 @@ func toolGroups() []toolGroup {
 
 func toolScopes() map[string]toolScope {
 	return map[string]toolScope{
-		toolJellyfinSearch:       scopePlayback | scopeSubtitles,
-		toolJellyfinPlayback:     scopePlayback | scopeSubtitles,
-		toolJellyfinListEpisodes: scopePlayback | scopeSubtitles,
+		toolJellyfinSearch:       scopeItem,
+		toolJellyfinPlayback:     scopeItem,
+		toolJellyfinListEpisodes: scopeItem,
 		toolJellyfinScanStatus:   scopePlayback,
 		toolJellyfinSessions:     scopePlayback,
-		toolDDReadability:        scopePlayback | scopeSubtitles,
-		toolProbeStreams:         scopeSubtitles,
-		toolStreamAlignment:      scopeSubtitles,
+		toolDDReadability:        scopeItem,
+		toolProbeStreams:         scopeTracks,
+		toolStreamAlignment:      scopeSubtitles | scopeAudio,
 		toolSubtitleExtractTest:  scopeSubtitles,
-		toolListAlternatives:     scopeSubtitles,
+		toolListAlternatives:     scopeTracks,
 		toolGetTorrentState:      scopePlayback | scopeStuckRead,
 		toolLokiQuery:            scopeAll,
 		toolListDirectory:        scopePlayback,
 		toolGetDiskInfo:          scopePlayback | scopeStuckRead | scopeInfra,
 		toolRepairStatus:         scopePlayback | scopeStuckRead,
 		toolRepairHealth:         scopePlayback | scopeStuckRead,
-		toolArrMediaStatus:       scopePlayback,
-		toolArrGrabHistory:       scopePlayback,
+		toolArrMediaStatus:       scopePlayback | scopeAudio,
+		toolArrGrabHistory:       scopePlayback | scopeAudio,
 		toolRefreshLinks:         scopePlayback | scopeStuckRead,
 		toolRepairSweep:          scopePlayback,
 		toolCacheCleanup:         scopePlayback,
@@ -288,19 +303,25 @@ func toolScopes() map[string]toolScope {
 		toolRestartJellyfin:      scopePlayback | scopeInfra,
 		toolSonarrRescan:         scopePlayback,
 		toolRadarrRescan:         scopePlayback,
-		toolClearJellyfinCache:   scopePlayback | scopeSubtitles,
+		toolClearJellyfinCache:   scopeItem,
 		toolArrSearchMissing:     scopePlayback,
 		toolBazarrSearch:         scopeSubtitles,
 		toolBazarrResync:         scopeSubtitles,
-		toolArrRemoveAndSearch:   scopePlayback,
+		toolJellyfinRefreshItem:  scopeItem,
+		toolCompareReleases:      scopeAudio,
+		toolArrRemoveAndSearch:   scopePlayback | scopeAudio,
 		toolCompleteDiagnosis:    scopeAll,
 	}
 }
 
 func scopeForWhat(what string) toolScope {
 	switch what {
-	case WhatCantPlay, WhatBuffering, WhatMissingMedia:
+	case WhatCantPlay, whatOtherMedia:
+		return scopePlayback | scopeCantPlay
+	case WhatBuffering, WhatMissingMedia:
 		return scopePlayback
+	case WhatAudio:
+		return scopeAudio
 	case WhatSubtitles:
 		return scopeSubtitles
 	case WhatStuckRead:
@@ -821,6 +842,7 @@ func arrRemoveAndSearchProps() map[string]any {
 				"against the files and the plan is REFUSED if any of them reads fine, so do not "+
 				"claim it for content that is merely wrong.",
 			client.ReplaceReasons()),
+		paramLanguage: param("string", "Audio reports: the wanted audio language"),
 	}
 }
 
@@ -961,7 +983,7 @@ func (s toolSpec) bound() time.Duration {
 
 func LiveTierOf(name string) (LiveTier, bool) {
 	spec, ok := specByName(name)
-	if !ok {
+	if !ok || awaitsLiveCheck(name) {
 		return "", false
 	}
 	switch spec.Risk {
@@ -987,7 +1009,11 @@ func LiveTierOf(name string) (LiveTier, bool) {
 // requirement to tools that actually call out to a service.
 func ExcludedFromLiveCheck(name string) bool {
 	spec, ok := specByName(name)
-	return ok && spec.Risk == riskControl
+	return ok && (spec.Risk == riskControl || awaitsLiveCheck(name))
+}
+
+func awaitsLiveCheck(name string) bool {
+	return name == toolCompareReleases || name == toolJellyfinRefreshItem
 }
 
 func specByName(name string) (toolSpec, bool) {
@@ -1002,17 +1028,17 @@ func readToolMeta(name string) (toolSpec, bool) {
 	case toolJellyfinSearch:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinSearch,
-			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles,
+			Needs: needJellyfin, Scopes: scopeItem,
 		}, true
 	case toolJellyfinPlayback:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinPlayback,
-			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles,
+			Needs: needJellyfin, Scopes: scopeItem,
 		}, true
 	case toolJellyfinListEpisodes:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readJellyfinListEpisodes,
-			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles,
+			Needs: needJellyfin, Scopes: scopeItem,
 		}, true
 	case toolJellyfinScanStatus:
 		return toolSpec{
@@ -1027,17 +1053,17 @@ func readToolMeta(name string) (toolSpec, bool) {
 	case toolDDReadability:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readDDReadability,
-			Needs: needMediaAgent, Scopes: scopePlayback | scopeSubtitles,
+			Needs: needMediaAgent, Scopes: scopeItem,
 		}, true
 	case toolProbeStreams:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readProbeStreams,
-			Needs: needMediaAgent, Scopes: scopeSubtitles,
+			Needs: needMediaAgent, Scopes: scopeTracks,
 		}, true
 	case toolStreamAlignment:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readStreamAlignment,
-			Needs: needJellyfinAndMediaAgent, Scopes: scopeSubtitles,
+			Needs: needJellyfinAndMediaAgent, Scopes: scopeSubtitles | scopeAudio,
 		}, true
 	case toolSubtitleExtractTest:
 		return toolSpec{
@@ -1047,7 +1073,7 @@ func readToolMeta(name string) (toolSpec, bool) {
 	case toolListAlternatives:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readListAlternatives,
-			Needs: needArrAndDecypharr, Scopes: scopeSubtitles,
+			Needs: needArrAndDecypharr, Scopes: scopeTracks,
 		}, true
 	case toolGetTorrentState:
 		return toolSpec{
@@ -1082,12 +1108,17 @@ func readToolMeta(name string) (toolSpec, bool) {
 	case toolArrMediaStatus:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readArrMediaStatus,
-			Needs: needArr, Scopes: scopePlayback,
+			Needs: needArr, Scopes: scopePlayback | scopeAudio,
 		}, true
 	case toolArrGrabHistory:
 		return toolSpec{
 			Name: name, Risk: riskRead, Handler: (*Dispatcher).readArrGrabHistory,
-			Needs: needArr, Scopes: scopePlayback,
+			Needs: needArr, Scopes: scopePlayback | scopeAudio,
+		}, true
+	case toolCompareReleases:
+		return toolSpec{
+			Name: name, Risk: riskRead, Handler: (*Dispatcher).readCompareReleases,
+			Needs: needArr, Scopes: scopeAudio,
 		}, true
 	default:
 		return toolSpec{}, false
@@ -1149,7 +1180,12 @@ func writeToolMeta(name string) (toolSpec, bool) {
 	case toolClearJellyfinCache:
 		return toolSpec{
 			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchClearJellyfinCache,
-			Needs: needJellyfin, Scopes: scopePlayback | scopeSubtitles, UserPhrase: phraseReload,
+			Needs: needJellyfin, Scopes: scopeItem, UserPhrase: phraseReload,
+		}, true
+	case toolJellyfinRefreshItem:
+		return toolSpec{
+			Name: name, Risk: riskWrite, Impact: impactItem, Handler: (*Dispatcher).dispatchRefreshItem,
+			Needs: needJellyfin, Scopes: scopeItem, UserPhrase: phraseReload,
 		}, true
 	case toolArrSearchMissing:
 		return toolSpec{
@@ -1169,7 +1205,7 @@ func writeToolMeta(name string) (toolSpec, bool) {
 	case toolArrRemoveAndSearch:
 		return toolSpec{
 			Name: name, Risk: riskApproval, Handler: (*Dispatcher).readArrRemoveAndSearchPlan,
-			Needs: needArr, Scopes: scopePlayback, UserPhrase: phraseNewCopy,
+			Needs: needArr, Scopes: scopePlayback | scopeAudio, UserPhrase: phraseNewCopy,
 		}, true
 	case toolCompleteDiagnosis:
 		return toolSpec{

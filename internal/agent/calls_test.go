@@ -72,6 +72,14 @@ func (s *callServer) routeHook(r *http.Request) {
 	}
 }
 
+func writeItems(w http.ResponseWriter, id string) {
+	items := []client.ItemInfo{}
+	if id != "" {
+		items = append(items, client.ItemInfo{ID: id, Type: "Season"})
+	}
+	writeJSON(w, map[string]any{"Items": items})
+}
+
 func (s *callServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.note(r.Method + " " + r.URL.Path)
 	s.routeHook(r)
@@ -125,6 +133,8 @@ func (s *callServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case "/api/v3/episodefile":
 		writeJSON(w, []client.EpisodeFile{{ID: 7001, SeriesID: 42, Path: "/mnt/x/e07.mkv", Size: 1}})
+	case "/Items":
+		writeItems(w, r.URL.Query().Get("ids"))
 	case "/api/episodes":
 		s.writeBazarrEpisode(w)
 	case "/api/episodes/subtitles":
@@ -261,6 +271,7 @@ func TestWriteTools_ActBeforeSideEffect(t *testing.T) {
 		{"sonarr rescan", "sonarr_rescan", map[string]any{"title": "Rick and Morty"}},
 		{"radarr rescan", "radarr_rescan", map[string]any{"title": "Arrival"}},
 		{"clear cache", "clear_jellyfin_cache", map[string]any{"item_id": "abc"}},
+		{"refresh item", "jellyfin_refresh_item", map[string]any{"item_id": "abc"}},
 		{"search episode", "arr_search_missing", withKeys(map[string]any{"season": 9, "episode": 9})},
 		{"search season", "arr_search_missing", withKeys(map[string]any{"season": 9})},
 		{"search series", "arr_search_missing", withKeys(nil)},

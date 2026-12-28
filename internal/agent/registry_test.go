@@ -9,6 +9,7 @@ import (
 
 	"github.com/minz1/mendarr/internal/agent"
 	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 // TestToolRegistry_UniqueNames catches a copy-paste duplicate tool entry —
@@ -104,9 +105,11 @@ func TestScopedPromptsAndTools_CoverEveryCallableTool(t *testing.T) {
 		agent.WhatBuffering,
 		agent.WhatMissingMedia,
 		agent.WhatSubtitles,
+		agent.WhatAudio,
 		agent.WhatStuckRead,
 		agent.WhatLoginFailed,
 		agent.WhatOther,
+		agent.RouteForTest(&db.Incident{What: agent.WhatOther, Title: "Arrival"}),
 	}
 	covered := make(map[string]bool)
 	for _, what := range whats {
@@ -154,7 +157,19 @@ func TestScopedPromptsAndTools_OmitIrrelevantSectionsAndTools(t *testing.T) {
 		{
 			what: agent.WhatCantPlay,
 			forbidTools: []string{
-				"probe_streams", "stream_alignment", "bazarr_search_subtitles", "bazarr_resync_subtitle",
+				"stream_alignment", "compare_releases", "bazarr_search_subtitles", "bazarr_resync_subtitle",
+			},
+			forbidPrompt: []string{
+				"--- Stuck read", "--- Buffering / low quality", "--- Subtitles", "--- Infrastructure/connectivity",
+				"--- Audio",
+			},
+		},
+		{
+			what: agent.WhatAudio,
+			forbidTools: []string{
+				"arr_search_missing", "refresh_decypharr_links", "decypharr_repair_sweep", "restart_jellyfin",
+				"restart_decypharr", "jellyfin_library_scan", "sonarr_rescan", "radarr_rescan",
+				"bazarr_search_subtitles",
 			},
 			forbidPrompt: []string{
 				"--- Stuck read", "--- Buffering / low quality", "--- Subtitles", "--- Infrastructure/connectivity",
@@ -377,6 +392,7 @@ func TestUserPhrase_Values(t *testing.T) {
 		"decypharr_recheck":       "fixing the media storage",
 		"restart_decypharr":       "fixing the media storage",
 		"clear_jellyfin_cache":    "reloading the app",
+		"jellyfin_refresh_item":   "reloading the app",
 		"restart_jellyfin":        "reloading the app",
 		"jellyfin_library_scan":   "updating the library",
 		"sonarr_rescan":           "updating the library",
@@ -460,8 +476,15 @@ func TestA6_ThreeListsOneRegistry(t *testing.T) {
 	if _, ok := agent.LiveTierOf("complete_diagnosis"); ok {
 		t.Error("complete_diagnosis must have no live tier")
 	}
-	if len(wantTier) != len(agent.ToolNames())-1 {
-		t.Errorf("table covers %d tools, registry has %d plus the excluded one", len(wantTier), len(agent.ToolNames()))
+	excluded := []string{"complete_diagnosis", "compare_releases", "jellyfin_refresh_item"}
+	for _, name := range excluded {
+		if !agent.ExcludedFromLiveCheck(name) {
+			t.Errorf("%s must be excluded from the live check", name)
+		}
+	}
+	if len(wantTier) != len(agent.ToolNames())-len(excluded) {
+		t.Errorf("table covers %d tools, registry has %d with %d excluded",
+			len(wantTier), len(agent.ToolNames()), len(excluded))
 	}
 }
 
@@ -507,7 +530,7 @@ func TestRegistry_SideEffectBoundsFitShutdown(t *testing.T) {
 			t.Errorf("%s: bound %v is not under the media-agent timeout %v", spec.Name, bound, client.MediaAgentTimeout)
 		}
 	}
-	if bounded != 13 {
-		t.Errorf("%d tools have a side-effect bound, want the 13 write tools", bounded)
+	if bounded != 14 {
+		t.Errorf("%d tools have a side-effect bound, want the 14 write tools", bounded)
 	}
 }

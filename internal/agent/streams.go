@@ -30,26 +30,45 @@ const (
 	itemSeries         = "Series"
 )
 
+func languageRows() [][]string {
+	return [][]string{
+		{"en", langEnglish, "english"},
+		{"ja", "jpn", "japanese"},
+		{"es", "spa", "spanish"},
+		{"pt", "por", "portuguese"},
+		{"fr", "fre", "fra", "french"},
+		{"de", "ger", "deu", "german"},
+		{"it", "ita", "italian"},
+		{"ar", "ara", "arabic"},
+		{"zh", "chi", "zho", "chinese"},
+		{"ko", "kor", "korean"},
+		{"ru", "rus", "russian"},
+		{"nl", "dut", "nld", "dutch"},
+		{"pl", "pol", "polish"},
+		{"sv", "swe", "swedish"},
+		{"no", "nor", "nb", "nob", "norwegian"},
+		{"da", "dan", "danish"},
+		{"fi", "fin", "finnish"},
+		{"tr", "tur", "turkish"},
+		{"hi", "hin", "hindi"},
+		{"cs", "cze", "ces", "czech"},
+		{"hu", "hun", "hungarian"},
+		{"el", "gre", "ell", "greek"},
+		{"he", "heb", "hebrew"},
+		{"th", "tha", "thai"},
+		{"vi", "vie", "vietnamese"},
+		{"id", "ind", "indonesian"},
+		{"uk", "ukr", "ukrainian"},
+		{"ro", "rum", "ron", "romanian"},
+	}
+}
+
 func langCodes(s string) (string, string, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "en", "eng", "english":
-		return "en", langEnglish, true
-	case "ja", "jpn", "japanese":
-		return "ja", "jpn", true
-	case "es", "spa":
-		return "es", "spa", true
-	case "pt", "por":
-		return "pt", "por", true
-	case "fr", "fre", "fra":
-		return "fr", "fre", true
-	case "de", "ger", "deu":
-		return "de", "ger", true
-	case "it", "ita":
-		return "it", "ita", true
-	case "ar", "ara":
-		return "ar", "ara", true
-	case "zh", "chi", "zho":
-		return "zh", "chi", true
+	name := strings.ToLower(strings.TrimSpace(s))
+	for _, row := range languageRows() {
+		if slices.Contains(row, name) {
+			return row[0], row[1], true
+		}
 	}
 	return "", "", false
 }
@@ -84,7 +103,7 @@ func alignStreams(file []mediaagentapi.ProbeStream, jf []client.MediaStream, wan
 	var known []mediaagentapi.ProbeStream
 	for _, s := range file {
 		codecs[s.Index] = s.CodecName
-		if s.CodecType != "subtitle" {
+		if s.CodecType != probeStreamSubtitle {
 			continue
 		}
 		if s.CodecName == "" {
@@ -430,11 +449,11 @@ func alternatives(events []client.SeriesEvent, season, episode int, cached map[s
 			continue
 		}
 		seen[g.DownloadID] = true
-		state := "unknown"
+		state := cachedUnknown
 		if hashRE.MatchString(g.DownloadID) {
-			state = "no"
+			state = cachedNo
 			if cached[strings.ToLower(g.DownloadID)] {
-				state = "yes"
+				state = cachedYes
 			}
 		}
 		out = append(out, Alternative{
@@ -458,6 +477,9 @@ func (d *Dispatcher) readListAlternatives(ctx context.Context, _ *toolCall, args
 	if season < 0 || episode < 0 {
 		return nil, fmt.Errorf("%s and %s are required", paramSeason, paramEpisode)
 	}
+	if !d.Sonarr.Configured() {
+		return nil, errSonarrNotConfigured
+	}
 	series, err := d.Sonarr.SearchSeries(ctx, title)
 	if err != nil {
 		return nil, err
@@ -468,7 +490,7 @@ func (d *Dispatcher) readListAlternatives(ctx context.Context, _ *toolCall, args
 	}
 	cached := map[string]bool{}
 	for _, a := range alternatives(events, season, episode, nil) {
-		if a.Cached != "no" {
+		if a.Cached != cachedNo {
 			continue
 		}
 		hash := strings.ToLower(a.DownloadID)

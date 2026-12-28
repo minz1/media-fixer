@@ -50,10 +50,12 @@ type CallRecord struct {
 
 const (
 	notRunDiagnosisOnly = "not run: budget spent, diagnosis only"
-	notRunUnrecorded    = "not run: could not record the action"
-	notRunTripped       = "not run: autonomous action limit reached"
-	notRunPaused        = "not run: autonomous actions paused"
-	notRunSuperseded    = "not run: the run was stopped"
+	notRunAudioScope    = "not run: an audio report only allows a refresh of the item; " +
+		"to swap the file set escalate_action=remove_and_search for the owner"
+	notRunUnrecorded = "not run: could not record the action"
+	notRunTripped    = "not run: autonomous action limit reached"
+	notRunPaused     = "not run: autonomous actions paused"
+	notRunSuperseded = "not run: the run was stopped"
 )
 
 func gateStop(v Verdict) (RunState, bool) {

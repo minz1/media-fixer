@@ -28,6 +28,7 @@ const (
 	WhatMissingMedia = "missing_media"
 	WhatStuckRead    = "stuck_read"
 	WhatSubtitles    = "subtitles"
+	WhatAudio        = "audio"
 	WhatLoginFailed  = "login_failed"
 	WhatOther        = "other"
 )
@@ -262,8 +263,8 @@ Subtitles are missing, broken, or out of sync on a title that otherwise plays.
      this episode and language.
   The autonomous actions: bazarr_search_subtitles when the language is missing, its embedded
   track is broken or the subtitles are out of sync; bazarr_resync_subtitle only on a desync
-  report after that search; clear_jellyfin_cache on the Episode only when the evidence is
-  stale metadata.
+  report after that search; jellyfin_refresh_item (or clear_jellyfin_cache, the same refresh) on
+  the Episode only when the evidence is stale metadata.
   restart_jellyfin and jellyfin_library_scan are refused on this incident.`
 
 const promptIndexing = `--- Jellyfin has the title but it is unplayable / a Series shows no episodes ---
@@ -368,7 +369,8 @@ const promptActionPriority = `Action priority (least destructive first):
 2. decypharr_recheck        — recheck one specific broken entry by name
 3. decypharr_repair_sweep   — general broken-entry check
 4. decypharr_cache_cleanup  — FUSE mount serving stale paths (EIO through mount, debrid link OK)
-5. clear_jellyfin_cache     — stale metadata, or a Series with no episodes indexed (recursive refresh)
+5. jellyfin_refresh_item    — Jellyfin holds a stale item after a file was replaced
+   clear_jellyfin_cache     — stale metadata, or a Series with no episodes indexed (recursive refresh)
 6. jellyfin_library_scan    — items exist on disk but are not indexed (check scan_status first)
 7. restart_decypharr        — if decypharr appears stuck or FUSE mount is down
 8. restart_jellyfin         — if Jellyfin logs show crashes or it is unresponsive
@@ -427,7 +429,8 @@ const promptSubtitlesNoMediaAgent = `--- Subtitles (what=subtitles) ---
 Subtitles are missing, broken, or out of sync on a title that otherwise plays.
   - Resolve the Episode item (step 1); a subtitle problem is per-file, never per-Series.
   - Use the available tools (subtitle_extract_test, bazarr_search_subtitles, bazarr_resync_subtitle,
-    clear_jellyfin_cache on stale metadata) or escalate with escalate_action=manual_investigation.
+    jellyfin_refresh_item or clear_jellyfin_cache on stale metadata) or escalate with
+    escalate_action=manual_investigation.
   - restart_jellyfin and jellyfin_library_scan are refused on this incident.`
 
 const promptStuckReadNoMediaAgent = `--- Stuck read (what=stuck_read) ---
@@ -470,10 +473,14 @@ func systemPromptFor(what string, d *Dispatcher) string {
 	c := clientsForPrompt(d)
 	var parts []string
 	switch what {
-	case WhatCantPlay, WhatMissingMedia, WhatBuffering:
+	case WhatCantPlay, whatOtherMedia:
+		parts = append(playbackPromptParts(what, c), subtitleHangPromptParts(c)...)
+	case WhatMissingMedia, WhatBuffering:
 		parts = playbackPromptParts(what, c)
 	case WhatSubtitles:
 		parts = subtitlesPromptParts(c)
+	case WhatAudio:
+		parts = audioPromptParts(c)
 	case WhatStuckRead:
 		parts = stuckReadPromptParts(c)
 	case WhatLoginFailed, WhatOther:
@@ -489,7 +496,8 @@ func fullPromptParts() []string {
 		promptCoreBase, promptCorePaths, promptPlaybackHeader,
 		promptPlaybackStep1 + "\n" + promptPlaybackStep1Loki,
 		promptPlaybackStep2Disk, promptPlaybackStep3Torrent, promptPlaybackStep4Readability, promptPlaybackStep5Logs,
-		promptStuckRead, promptBuffering, promptSubtitles, promptIndexing, promptMissingContent,
+		promptStuckRead, promptBuffering, promptSubtitles, promptAudio, promptIndexing, promptRefreshItem,
+		promptSubtitleHang + "\n" + promptSubtitleHangAlternatives, promptMissingContent,
 		promptInfra, promptCompletionAndJobs, promptAttemptHistory, promptActionPriority, promptEscalationFull,
 	}
 }
@@ -538,8 +546,11 @@ func playbackTailParts(what string, c promptClients) []string {
 			parts = append(parts, promptBufferingNoMediaAgent)
 		}
 	}
+	if what == whatOtherMedia {
+		parts = append(parts, promptOtherMedia)
+	}
 	if c.jf {
-		parts = append(parts, promptIndexing)
+		parts = append(parts, promptIndexing, promptRefreshItem)
 	}
 	if c.arr {
 		parts = append(parts, promptMissingContent)
@@ -711,6 +722,8 @@ type DiagnosticResult struct {
 	SubtitleSearch *BazarrSearchResult `json:"subtitle_search,omitempty"`
 	SubtitleResync *BazarrResyncResult `json:"subtitle_resync,omitempty"`
 
+	RestartedServices []string `json:"restarted_services,omitempty"`
+
 	SubtitleDesync  bool       `json:"subtitle_desync,omitempty"`
 	SubtitleStreams *Alignment `json:"subtitle_streams,omitempty"`
 
@@ -754,6 +767,11 @@ type FixSignature struct {
 	// reading looks like a fix. VerifyResolved refuses to claim an
 	// improvement against such a baseline.
 	ProbeFailed bool `json:"probe_failed,omitempty"`
+
+	ItemID      string `json:"item_id,omitempty"`
+	Unprobed    bool   `json:"unprobed,omitempty"`
+	ArrTitle    string `json:"arr_title,omitempty"`
+	AudioTracks string `json:"audio_tracks,omitempty"`
 }
 
 // ParseDiagnosticResult re-decodes an incident's stored finding — persisted
@@ -847,13 +865,15 @@ var errNoChoices = errors.New("llm returned no choices")
 // journal writes must never abort a diagnosis, and a.journal is nil in
 // contexts that don't care about the durable transcript (e.g. some tests
 // construct an Agent without one).
-func (a *Agent) recordRunStarted(ctx context.Context, incidentID string, seed []openai.ChatCompletionMessage) {
+func (a *Agent) recordRunStarted(
+	ctx context.Context, incidentID string, gen int64, seed []openai.ChatCompletionMessage,
+) {
 	if a.journal == nil {
 		return
 	}
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	if err := a.journal.RunStarted(ctx, incidentID, seed); err != nil {
+	if err := a.journal.RunStartedGen(ctx, incidentID, gen, seed); err != nil {
 		a.log.WarnContext(ctx, "record run_started", "incident", incidentID, "error", err)
 	}
 }
@@ -889,7 +909,7 @@ func (a *Agent) initMessages(
 		return out
 	}
 	return []openai.ChatCompletionMessage{
-		{Role: openai.ChatMessageRoleSystem, Content: a.systemPromptFor(inc.What)},
+		{Role: openai.ChatMessageRoleSystem, Content: a.systemPromptFor(routeFor(inc))},
 		{Role: openai.ChatMessageRoleUser, Content: a.buildUserMessage(ctx, inc, obs)},
 	}
 }
@@ -963,7 +983,12 @@ func (a *Agent) handleCompleteDiagnosis(
 		a.log.WarnContext(ctx, "diagnosis error cap reached, ending for manual investigation", "incident", inc.ID)
 		result = capped
 	}
+	preFix = obs.baseline(preFix)
 	result.PreFix = preFix
+	result.RestartedServices = restartedServices(gate.Calls())
+	if result.VerifyItemID == "" && obs.Target.preFix != nil {
+		result.VerifyItemID = obs.Target.preFix.ItemID
+	}
 	result.SubtitleSearch, result.SubtitleResync = obs.BazarrSearch, obs.BazarrResync
 	result.SubtitleDesync, result.SubtitleStreams = false, nil
 	result.SubtitleItemID = ""
@@ -1002,11 +1027,16 @@ func (a *Agent) verifyFixNow(
 	}
 	what := "playback"
 	var verified bool
-	if inc.What == WhatSubtitles {
+	services, infra := InfraVerification(inc, result)
+	switch {
+	case inc.What == WhatSubtitles:
 		what = "subtitle"
 		verified = result.SubtitleItemID != "" &&
 			a.VerifySubtitle(ctx, result.SubtitleItemID, SubtitleLanguage(result.VerifySubtitleLanguage))
-	} else {
+	case infra:
+		what = "service health"
+		verified = a.VerifyInfra(ctx, services)
+	default:
 		verified = a.VerifyResolved(ctx, itemID, inc.Title, preFix)
 	}
 	if !verified {
@@ -1371,6 +1401,9 @@ func (a *Agent) executeRead(
 	var args map[string]any
 	_ = json.Unmarshal([]byte(argsJSON), &args)
 	result, err := a.disp.call(ctx, c, fn, args)
+	if obs != nil {
+		obs.Target.noteRead(fn, args, result, err)
+	}
 	if err == nil {
 		obs.recordRead(fn, args, result)
 	}
@@ -1434,9 +1467,13 @@ func (a *Agent) runAction(
 	args map[string]any,
 	gate Gate,
 ) (string, RunState) {
+	if inc.What == WhatAudio && spec.Scopes&scopeAudio == 0 {
+		return errorReply(notRunAudioScope), ""
+	}
 	if reply, stopState, blocked := a.screenAction(ctx, inc.ID, fn, spec, argsJSON, args, gate); blocked {
 		return reply, stopState
 	}
+	a.captureBeforeMutation(ctx, inc, obs, args)
 	c := &toolCall{
 		scope: Scope{
 			IncidentID: inc.ID, What: inc.What, ReportedAt: inc.CreatedAt,
@@ -1460,6 +1497,9 @@ func (a *Agent) runAction(
 		return errorReply(notRunUnrecorded), ""
 	case c.verdict != GateAllowed:
 		return notRunReply(c.verdict), verdictStop(c.verdict)
+	}
+	if obs != nil {
+		obs.Target.mutated = true
 	}
 	return a.finishActedAction(ctx, inc.ID, obs, fn, spec.disruptive(), c, result, err), ""
 }
@@ -1691,7 +1731,10 @@ func (a *Agent) captureBaselineForTarget(
 	if a.disp == nil {
 		return sig, obs
 	}
-	if itemID != "" {
+	if itemID == "" {
+		sig.Unprobed = true
+	} else {
+		sig.ItemID = itemID
 		a.probeItemBaseline(ctx, itemID, sig, obs)
 	}
 	a.populateArrBaseline(ctx, sig, title, details, season, episode, forceEpisode)
@@ -1705,18 +1748,19 @@ func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSi
 		obs.playbackErrorCode = info.ErrorCode
 		if sig.SourceCount > 0 {
 			sig.Path = info.MediaSources[0].Path
+			sig.AudioTracks = audioTracksOf(info.MediaSources[0].MediaStreams)
 			obs.bitrate = info.MediaSources[0].Bitrate
 		}
 	} else {
 		obs.playbackErr = client.RedactCredentials(err.Error())
-		sig.ProbeFailed = true
+		sig.ProbeFailed = !client.JellyfinRejected(err) && !a.isSeries(ctx, itemID)
 	}
 	obs.episodesChecked = true
 	if eps, err := a.disp.Jellyfin.ListEpisodes(ctx, itemID); err == nil {
 		sig.EpisodeCount = len(eps)
 	} else {
 		obs.episodesErr = client.RedactCredentials(err.Error())
-		sig.ProbeFailed = true
+		sig.ProbeFailed = sig.ProbeFailed || !client.JellyfinRejected(err)
 	}
 	if sig.Path != "" && a.disp.MediaAgent != nil {
 		obs.ddProbed = true
@@ -1730,6 +1774,11 @@ func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSi
 			sig.ProbeFailed = true
 		}
 	}
+}
+
+func (a *Agent) isSeries(ctx context.Context, itemID string) bool {
+	info, err := a.disp.Jellyfin.ItemInfo(ctx, itemID)
+	return err == nil && info.Type == itemSeries
 }
 
 func (a *Agent) populateArrBaseline(
@@ -1834,6 +1883,9 @@ func (a *Agent) arrHasFileForTitle(ctx context.Context, title string) (bool, boo
 //     differed from pre in any direction, including a lower episode count.
 func (a *Agent) VerifyResolved(ctx context.Context, itemID, title string, pre *FixSignature) bool {
 	var post *FixSignature
+	if pre != nil && pre.ArrTitle != "" {
+		title = pre.ArrTitle
+	}
 	if pre != nil && pre.ArrPerEpisode {
 		post, _ = a.captureBaselineForTarget(ctx, itemID, title, "", pre.ArrSeason, pre.ArrEpisode, true)
 	} else {
@@ -1861,6 +1913,9 @@ func (a *Agent) VerifyResolved(ctx context.Context, itemID, title string, pre *F
 	if pre == nil {
 		return true
 	}
+	if itemID != "" && (pre.Unprobed || (pre.ItemID != "" && pre.ItemID != itemID)) {
+		return a.changedSinceBaseline(ctx, title, pre, post)
+	}
 	// A baseline whose probes errored is all zeros, which improved() reads as
 	// "it was completely broken before" — so any healthy post-state passed as
 	// a fix. That happens for real: a concurrent incident's restart_jellyfin
@@ -1871,6 +1926,31 @@ func (a *Agent) VerifyResolved(ctx context.Context, itemID, title string, pre *F
 		return false
 	}
 	return improved(pre, post)
+}
+
+func (a *Agent) changedSinceBaseline(ctx context.Context, title string, pre, post *FixSignature) bool {
+	if pre.ArrChecked && !pre.ArrHasFile && post.ArrChecked && post.ArrHasFile {
+		return true
+	}
+	switch {
+	case pre.ProbeFailed:
+		return false
+	case pre.ItemID != "":
+		return improved(pre, a.captureSignature(ctx, pre.ItemID, title))
+	case pre.Path == "" || pre.DDError == "":
+		return false
+	case pre.Path == post.Path:
+		return post.DDBytesRead > 0 && post.DDError == ""
+	}
+	return a.readsNow(ctx, pre.Path)
+}
+
+func (a *Agent) readsNow(ctx context.Context, path string) bool {
+	if a.disp == nil || !a.disp.MediaAgent.Configured() {
+		return false
+	}
+	dd, err := a.disp.MediaAgent.DDReadabilityTest(ctx, path)
+	return err == nil && !unreadableProbe(dd)
 }
 
 // improved reports whether post is a genuine improvement over pre along at
@@ -1889,6 +1969,8 @@ func improved(pre, post *FixSignature) bool {
 	case postReadable && preReadable && post.Path != "" && post.Path != pre.Path:
 		return true
 	case post.EpisodeCount > pre.EpisodeCount:
+		return true
+	case audioGained(pre.AudioTracks, post.AudioTracks):
 		return true
 	case post.ArrChecked && post.ArrHasFile && (!pre.ArrChecked || !pre.ArrHasFile):
 		return true
@@ -1915,6 +1997,9 @@ var errNoEscalationPlan = errors.New("escalate_action has no automated plan; act
 func (a *Agent) PlanEscalation(ctx context.Context, result *DiagnosticResult, what string) (any, error) {
 	switch result.EscalateAction {
 	case EscalateRemoveAndSearch:
+		if what == WhatAudio {
+			return a.disp.planAudioSwap(ctx, result.EscalateParams)
+		}
 		return a.disp.planRemoveAndSearch(ctx, result.EscalateParams, what != WhatStuckRead)
 	default:
 		return nil, fmt.Errorf("%w: %q", errNoEscalationPlan, result.EscalateAction)
@@ -2513,7 +2598,7 @@ func (a *Agent) llmCall(ctx context.Context, req openai.ChatCompletionRequest) (
 // just repeating what the summary said, closes both halves of that gap.
 func (a *Agent) BuildSummarySeed(ctx context.Context, inc *db.Incident, summary string) []openai.ChatCompletionMessage {
 	return []openai.ChatCompletionMessage{
-		{Role: openai.ChatMessageRoleSystem, Content: a.systemPromptFor(inc.What)},
+		{Role: openai.ChatMessageRoleSystem, Content: a.systemPromptFor(routeFor(inc))},
 		{Role: openai.ChatMessageRoleUser, Content: fmt.Sprintf(
 			"This is a resumed investigation of incident %q (type: %s).\n\n"+
 				"Previous findings — UNVERIFIED prior inference from an earlier run, NOT established fact. "+

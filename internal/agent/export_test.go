@@ -25,6 +25,7 @@ func ToolDefsForWhatTest(what string, d *Dispatcher) []openai.Tool {
 func SystemPromptForTest() string                               { return systemPromptFor("", nil) }
 func SystemPromptForWhatTest(what string, d *Dispatcher) string { return systemPromptFor(what, d) }
 func EscalateActionEnumForTest() []string                       { return escalateActionEnum() }
+func RouteForTest(inc *db.Incident) string                      { return routeFor(inc) }
 func (a *Agent) ToolDefsForTest(what string) []openai.Tool      { return a.toolDefsFor(what) }
 func ToolGroupNamesForTest() [][]string {
 	groups := toolGroups()

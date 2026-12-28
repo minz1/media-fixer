@@ -38,6 +38,7 @@ type runObservations struct {
 	ReleaseHint        string
 	Reporters          []string
 	Pseudonymizer      *Pseudonymizer
+	Target             targetTracker
 }
 
 func (o *runObservations) recordRead(tool string, args map[string]any, result any) {
@@ -152,9 +153,13 @@ func isTranscodeEncodeErrorLine(msg string) bool {
 	return false
 }
 
+func unreadableProbe(dd *mediaagentapi.DDTestResult) bool {
+	return dd != nil && (dd.Error != "" || dd.NotFound || dd.BytesRead == 0)
+}
+
 func (o *runObservations) recordDD(path string, dd *mediaagentapi.DDTestResult) {
 	o.DDProbed = true
-	unreadable := dd.Error != "" || dd.NotFound || dd.BytesRead == 0
+	unreadable := unreadableProbe(dd)
 	if unreadable {
 		o.Unreadable = true
 	}
@@ -215,7 +220,12 @@ func (*runObservations) indexSeedCall(calls map[string]seedToolCall, tc openai.T
 		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
 		path, _ := args[paramFilePath].(string)
 		calls[tc.ID] = seedToolCall{name: toolDDReadability, path: path}
-	case toolBazarrSearch, toolBazarrResync, toolLokiQuery, toolJellyfinPlayback:
+	case toolJellyfinPlayback:
+		var args map[string]any
+		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
+		id, _ := args[paramItemID].(string)
+		calls[tc.ID] = seedToolCall{name: toolJellyfinPlayback, itemID: id}
+	case toolBazarrSearch, toolBazarrResync, toolLokiQuery:
 		calls[tc.ID] = seedToolCall{name: tc.Function.Name}
 	}
 }
@@ -238,6 +248,9 @@ func (o *runObservations) hydrateSimpleReply(sc seedToolCall, content string) bo
 		var pb client.PlaybackInfoResult
 		if json.Unmarshal([]byte(content), &pb) == nil {
 			o.recordPlaybackInfo(&pb)
+			if len(pb.MediaSources) > 0 {
+				o.Target.noteItem(sc.itemID, rankProbed)
+			}
 		}
 		return true
 	}
@@ -259,6 +272,7 @@ func (o *runObservations) hydrateToolReply(sc seedToolCall, content string) {
 			return
 		}
 		o.Alignment = &al
+		o.Target.noteItem(sc.itemID, rankProbed)
 		if sc.itemID != "" {
 			if o.AlignedItems == nil {
 				o.AlignedItems = map[string]bool{}
@@ -327,6 +341,7 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 
 	var obs *baselineObs
 	l.preFix, obs = a.captureBaseline(ctx, inc.JellyfinItemID, inc.Title, inc.Details)
+	l.preFix = keepAudioTracks(inc.What, l.preFix)
 	if obs != nil && obs.ddProbed {
 		dd := &mediaagentapi.DDTestResult{NotFound: obs.ddNotFound}
 		path := ""
@@ -337,7 +352,7 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 		}
 		l.obs.recordDD(path, dd)
 	}
-	l.tools = a.toolDefsFor(inc.What)
+	l.tools = a.toolDefsFor(routeFor(inc))
 	l.messages = a.initMessages(ctx, inc, seed, obs)
 	if len(seed) > 0 {
 		l.obs.hydrateFromSeed(seed)
@@ -345,7 +360,7 @@ func (l *runLoop) claim(ctx context.Context, seed []openai.ChatCompletionMessage
 	l.messages = l.obs.Pseudonymizer.TokenizeMessages(l.messages)
 	l.a.savePseudonyms(ctx, inc.ID, l.obs.Pseudonymizer)
 	l.started = true
-	a.recordRunStarted(ctx, inc.ID, l.messages)
+	a.recordRunStarted(ctx, inc.ID, l.gate.Gen(), l.messages)
 	return "", nil
 }
 
@@ -359,7 +374,7 @@ func (l *runLoop) runRound(ctx context.Context, round int) (RunExit, bool) {
 	}
 	tools := l.tools
 	if tools == nil {
-		tools = l.a.toolDefsFor(l.inc.What)
+		tools = l.a.toolDefsFor(routeFor(l.inc))
 	}
 	callCtx := withTurnWire(withPseudonymizer(ctx, l.obs.Pseudonymizer), l.wire)
 	resp, err := l.a.llmCall(callCtx, openai.ChatCompletionRequest{

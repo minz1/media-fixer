@@ -50,6 +50,7 @@ const (
 	VerifyStuckRead      VerifyKind = "stuck_read"
 	VerifySubtitles      VerifyKind = "subtitles"
 	VerifySubtitleResync VerifyKind = "subtitle_resync"
+	VerifyInfra          VerifyKind = "infra"
 )
 
 type Verify struct {
@@ -74,6 +75,7 @@ type VerifySpec struct {
 	Language       string          `json:"language,omitempty"`
 	SubtitleItemID string          `json:"subtitle_item_id,omitempty"`
 	Resync         *ResyncVerify   `json:"resync,omitempty"`
+	Services       []string        `json:"services,omitempty"`
 	Action         string          `json:"action,omitempty"`
 	ETAMinutes     int             `json:"eta_minutes,omitempty"`
 	Extensions     int             `json:"extensions"`
@@ -161,6 +163,7 @@ func (s Snapshot) Clone() Snapshot {
 			r := *v.Spec.Resync
 			v.Spec.Resync = &r
 		}
+		v.Spec.Services = slices.Clone(v.Spec.Services)
 		n.Verify = &v
 	}
 	if s.Download != nil {

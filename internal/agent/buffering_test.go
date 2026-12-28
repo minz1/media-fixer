@@ -247,11 +247,11 @@ func TestBuffering_DiscordWithoutUpfrontItemID_SpeedOnlySkipsVerify(t *testing.T
 		t.Fatalf("exit %s: %v", exit.State, exit.Err)
 	}
 	assertSpeedOnlyManualOutcome(t, exit.Finding)
-	if got := playbackCalls.Load(); got != 1 {
-		t.Errorf("PlaybackInfo calls = %d, want 1 (tool call only, no VerifyResolved)", got)
+	if got := playbackCalls.Load(); got != 2 {
+		t.Errorf("PlaybackInfo calls = %d, want 2 (tool call + baseline before the fix, no VerifyResolved)", got)
 	}
-	if got := ddCalls.Load(); got != 1 {
-		t.Errorf("DDReadabilityTest calls = %d, want 1 (tool call only, no VerifyResolved)", got)
+	if got := ddCalls.Load(); got != 2 {
+		t.Errorf("DDReadabilityTest calls = %d, want 2 (tool call + baseline before the fix, no VerifyResolved)", got)
 	}
 }
 

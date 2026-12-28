@@ -465,3 +465,23 @@ func TestVerifySubtitleResync_ChecksAndCloneAndValidate(t *testing.T) {
 		t.Error("Check accepted VerifySubtitleResync with empty Path")
 	}
 }
+
+func TestVerifyInfra_CloneAndRoundTrip(t *testing.T) {
+	t.Parallel()
+	s := lifecycle.Snapshot{Verify: &lifecycle.Verify{ChecksLeft: 1, Spec: lifecycle.VerifySpec{
+		Kind: lifecycle.VerifyInfra, Services: []string{"jellyfin"},
+	}}}
+	c := s.Clone()
+	c.Verify.Spec.Services[0] = "decypharr"
+	if s.Verify.Spec.Services[0] != "jellyfin" {
+		t.Fatal("Clone aliased Services")
+	}
+	raw, err := json.Marshal(s.Verify.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back lifecycle.VerifySpec
+	if err = json.Unmarshal(raw, &back); err != nil || back.Kind != lifecycle.VerifyInfra || len(back.Services) != 1 {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+}

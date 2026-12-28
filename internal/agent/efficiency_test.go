@@ -67,7 +67,10 @@ func TestScopedStaticPayload_ByteReduction(t *testing.T) {
 	}
 	fullTotal := len(fullPrompt) + len(fullDefsBytes)
 
+	titledOther := agent.RouteForTest(&db.Incident{What: agent.WhatOther, Title: "Arrival"})
 	whats := []string{
+		titledOther,
+		agent.WhatAudio,
 		agent.WhatCantPlay,
 		agent.WhatBuffering,
 		agent.WhatMissingMedia,
@@ -77,8 +80,10 @@ func TestScopedStaticPayload_ByteReduction(t *testing.T) {
 		agent.WhatOther,
 	}
 	ceilings := map[string]int{
-		agent.WhatCantPlay:     32000,
-		agent.WhatBuffering:    34500,
+		titledOther:            34500,
+		agent.WhatAudio:        17000,
+		agent.WhatCantPlay:     33500,
+		agent.WhatBuffering:    35000,
 		agent.WhatMissingMedia: 32000,
 		agent.WhatSubtitles:    19500,
 		agent.WhatStuckRead:    11000,

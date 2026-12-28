@@ -165,6 +165,29 @@ func TestB4_LangCodes(t *testing.T) {
 	}
 }
 
+func TestLangCodes_CodesAndNamesAgree(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{
+		"en eng english", "ja jpn japanese", "es spa spanish", "pt por portuguese", "fr fre fra french",
+		"de ger deu german", "it ita italian", "ar ara arabic", "zh chi zho chinese", "ko kor korean",
+		"ru rus russian", "nl dut nld dutch", "pl pol polish", "sv swe swedish", "no nor norwegian",
+		"da dan danish", "fi fin finnish", "tr tur turkish", "hi hin hindi", "cs cze ces czech",
+		"hu hun hungarian", "el gre ell greek", "he heb hebrew", "th tha thai", "vi vie vietnamese",
+		"id ind indonesian", "uk ukr ukrainian", "ro rum ron romanian",
+	} {
+		names := strings.Fields(row)
+		for _, name := range names {
+			i1, i2, ok := agent.LangCodesForTest(" " + strings.ToUpper(name) + " ")
+			if !ok || i1 != names[0] || i2 != names[1] {
+				t.Errorf("%s = %q %q %v, want %q %q", name, i1, i2, ok, names[0], names[1])
+			}
+		}
+	}
+	if _, _, ok := agent.LangCodesForTest(""); ok {
+		t.Error("an empty language is known")
+	}
+}
+
 func TestB4_StreamAlignmentTool(t *testing.T) {
 	t.Parallel()
 	var probes atomic.Int64

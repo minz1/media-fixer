@@ -297,7 +297,7 @@ func TestB6_SubtitleItemResolution(t *testing.T) {
 func TestB6_NoUsableLanguageResolvesNoItem(t *testing.T) {
 	t.Parallel()
 	ag := newItemJellyfin(t, map[string]client.ItemInfo{"ep1": {ID: "ep1", Type: "Episode"}})
-	for _, lang := range []string{"", "korean"} {
+	for _, lang := range []string{"", "klingon"} {
 		inc := &db.Incident{ID: "inc", What: agent.WhatSubtitles, JellyfinItemID: "ep1", Title: "Show"}
 		args, _ := json.Marshal(map[string]any{
 			"root_cause": "x", "confidence": "high", "primary_action": "bazarr", "primary_reason": "x",

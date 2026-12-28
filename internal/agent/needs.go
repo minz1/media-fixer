@@ -98,6 +98,8 @@ func toolNeeds() map[string]toolNeed {
 		toolJellyfinSessions:     needJellyfin,
 		toolJellyfinLibraryScan:  needJellyfin,
 		toolClearJellyfinCache:   needJellyfin,
+		toolJellyfinRefreshItem:  needJellyfin,
+		toolCompareReleases:      needArr,
 		toolBazarrSearch:         needBazarrAndArr,
 		toolBazarrResync:         needBazarrAndArr,
 		toolGetTorrentState:      needDecypharr,
