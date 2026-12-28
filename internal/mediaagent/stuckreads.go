@@ -16,15 +16,18 @@ const (
 	statStateIdx     = 0
 	statStartIdx     = 19
 	schedSwitchesIdx = 2
-	syscallFDIdx     = 1
+	firstArgField    = 1
+	secondArgField   = 2
 )
 
-func isReadSyscall(nr string) bool {
+func readFDField(nr string) (int, bool) {
 	switch nr {
-	case "0", "17", "19", "295", "327":
-		return true
+	case "0", "17", "19", "187", "275", "295", "326", "327":
+		return firstArgField, true
+	case "40":
+		return secondArgField, true
 	}
-	return false
+	return 0, false
 }
 
 func (o *RealOps) StuckReads() (*mediaagentapi.StuckReadsResult, error) {
@@ -104,16 +107,24 @@ func parseStat(s string) (string, string, uint64, bool) {
 	return s[open+1 : closeIdx], fields[statStateIdx], start, true
 }
 
-func syscallReadFD(taskDir string) (string, bool) {
+func blockedSyscall(taskDir string) ([]string, bool) {
 	raw, err := os.ReadFile(filepath.Join(taskDir, "syscall"))
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	f := strings.Fields(string(raw))
-	if len(f) <= syscallFDIdx || !isReadSyscall(f[0]) {
+	if len(f) == 0 || f[0] == "running" || f[0] == "-1" {
+		return nil, false
+	}
+	return f, true
+}
+
+func readFD(call []string) (string, bool) {
+	field, ok := readFDField(call[0])
+	if !ok || len(call) <= field {
 		return "", false
 	}
-	n, err := strconv.ParseInt(f[syscallFDIdx], 0, 64)
+	n, err := strconv.ParseInt(call[field], 0, 64)
 	if err != nil || n < 0 {
 		return "", false
 	}
@@ -122,9 +133,11 @@ func syscallReadFD(taskDir string) (string, bool) {
 
 func (o *RealOps) taskFile(pid int, taskDir string) (string, string) {
 	fdDir := filepath.Join(o.procRoot, strconv.Itoa(pid), "fd")
-	if n, ok := syscallReadFD(taskDir); ok {
-		if p := o.mediaLink(filepath.Join(fdDir, n)); p != "" {
-			return p, "syscall"
+	if call, blocked := blockedSyscall(taskDir); blocked {
+		if n, reads := readFD(call); reads {
+			if p := o.mediaLink(filepath.Join(fdDir, n)); p != "" {
+				return p, "syscall"
+			}
 		}
 		return "", ""
 	}

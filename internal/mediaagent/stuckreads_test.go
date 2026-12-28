@@ -120,10 +120,17 @@ func TestStuckReadsSyscalls(t *testing.T) {
 	}{
 		{"17 0x3 0x0 0x0", 1, "syscall"},
 		{"327 0x3 0x0 0x0", 1, "syscall"},
+		{"187 0x3 0x0 0x0", 1, "syscall"},
+		{"275 0x3 0x0 0x4", 1, "syscall"},
+		{"40 0x9 0x3 0x0", 1, "syscall"},
+		{"40 0x3 0x9 0x0", 0, ""},
 		{"running", 1, "fd"},
 		{"-1 0x0 0x0", 1, "fd"},
-		{"257 0x3 0x0 0x0", 1, "fd"},
 		{"", 1, "fd"},
+		{"0 0x9 0x0 0x0", 0, ""},
+		{"1 0x3 0x0 0x0", 0, ""},
+		{"74 0x3 0x0 0x0", 0, ""},
+		{"257 0x3 0x0 0x0", 0, ""},
 	}
 	for _, tc := range cases {
 		proc, mount := fakeProc(t)
@@ -133,7 +140,7 @@ func TestStuckReadsSyscalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res.Readers) != tc.want || res.Readers[0].Via != tc.via {
+		if len(res.Readers) != tc.want || (tc.want == 1 && res.Readers[0].Via != tc.via) {
 			t.Errorf("syscall %q: readers = %+v, want %d via %s", tc.syscall, res.Readers, tc.want, tc.via)
 		}
 	}
