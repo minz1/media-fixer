@@ -696,6 +696,11 @@ func TestOwnerRerunLift_CarriedUntilARunUsesIt(t *testing.T) {
 			4, map[int64]bool{5: false},
 		},
 		{"a generation nothing explains", []liftStep{reopened, claimed, {ranAt: 6}}, 4, map[int64]bool{6: false}},
+		{
+			"superseded older run_started does not consume lift",
+			[]liftStep{reopened, {ranAt: 3}, reopened, claimed, {ranAt: 5}},
+			5, map[int64]bool{5: true, 6: false},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

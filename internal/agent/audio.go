@@ -32,6 +32,8 @@ const (
 
 	swapNote = "Approving deletes the current file, blocklists its release and starts Sonarr/Radarr's own " +
 		"search. Sonarr/Radarr picks the release, so it may not be the first candidate listed here."
+	swapNoteNoBlocklist = "Approving deletes the current file and starts Sonarr/Radarr's own search without " +
+		"blocklisting its release. Sonarr/Radarr picks the release, so it may not be the first candidate listed here."
 )
 
 var (
@@ -150,10 +152,14 @@ func (d *Dispatcher) planAudioSwap(ctx context.Context, args map[string]any) (an
 		arrClient = d.Radarr
 	}
 	language, _ := args[paramLanguage].(string)
+	note := swapNote
+	if plan.SkipBlocklist {
+		note = swapNoteNoBlocklist
+	}
 	return &AudioSwapPlan{
 		ReplacePlan: plan,
 		Comparison:  d.compareReleases(ctx, arrClient, plan, language),
-		Note:        swapNote,
+		Note:        note,
 	}, nil
 }
 
@@ -172,10 +178,14 @@ func (d *Dispatcher) compareReleases(
 		out.Problem = "release search failed: " + client.RedactCredentials(err.Error())
 		return out
 	}
+	if plan.Scope == client.ReplaceScopeSeason {
+		releases = slices.DeleteFunc(releases, func(r client.Release) bool { return !r.FullSeason })
+	}
+	currentGrabs := latestGrabs(plan)
 	out.TotalCandidates = len(releases)
 	all := make([]ReleaseCandidate, 0, len(releases))
 	for i := range releases {
-		all = append(all, candidateOf(&releases[i], plan, out.Current.CustomFormatScore, out.WantedLanguage))
+		all = append(all, candidateOf(&releases[i], currentGrabs, out.Current.CustomFormatScore, out.WantedLanguage))
 	}
 	slices.SortStableFunc(all, compareCandidates)
 	out.Candidates = all[:min(len(all), maxReleaseCandidates)]
@@ -258,7 +268,38 @@ func trackOf(s mediaagentapi.ProbeStream) MediaTrack {
 	return MediaTrack{Index: s.Index, Codec: s.CodecName, Language: s.Language, Title: s.Title, Default: s.Default}
 }
 
-func candidateOf(r *client.Release, plan *client.ReplacePlan, current *int, wanted string) ReleaseCandidate {
+func latestGrabs(plan *client.ReplacePlan) []client.HistoryRecord {
+	if len(plan.GrabsToBlocklist) <= 1 {
+		return plan.GrabsToBlocklist
+	}
+	byKey := make(map[int]client.HistoryRecord, len(plan.GrabsToBlocklist))
+	for _, g := range plan.GrabsToBlocklist {
+		key := 0
+		if plan.Scope == client.ReplaceScopeSeason {
+			key = g.EpisodeID
+		}
+		prev, ok := byKey[key]
+		if !ok || grabNewer(g, prev) {
+			byKey[key] = g
+		}
+	}
+	out := make([]client.HistoryRecord, 0, len(byKey))
+	for _, g := range byKey {
+		out = append(out, g)
+	}
+	return out
+}
+
+func grabNewer(a, b client.HistoryRecord) bool {
+	if !a.Date.Equal(b.Date) {
+		return a.Date.After(b.Date)
+	}
+	return a.ID > b.ID
+}
+
+func candidateOf(
+	r *client.Release, currentGrabs []client.HistoryRecord, current *int, wanted string,
+) ReleaseCandidate {
 	out := ReleaseCandidate{
 		Title: r.Title, Indexer: r.Indexer, Protocol: r.Protocol, Quality: r.Quality.Quality.Name, Size: r.Size,
 		Languages: releaseLanguages(r.Languages), CustomFormatScore: r.CustomFormatScore, Cached: cachedUnknown,
@@ -272,8 +313,8 @@ func candidateOf(r *client.Release, plan *client.ReplacePlan, current *int, want
 		has := slices.ContainsFunc(out.Languages, func(lang string) bool { return matchesLanguage(lang, wanted) })
 		out.HasWantedLanguage = &has
 	}
-	for i := range plan.GrabsToBlocklist {
-		grab := &plan.GrabsToBlocklist[i]
+	for i := range currentGrabs {
+		grab := &currentGrabs[i]
 		if grab.SourceTitle != r.Title && (out.hash == "" || !strings.EqualFold(grab.DownloadID, out.hash)) {
 			continue
 		}

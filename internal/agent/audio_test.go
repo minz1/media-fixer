@@ -23,6 +23,7 @@ type swapServer struct {
 	noScore      bool
 	searchFails  bool
 	probeMissing bool
+	extraOldGrab bool
 }
 
 func swapReleases() []map[string]any {
@@ -41,7 +42,7 @@ func swapReleases() []map[string]any {
 		{"title": "Boys.S01E01.ENG.Rejected", "indexer": "B", "size": 700, "customFormatScore": 90,
 			"languages": lang("English"), "rejections": []string{"a", "b", "c", "d"}},
 		{"title": "Boys.S01.Current", "indexer": "A", "size": 100, "customFormatScore": 999,
-			"languages": lang("English")},
+			"fullSeason": true, "languages": lang("English")},
 	}
 }
 
@@ -62,9 +63,15 @@ func (s swapServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, []map[string]any{file})
 	case "/api/v3/history/series", "/api/v3/history/movie":
-		writeJSON(w, []client.HistoryRecord{
-			{ID: 1, EpisodeID: 501, SeriesID: 7, SourceTitle: "Boys.S01.Current", DownloadID: currentHash},
-		})
+		grabs := []client.HistoryRecord{
+			{ID: 2, EpisodeID: 501, SeriesID: 7, SourceTitle: "Boys.S01.Current", DownloadID: currentHash},
+		}
+		if s.extraOldGrab {
+			grabs = append(grabs, client.HistoryRecord{
+				ID: 1, EpisodeID: 501, SeriesID: 7, SourceTitle: "Boys.S01E01.Dual", DownloadID: cachedHash,
+			})
+		}
+		writeJSON(w, grabs)
 	case "/api/v3/release":
 		if s.searchFails {
 			w.WriteHeader(http.StatusBadGateway)
@@ -200,17 +207,20 @@ func TestCompareReleases_ScopesAndMovies(t *testing.T) {
 	srv := httptest.NewServer(swapServer{noScore: true})
 	t.Cleanup(srv.Close)
 	d := fullDispatcher(srv.URL)
-	for name, args := range map[string]map[string]any{
-		"episode": {"media_type": "tv", "title": "The Boys", "season": 1, "episode": 1},
-		"season":  {"media_type": "tv", "title": "The Boys", "season": 1},
-		"movie":   {"media_type": "movie", "title": "Arrival"},
+	for name, tc := range map[string]struct {
+		args      map[string]any
+		wantCount int
+	}{
+		"episode": {map[string]any{"media_type": "tv", "title": "The Boys", "season": 1, "episode": 1}, 4},
+		"season":  {map[string]any{"media_type": "tv", "title": "The Boys", "season": 1}, 1},
+		"movie":   {map[string]any{"media_type": "movie", "title": "Arrival"}, 4},
 	} {
-		res, err := d.Call(t.Context(), "compare_releases", args)
+		res, err := d.Call(t.Context(), "compare_releases", tc.args)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		got, ok := res.(*agent.ReleaseComparison)
-		if !ok || len(got.Candidates) != 4 || got.Current.Filename == "" {
+		if !ok || len(got.Candidates) != tc.wantCount || got.Current.Filename == "" {
 			t.Fatalf("%s: result %+v", name, res)
 		}
 		if c := got.Candidates[0]; c.ScoreDelta != nil || c.HasWantedLanguage != nil {
@@ -220,5 +230,21 @@ func TestCompareReleases_ScopesAndMovies(t *testing.T) {
 	args := map[string]any{"media_type": "tv", "title": "The Boys"}
 	if _, err := d.Call(t.Context(), "compare_releases", args); err == nil {
 		t.Error("a whole-series comparison was accepted")
+	}
+}
+
+func TestAudioPlan_SkipBlocklistNoteAndLatestGrabOnly(t *testing.T) {
+	t.Parallel()
+	ag := swapAgent(t, swapServer{extraOldGrab: true})
+	diag := swapDiagnosis()
+	diag.EscalateParams["blocklist"] = false
+	plan := audioPlan(t, ag, diag)
+	if !strings.Contains(plan.Note, "without blocklisting") {
+		t.Errorf("note = %q, want non-blocklisting wording", plan.Note)
+	}
+	for _, c := range plan.Comparison.Candidates {
+		if c.Title == "Boys.S01E01.Dual" && c.CurrentRelease {
+			t.Errorf("historical grab %q was marked CurrentRelease", c.Title)
+		}
 	}
 }

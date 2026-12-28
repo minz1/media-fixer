@@ -100,6 +100,15 @@ func (d *Dispatcher) awaitPlayable(ctx context.Context, c *toolCall, itemID stri
 		case len(pb.MediaSources) == 0:
 			return errNoPlayableSource
 		}
+		if path := pb.MediaSources[0].Path; path != "" && d.MediaAgent.Configured() {
+			dd, derr := d.MediaAgent.DDReadabilityTest(ctx, path)
+			if derr != nil {
+				return derr
+			}
+			if unreadableProbe(dd) {
+				return fmt.Errorf("media source path still unreadable: %s", path)
+			}
+		}
 		return nil
 	})
 	ready := err == nil

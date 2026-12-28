@@ -115,6 +115,9 @@ func (l *rerunLift) see(e *db.Event) {
 		}
 	case l.marker.Generation == 0 || l.ended:
 	case e.Kind == string(KindRunStarted):
+		if p.Generation > 0 && p.Generation < l.marker.Generation {
+			return
+		}
 		l.ended, l.ranAt = true, p.Generation
 	case e.Kind == string(KindStatusChanged):
 		l.move(lifecycle.State(p.Status))
@@ -172,23 +175,26 @@ func (j *Journal) LatestRunIsDiagnosisOnly(ctx context.Context, incidentID strin
 	if j == nil {
 		return false
 	}
-	events, err := j.db.EventsByKinds(ctx, incidentID, string(KindOwnerRerun), string(KindRunStarted))
+	events, err := j.db.EventsByKinds(ctx, incidentID, rerunKinds()...)
 	if err != nil || len(events) == 0 {
 		return false
 	}
-	last := events[len(events)-1]
-	if last.Kind == string(KindRunStarted) {
-		const minPairedEvents = 2
-		if len(events) < minPairedEvents {
-			return false
+	var (
+		lift          rerunLift
+		sawLaterStart bool
+	)
+	for _, ev := range events {
+		if ev.Kind == string(KindOwnerRerun) {
+			sawLaterStart = false
+		} else if ev.Kind == string(KindRunStarted) && lift.ended {
+			var p ownerRerunPayload
+			if json.Unmarshal(ev.Payload, &p) == nil && (p.Generation == 0 || p.Generation >= lift.marker.Generation) {
+				sawLaterStart = true
+			}
 		}
-		last = events[len(events)-minPairedEvents]
+		lift.see(ev)
 	}
-	if last.Kind != string(KindOwnerRerun) {
-		return false
-	}
-	var p ownerRerunPayload
-	return json.Unmarshal(last.Payload, &p) == nil && p.DiagnoseOnly
+	return lift.marker.DiagnoseOnly && !sawLaterStart
 }
 
 func (j *Journal) ActionAttempts(ctx context.Context, incidentID string) (AttemptLog, error) {

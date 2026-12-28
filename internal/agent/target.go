@@ -21,9 +21,9 @@ type targetRank int
 const (
 	rankNone targetRank = iota
 	rankSeries
-	rankWritten
 	rankSingle
 	rankProbed
+	rankWritten
 )
 
 type mediaTarget struct {
@@ -124,7 +124,13 @@ func (a *Agent) captureBeforeMutation(
 	}
 	t := &obs.Target
 	if id, _ := args[paramItemID].(string); id != "" {
-		t.noteItem(id, rankWritten)
+		rank := rankWritten
+		if a.disp != nil && a.disp.Jellyfin.Configured() {
+			if info, err := a.disp.Jellyfin.ItemInfo(ctx, id); err == nil && info.Type == itemSeries {
+				rank = rankSeries
+			}
+		}
+		t.noteItem(id, rank)
 	}
 	if t.target == (mediaTarget{}) || (t.preFix != nil && t.target == t.captured) {
 		return

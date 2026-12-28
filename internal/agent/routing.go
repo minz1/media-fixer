@@ -87,16 +87,39 @@ func (d *Dispatcher) configuredServices() []string {
 	return out
 }
 
+const decypharrMountPath = "/mnt/decypharr"
+
 func (d *Dispatcher) serviceHealthy(ctx context.Context, service string) error {
 	if service == serviceDecypharr {
 		if detail, ok := needDecypharr(d); !ok {
 			return refuse(detail)
 		}
-		_, err := d.Decypharr.RepairStatus(ctx)
-		return err
+		if _, err := d.Decypharr.RepairStatus(ctx); err != nil {
+			return err
+		}
+		return d.decypharrMountHealthy(ctx)
 	}
 	if detail, ok := needJellyfin(d); !ok {
 		return refuse(detail)
 	}
 	return d.jellyfinServing(ctx)
+}
+
+func (d *Dispatcher) decypharrMountHealthy(ctx context.Context) error {
+	if !d.MediaAgent.Configured() {
+		return nil
+	}
+	disk, err := d.MediaAgent.DiskUsage(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range disk.Mounts {
+		if m.Path != decypharrMountPath {
+			continue
+		}
+		if !m.Accessible || !m.IsMountPoint {
+			return refuse("decypharr mount is not accessible or not mounted")
+		}
+	}
+	return nil
 }

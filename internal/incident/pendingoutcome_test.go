@@ -1025,16 +1025,13 @@ func TestArmRadarrDownloadWake_MatchesTitleOrTmdbID(t *testing.T) {
 			if err := f.svc.ArmRadarrDownloadWake(t.Context(), tc.title, tc.tmdb); err != nil {
 				t.Fatal(err)
 			}
-			if _, armed := f.svc.ArmedAtForTest(f.inc.ID); !armed && f.checks.Load() == 0 {
-				if tc.wakes {
-					t.Fatal("the matching download was not woken")
-				}
+			if tc.wakes {
+				eventually(t, "the woken download check", func() bool { return f.checks.Load() >= 1 })
 				return
 			}
-			if !tc.wakes {
+			if _, armed := f.svc.ArmedAtForTest(f.inc.ID); armed || f.checks.Load() != 0 {
 				t.Fatal("an unrelated movie woke the download")
 			}
-			eventually(t, "the woken download check", func() bool { return f.checks.Load() >= 1 })
 		})
 	}
 }
