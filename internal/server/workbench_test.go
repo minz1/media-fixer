@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/minz1/mendarr/internal/agent"
+	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/livecheck"
 )
 
@@ -41,6 +42,47 @@ func TestIndex_WorkbenchControlsAndAudioRow(t *testing.T) {
 	mustContain(t, body,
 		`data-group="flat"`, `data-group="show"`, `id="incident-sort"`, `data-filter-what="audio"`,
 		`data-row-id="`+inc.ID+`"`, `data-what="audio"`, `data-show="The Boys"`, ">AUDIO<")
+}
+
+func TestIncident_ShowsServicesDegradedAtReport(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		degraded string
+		shown    bool
+	}{
+		"offline service": {
+			`[{"name":"bazarr","label":"Bazarr","status":"offline","detail":"connection <refused>"}]`, true,
+		},
+		"all healthy": {`[]`, false},
+		"wrong shape": {`{"bazarr":1}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, database := newTestServer(t)
+			inc := newManualTestNeededIncident(t, database)
+			h := db.IncidentHealth{IncidentID: inc.ID, Degraded: []byte(tc.degraded)}
+			if err := database.SetIncidentHealth(t.Context(), h); err != nil {
+				t.Fatal(err)
+			}
+			body := getBody(srv, "/media/incidents/"+inc.ID)
+			mustContain(t, body, "The Boys", "</html>")
+			if got := strings.Contains(body, `id="incident-health"`); got != tc.shown {
+				t.Fatalf("strip shown = %v, want %v:\n%s", got, tc.shown, body)
+			}
+			if tc.shown {
+				mustContain(t, body, "Bazarr offline", "connection &lt;refused&gt;", "status-red")
+			}
+		})
+	}
+}
+
+func TestIncident_WithoutHealthRecordHasNoStrip(t *testing.T) {
+	t.Parallel()
+	srv, database := newTestServer(t)
+	inc := newManualTestNeededIncident(t, database)
+	if strings.Contains(getBody(srv, "/media/incidents/"+inc.ID), `id="incident-health"`) {
+		t.Error("strip shown for an incident with no health record")
+	}
 }
 
 func TestMaintenance_OverviewHasNoNumberBoxes(t *testing.T) {

@@ -20,7 +20,6 @@ import (
 
 	"github.com/minz1/mendarr/internal/agent"
 	"github.com/minz1/mendarr/internal/card"
-	"github.com/minz1/mendarr/internal/client"
 	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/discord"
 	"github.com/minz1/mendarr/internal/incident"
@@ -381,6 +380,7 @@ func (s *Server) buildIncidentPageData(ctx context.Context, id string, full bool
 		"StoredPreview":     s.storedPreview(snap, availableActions),
 		"KeepSearchingSpan": "up to " + incident.KeepSearchingSpan(timers.KeepSearchingDays),
 		"Incident":          inc,
+		"Degraded":          s.incidentDegraded(ctx, id),
 		"Actions":           actions,
 		"Siblings":          siblings,
 		"FoldedReports":     foldedReports,
@@ -623,27 +623,27 @@ func (s *Server) escalationPreview(w http.ResponseWriter, r *http.Request) {
 	default:
 		data["Plan"] = plan
 		data["PlanFP"] = fp
-		// Surfaced out of the plan rather than reached into from the template:
-		// the preview renders several plan types and only one of them has a
-		// readability probe, so a template field access would error on the
-		// others.
-		if rp, isReplace := plan.(*client.ReplacePlan); isReplace {
-			s.readabilityFields(r.Context(), id, rp, data)
+		what := ""
+		if inc, incErr := s.db.GetIncident(r.Context(), id); incErr == nil {
+			what = inc.What
 		}
+		replacePlanFields(plan, what, data)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = s.tmpl.t.ExecuteTemplate(w, "escalation_preview", data)
 }
 
-func (s *Server) readabilityFields(ctx context.Context, id string, rp *client.ReplacePlan, data map[string]any) {
-	if rp.Readability == nil {
+func replacePlanFields(plan any, what string, data map[string]any) {
+	rp, comparison := splitReplacePlan(plan)
+	if comparison != nil {
+		data["Comparison"] = comparison
+	}
+	if rp == nil || rp.Readability == nil {
 		return
 	}
 	data["ReadableFile"] = rp.Readability.ReadableFile
 	data["ReadabilityUnknown"] = !rp.Readability.Checked
-	if inc, incErr := s.db.GetIncident(ctx, id); incErr == nil && inc.What == agent.WhatStuckRead {
-		data["StuckRead"] = true
-	}
+	data["StuckRead"] = what == agent.WhatStuckRead
 	data["Reason"] = rp.Reason
 }
 
@@ -659,14 +659,9 @@ func (s *Server) storedPreview(
 		"Plan": json.RawMessage(snap.Plan.JSON), "PlanFP": snap.Plan.FP,
 	}
 	if snap.Finding.EscalateAction == agent.EscalateRemoveAndSearch {
-		var rp client.ReplacePlan
-		if json.Unmarshal(snap.Plan.JSON, &rp) == nil && rp.Readability != nil {
-			data["ReadableFile"] = rp.Readability.ReadableFile
-			data["ReadabilityUnknown"] = !rp.Readability.Checked
-			if snap.What == agent.WhatStuckRead {
-				data["StuckRead"] = true
-			}
-			data["Reason"] = rp.Reason
+		var plan agent.AudioSwapPlan
+		if json.Unmarshal(snap.Plan.JSON, &plan) == nil {
+			replacePlanFields(&plan, snap.What, data)
 		}
 	}
 	return data

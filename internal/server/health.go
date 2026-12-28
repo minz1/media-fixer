@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/discord"
 	"github.com/minz1/mendarr/internal/incident"
 	"github.com/minz1/mendarr/internal/livecheck"
@@ -19,6 +21,11 @@ type healthSummary struct {
 	Total     int
 	Degraded  []livecheck.DegradedService
 	CheckedAt time.Time
+}
+
+type degradedView struct {
+	At       time.Time
+	Services []livecheck.DegradedService
 }
 
 func (s *Server) SetHealthMonitor(m incident.HealthProvider) {
@@ -49,6 +56,25 @@ func (s *Server) healthSummary() *healthSummary {
 		}
 	}
 	return sum
+}
+
+func (s *Server) incidentDegraded(ctx context.Context, id string) *degradedView {
+	h, err := s.db.GetIncidentHealth(ctx, id)
+	if err != nil {
+		if !errors.Is(err, db.ErrNotFound) {
+			s.log.WarnContext(ctx, "read incident health", "incident", id, "error", err)
+		}
+		return nil
+	}
+	view := &degradedView{At: h.CapturedAt}
+	if err = json.Unmarshal(h.Degraded, &view.Services); err != nil {
+		s.log.WarnContext(ctx, "decode incident health", "incident", id, "error", err)
+		return nil
+	}
+	if len(view.Services) == 0 {
+		return nil
+	}
+	return view
 }
 
 func healthTone(s livecheck.ServiceStatus) string {

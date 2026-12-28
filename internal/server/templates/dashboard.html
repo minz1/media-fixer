@@ -377,6 +377,20 @@
   <div class="alert alert-bad" role="status">Autonomous actions locked — unlock to resume automated handling.</div>
   {{end}}
 
+  {{with .Degraded}}
+  <div id="incident-health" class="alert alert-warn stack-sm" role="status">
+    <div class="spread">
+      <strong>Services degraded for this incident</strong>
+      <span class="text-xs">checked {{template "ts" .At}}</span>
+    </div>
+    <ul class="degraded-list">
+      {{range .Services}}
+      <li>{{template "status_dot" (dict "Tone" (healthTone .Status) "Word" (printf "%s %s" .Label .Status))}}{{with .Detail}}<span class="text-xs break-any">{{.}}</span>{{end}}</li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+
   {{with .Owner.Partial}}
   <div class="alert alert-warn cluster-sm" role="status">
     <span>{{.}}</span>{{with $.Owner.PartialInfo}}{{template "info" .}}{{end}}
@@ -642,6 +656,54 @@
       {{template "incident_transcript" .}}
 {{template "page_bottom"}}{{end}}
 
+{{define "release_comparison"}}
+<div class="stack-sm" id="release-comparison">
+  <div class="cluster-sm">
+    <h3 class="section-title">Current vs candidates</h3>
+    {{with .Wanted}}{{template "chip" (dict "Tone" "blue" "Word" (printf "wanted audio: %s" .))}}{{end}}
+    {{if .Total}}<span class="mono text-xs muted">{{.Shown}} of {{.Total}}</span>{{end}}
+  </div>
+  {{with .CurrentProblem}}<p class="alert alert-warn text-xs">Current file: {{.}}</p>{{end}}
+  {{with .SearchProblem}}<p class="notice notice-err">{{.}}</p>{{end}}
+  {{if .Rows}}
+  <div class="overflow-x-auto">
+    <table class="tbl tbl-compact tbl-compare">
+      <thead>
+        <tr>
+          <th>Release</th>
+          <th>Audio</th>
+          <th>Subs</th>
+          <th class="num">Score</th>
+          <th class="num">Change</th>
+          <th class="num">Size</th>
+          <th>Cached</th>
+          <th>Rejections</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Rows}}
+        <tr{{if .Current}} class="row-current"{{end}}>
+          <td class="compare-title">
+            {{if .Current}}{{template "chip" (dict "Tone" "blue" "Word" "current")}} {{end}}<span class="mono break-any">{{.Title}}</span>
+            {{if or .Indexer .Quality}}<div class="row-sub">{{.Indexer}}{{if and .Indexer .Quality}} · {{end}}{{.Quality}}</div>{{end}}
+          </td>
+          <td>{{if .Wanted}}{{template "status_dot" (dict "Tone" "green" "Word" .Audio)}}{{else}}<span class="mono">{{or .Audio "unknown"}}</span>{{end}}</td>
+          <td class="mono muted">{{or .Subtitles "—"}}</td>
+          <td class="num">{{or .Score "—"}}</td>
+          <td class="num">{{if .Delta}}<span class="delta-{{.DeltaTone}}">{{.Delta}}</span>{{else}}—{{end}}</td>
+          <td class="num nowrap">{{size .Size}}</td>
+          <td class="mono muted">{{or .Cached "—"}}</td>
+          <td class="text-xs muted">{{range .Rejections}}<div>{{.}}</div>{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+  {{with .Note}}<p class="text-xs muted compare-note">{{.}}</p>{{end}}
+</div>
+{{end}}
+
 {{define "escalation_preview"}}
 <div class="stack-sm">
   {{if .Error}}
@@ -659,7 +721,14 @@
   {{else if .ReadabilityUnknown}}
   <div class="alert alert-warn text-xs">Readability unknown: mendarr-agent not configured.</div>
   {{end}}
+  {{with .Comparison}}{{template "release_comparison" .}}
+  <details class="details-block" data-details-key="plan-raw">
+    <summary>Raw plan</summary>
+    <pre class="code-block">{{json $.Plan}}</pre>
+  </details>
+  {{else}}
   <pre class="code-block">{{json .Plan}}</pre>
+  {{end}}
   <form
     hx-post="{{.BaseURL}}/incidents/{{.IncidentID}}/approve-escalation"
     hx-swap="outerHTML"
