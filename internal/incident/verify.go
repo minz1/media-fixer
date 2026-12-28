@@ -40,6 +40,9 @@ func (s *Service) runVerification(ctx context.Context, inc *db.Incident, gen int
 	spec := lifecycle.VerifySpec{
 		Kind: lifecycle.VerifyGeneric, ItemID: itemID, Action: result.PrimaryAction, ETAMinutes: result.UserETAMinutes,
 	}
+	if services, infra := agent.InfraVerification(inc, result); infra {
+		spec.Kind, spec.Services = lifecycle.VerifyInfra, services
+	}
 	switch inc.What {
 	case agent.WhatStuckRead:
 		spec.Kind = lifecycle.VerifyStuckRead
@@ -227,6 +230,9 @@ func (s *Service) observeVerify(ctx context.Context, inc *db.Incident, snap life
 	obs := s.observer()
 	if obs == nil {
 		return lifecycle.VerifyUnknown, false, nil
+	}
+	if spec.Kind == lifecycle.VerifyInfra {
+		return verifyInfra(ctx, obs, spec.Services), false, nil
 	}
 	if spec.Kind == lifecycle.VerifySubtitleResync {
 		return s.observeResyncVerify(ctx, spec, obs)

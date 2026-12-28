@@ -7,6 +7,7 @@ import (
 
 	"github.com/minz1/mendarr/internal/agent"
 	"github.com/minz1/mendarr/internal/db"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
 	"github.com/minz1/mendarr/internal/operation"
 )
 
@@ -36,4 +37,19 @@ type AgentRunner interface {
 	// CheckPendingOutcome polls live state for one pending arr_search_missing
 	// outcome — see Service.downloadCheck, the sweeper that drives it.
 	CheckPendingOutcome(ctx context.Context, po *db.PendingOutcome) (*agent.PendingOutcomeObservation, error)
+}
+
+type infraVerifier interface {
+	VerifyInfra(ctx context.Context, services []string) bool
+}
+
+func verifyInfra(ctx context.Context, obs Observer, services []string) lifecycle.VerifyResult {
+	iv, ok := obs.(infraVerifier)
+	switch {
+	case !ok:
+		return lifecycle.VerifyUnknown
+	case iv.VerifyInfra(ctx, services):
+		return lifecycle.VerifyFixed
+	}
+	return lifecycle.VerifyNotYet
 }

@@ -694,3 +694,63 @@ func TestVerifyResync_TimeoutEscalationUpdatesFinding(t *testing.T) {
 		return strings.Contains(text, timeoutSummary) && !strings.Contains(text, "Started en subtitle resync")
 	})
 }
+
+type infraAgent struct {
+	*subtitleAgent
+
+	services atomic.Value
+	healthy  atomic.Bool
+}
+
+func (a *infraAgent) VerifyInfra(_ context.Context, services []string) bool {
+	a.services.Store(strings.Join(services, ","))
+	return a.healthy.Load()
+}
+
+func TestVerifyInfra_SpecAndCheck(t *testing.T) {
+	t.Parallel()
+	ag := &infraAgent{subtitleAgent: &subtitleAgent{observingAgent: newObservingAgent(), result: agent.DiagnosticResult{
+		RootCause: "test", Confidence: "high", PrimaryAction: "restart_jellyfin", PrimaryReason: "test",
+		VerifyAfterSeconds: 3600, RestartedServices: []string{"jellyfin"},
+	}}}
+	ag.healthy.Store(true)
+	env := newLifecycleEnv(t, ag)
+	inc, err := env.svc.Handle(t.Context(), &incident.Report{
+		Source: "discord", ReportedBy: "alice", What: agent.WhatLoginFailed, Title: "Login",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := env.waitStatusWithin(t, inc.ID, lifecycle.Verifying, loadedWaitTimeout)
+	if sp := got.Verify.Spec; sp.Kind != lifecycle.VerifyInfra || strings.Join(sp.Services, ",") != "jellyfin" {
+		t.Fatalf("spec = %+v", sp)
+	}
+	env = newLifecycleEnv(t, ag)
+	s := env.verifying(t, "Login", agent.WhatLoginFailed)
+	lifecycletest.Force(t, env.db, s.ID, func(n *lifecycle.Snapshot) { n.Verify.Spec = got.Verify.Spec })
+	env.svc.StartRecovery()
+	env.waitFixed(t, s.ID)
+	if ag.services.Load() != "jellyfin" || ag.verifies.Load() != 0 {
+		t.Fatalf("probed %v, VerifyResolved %d", ag.services.Load(), ag.verifies.Load())
+	}
+}
+
+func TestVerifyInfra_UnhealthyAndUnavailable(t *testing.T) {
+	t.Parallel()
+	sick := &infraAgent{subtitleAgent: &subtitleAgent{observingAgent: newObservingAgent()}}
+	for name, ag := range map[string]incident.AgentRunner{"unhealthy": sick, "no health check": newObservingAgent()} {
+		env := newLifecycleEnv(t, ag)
+		s := env.verifying(t, "Login", agent.WhatLoginFailed)
+		lifecycletest.Force(t, env.db, s.ID, func(n *lifecycle.Snapshot) {
+			n.Verify.Spec.Kind, n.Verify.ChecksLeft = lifecycle.VerifyInfra, 1
+		})
+		env.svc.StartRecovery()
+		eventuallyWithin(t, notifyWaitTimeout, name+" check applied", func() bool {
+			now := env.snap(t, s.ID)
+			return now.Status != lifecycle.Verifying || now.Verify.Spec.Extensions == 1
+		})
+		if got := env.snap(t, s.ID); got.Status == lifecycle.AgentFixed {
+			t.Errorf("%s: a service nobody saw healthy was marked fixed", name)
+		}
+	}
+}

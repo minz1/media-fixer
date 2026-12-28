@@ -13,6 +13,7 @@ import (
 	"github.com/minz1/mendarr/internal/incident"
 	"github.com/minz1/mendarr/internal/incident/lifecycle"
 	"github.com/minz1/mendarr/internal/incident/lifecycletest"
+	"github.com/minz1/mendarr/internal/journal"
 )
 
 func TestI1_13_ServiceUnlockBlockedLaunches(t *testing.T) {
@@ -227,5 +228,40 @@ func TestF21_DoubleRerunLaunchesOnce(t *testing.T) {
 		if got := env.snap(t, s.ID).Generation - s.Generation; !incident.IsRefusal(err) || got != 1 {
 			t.Fatalf("%s, second press: err %v, generation moved by %d", st, err, got)
 		}
+	}
+}
+
+func TestRerun_LiftSurvivesPauseUntilTheRun(t *testing.T) {
+	t.Parallel()
+	env := newLifecycleEnv(t, nil)
+	s := lifecycletest.SeedReport(t, env.db, lcReport("Paused lift"), lifecycletest.Spec{State: lifecycle.AgentFixed})
+	if err := env.svc.SetAutonomousPaused(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.svc.Rerun(t.Context(), s.ID, env.svc.CurrentVersion(t.Context(), s.ID)); err != nil {
+		t.Fatal(err)
+	}
+	marked := env.snap(t, s.ID).Generation
+	if err := env.svc.SetAutonomousPaused(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	resumed := lifecycle.Event{Kind: lifecycle.Resumed, Gen: marked}
+	if _, err := env.svc.ApplyForTest(t.Context(), s.ID, resumed); err != nil {
+		t.Fatal(err)
+	}
+	gen := env.snap(t, s.ID).Generation
+	if gen <= marked {
+		t.Fatalf("generation %d did not move past the marker %d", gen, marked)
+	}
+	jrnl := journal.New(env.db)
+	if err := jrnl.RunStartedGen(t.Context(), s.ID, gen, nil); err != nil {
+		t.Fatal(err)
+	}
+	log, err := jrnl.ActionAttempts(t.Context(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log.OwnerRerun != gen {
+		t.Fatalf("lift at generation %d, want the resumed run's %d", log.OwnerRerun, gen)
 	}
 }
