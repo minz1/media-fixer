@@ -165,11 +165,11 @@ func (d *DB) LatestOperation(ctx context.Context, subject operation.Subject) (op
 	return op, err
 }
 
-type opQuerier interface {
+type rowsQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func queryOperations(ctx context.Context, q opQuerier, where string, args ...any) ([]operation.Op, error) {
+func queryOperations(ctx context.Context, q rowsQuerier, where string, args ...any) ([]operation.Op, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+operationColumns+` FROM operations WHERE `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err

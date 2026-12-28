@@ -209,11 +209,19 @@ type Incident struct {
 	Parked             bool           `json:"parked"`
 	StuckReadReran     bool           `json:"stuck_read_reran"`
 	Reason             string         `json:"reason,omitempty"`
+	Media              *MediaInfo     `json:"media,omitempty"`
 }
 
 // GetIncident retrieves an incident by ID.
 func (d *DB) GetIncident(ctx context.Context, id string) (*Incident, error) {
-	return scanIncident(d.read.QueryRowContext(ctx, incidentQuery, id))
+	inc, err := scanIncident(d.read.QueryRowContext(ctx, incidentQuery, id))
+	if err != nil {
+		return nil, err
+	}
+	if err = attachMedia(ctx, d.read, inc); err != nil {
+		return nil, err
+	}
+	return inc, nil
 }
 
 const incidentQuery = `
@@ -304,24 +312,46 @@ func (d *DB) ListIncidents(ctx context.Context, statusFilter string, limit, offs
 	q += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 
-	rows, err := d.read.QueryContext(ctx, q, args...)
+	out, err := queryIncidents(ctx, d.read, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err = attachMedia(ctx, d.read, out...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func queryIncidents(ctx context.Context, q rowsQuerier, query string, args ...any) ([]*Incident, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	var (
-		out []*Incident
-		inc *Incident
-	)
+	var out []*Incident
 	for rows.Next() {
-		inc, err = scanIncident(rows)
-		if err != nil {
-			return nil, err
+		inc, scanErr := scanIncident(rows)
+		if scanErr != nil {
+			return nil, scanErr
 		}
 		out = append(out, inc)
 	}
 	return out, rows.Err()
+}
+
+const findBySeerrIssueQuery = `
+	SELECT s.incident_id FROM incident_seerr_issues s JOIN incidents i ON i.id = s.incident_id
+	WHERE s.issue_id = ?
+	ORDER BY CASE WHEN i.status IN ('resolved', 'agent_fixed') THEN 1 ELSE 0 END, s.added_at DESC, s.rowid DESC
+	LIMIT 1`
+
+func (d *DB) FindIncidentIDBySeerrIssue(ctx context.Context, issueID string) (string, error) {
+	var id string
+	err := d.read.QueryRowContext(ctx, findBySeerrIssueQuery, issueID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
 }
 
 // CountOpenIncidents returns the number of incidents currently being worked on

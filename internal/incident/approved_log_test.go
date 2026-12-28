@@ -89,9 +89,22 @@ func newApprovedFixture(t *testing.T, arr *fakeArr) *approvedFixture {
 	return &approvedFixture{svc: svc, db: database, disp: disp}
 }
 
+func nextEpisodeDetails(t *testing.T, d *db.DB) string {
+	t.Helper()
+	existing, err := d.ListIncidents(t.Context(), "", 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(existing) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("S01E%02d", len(existing)+1)
+}
+
 func (fx *approvedFixture) awaiting(t *testing.T, params map[string]any) *db.Incident {
 	t.Helper()
 	inc := &db.Incident{Status: db.StatusOpen, Source: "discord", What: "cant_play", Title: "The Boys"}
+	inc.Details = nextEpisodeDetails(t, fx.db)
 	lifecycletest.Incident(t, fx.db, inc)
 	finding := agent.DiagnosticResult{
 		RootCause:        "bad release",

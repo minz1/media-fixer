@@ -7,8 +7,9 @@ import (
 )
 
 const (
-	previousSchemaVersion = 27
-	currentSchemaVersion  = 28
+	previousSchemaVersion = 28
+	currentSchemaVersion  = 29
+	currentSchemaName     = "schema_v29"
 )
 
 const incidentsDDL = `CREATE TABLE incidents (
@@ -59,7 +60,25 @@ const incidentsDDL = `CREATE TABLE incidents (
 		OR (status = 'verifying' AND json_valid(verify_spec)))
 );`
 
-const schemaV28 = `
+const incidentSatellitesDDL = `
+CREATE TABLE IF NOT EXISTS incident_media (
+	incident_id TEXT PRIMARY KEY REFERENCES incidents(id) ON DELETE CASCADE,
+	media_type  TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
+	tmdb_id     INTEGER NOT NULL DEFAULT 0 CHECK (tmdb_id >= 0),
+	season      INTEGER CHECK (season IS NULL OR season >= 0),
+	episode     INTEGER CHECK (episode IS NULL OR episode >= 0),
+	CONSTRAINT incident_media_tv_ep CHECK (media_type = 'tv' OR (season IS NULL AND episode IS NULL)),
+	CONSTRAINT incident_media_ep_needs_season CHECK (episode IS NULL OR season IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_incident_media_lookup ON incident_media(media_type, tmdb_id, season, episode);
+CREATE TABLE IF NOT EXISTS incident_health (
+	incident_id   TEXT PRIMARY KEY REFERENCES incidents(id) ON DELETE CASCADE,
+	captured_at   DATETIME NOT NULL,
+	degraded_json TEXT NOT NULL CHECK (json_valid(degraded_json))
+);
+`
+
+const schemaV29 = `
 CREATE TABLE schema_version (
 	version    INTEGER PRIMARY KEY,
 	name       TEXT NOT NULL,
@@ -298,7 +317,7 @@ CREATE TABLE incident_pseudonyms (
 	PRIMARY KEY (incident_id, kind, norm_value),
 	UNIQUE (incident_id, token)
 );
-`
+` + incidentSatellitesDDL
 
 func initOrVerifySchema(ctx context.Context, write *sql.DB) error {
 	hasTables, hasVersion, err := inspectSchemaTables(ctx, write)
@@ -325,7 +344,7 @@ func initOrVerifySchema(ctx context.Context, write *sql.DB) error {
 		)
 	}
 	if maxVer.Int64 == previousSchemaVersion {
-		return migrateV27ToV28(ctx, write)
+		return migrateV28ToV29(ctx, write)
 	}
 	if maxVer.Int64 != currentSchemaVersion {
 		return fmt.Errorf(
@@ -336,28 +355,19 @@ func initOrVerifySchema(ctx context.Context, write *sql.DB) error {
 	return nil
 }
 
-const migrateV27ToV28SQL = `
-CREATE TABLE IF NOT EXISTS incident_pseudonyms (
-	incident_id TEXT     NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
-	kind        TEXT     NOT NULL CHECK (kind IN ('user', 'device', 'ip', 'email', 'host')),
-	token       TEXT     NOT NULL,
-	real_value  TEXT     NOT NULL,
-	norm_value  TEXT     NOT NULL,
-	created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	PRIMARY KEY (incident_id, kind, norm_value),
-	UNIQUE (incident_id, token)
-);
-`
-
-func migrateV27ToV28(ctx context.Context, write *sql.DB) error {
+func migrateV28ToV29(ctx context.Context, write *sql.DB) error {
 	return runTx(ctx, write, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, migrateV27ToV28SQL); err != nil {
-			return fmt.Errorf("migrate v27 to v28: %w", err)
+		if _, err := tx.ExecContext(ctx, incidentSatellitesDDL); err != nil {
+			return fmt.Errorf("migrate v28 to v29: %w", err)
 		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO schema_version (version, name) VALUES (?, ?)`, currentSchemaVersion, "schema_v28")
-		return err
+		return recordSchemaVersion(ctx, tx)
 	})
+}
+
+func recordSchemaVersion(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO schema_version (version, name) VALUES (?, ?)`, currentSchemaVersion, currentSchemaName)
+	return err
 }
 
 func inspectSchemaTables(ctx context.Context, write *sql.DB) (bool, bool, error) {
@@ -383,11 +393,9 @@ func inspectSchemaTables(ctx context.Context, write *sql.DB) (bool, bool, error)
 
 func initFreshSchema(ctx context.Context, write *sql.DB) error {
 	return runTx(ctx, write, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, schemaV28); err != nil {
+		if _, err := tx.ExecContext(ctx, schemaV29); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO schema_version (version, name) VALUES (?, ?)`, currentSchemaVersion, "schema_v28")
-		return err
+		return recordSchemaVersion(ctx, tx)
 	})
 }

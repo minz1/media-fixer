@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,8 @@ const (
 	familySubtitles   = "subtitles"
 	familyStuckRead   = "stuck_read"
 	familyInfra       = "infra"
+	familyAudio       = "audio"
+	whatOther         = "other"
 	kindReporterAdded = "reporter_added"
 	findByItemIDQuery = `
 		SELECT id, created_at, updated_at, status, source, reported_by, what, title,
@@ -32,7 +35,16 @@ const (
 		  AND LOWER(jellyfin_item_id) = LOWER(?)
 		  AND status IN (SELECT value FROM json_each(?))
 		ORDER BY CASE WHEN status = 'manual_test_needed' THEN 1 ELSE 0 END, created_at DESC`
-	findActiveByTitleAllQuery = `
+	findByMediaQuery = `
+		SELECT id, created_at, updated_at, status, source, reported_by, what, title,
+		       COALESCE(jellyfin_item_id,''), COALESCE(details,''),
+		       COALESCE(finding,''), COALESCE(recommended_actions,''),
+		       action_count, autonomous_locked, version, generation, parked, COALESCE(reason, ''), stuck_read_reran
+		FROM incidents
+		WHERE id IN (SELECT incident_id FROM incident_media WHERE media_type = ? AND tmdb_id = ?)
+		  AND status IN (SELECT value FROM json_each(?))
+		ORDER BY CASE WHEN status = 'manual_test_needed' THEN 1 ELSE 0 END, created_at DESC`
+	findByTitleForDedupQuery = `
 		SELECT id, created_at, updated_at, status, source, reported_by, what, title,
 		       COALESCE(jellyfin_item_id,''), COALESCE(details,''),
 		       COALESCE(finding,''), COALESCE(recommended_actions,''),
@@ -40,7 +52,7 @@ const (
 		FROM incidents
 		WHERE (LOWER(title) = LOWER(?) OR LOWER(title) LIKE LOWER(?) || ' (%)' ESCAPE '\')
 		  AND status IN (SELECT value FROM json_each(?))
-		ORDER BY created_at DESC`
+		ORDER BY CASE WHEN status = 'manual_test_needed' THEN 1 ELSE 0 END, created_at DESC`
 	findSiblingsQuery = `
 		SELECT id, created_at, updated_at, status, source, reported_by, what, title,
 		       COALESCE(jellyfin_item_id,''), COALESCE(details,''),
@@ -74,11 +86,42 @@ func whatFamily(what string) string {
 		return familySubtitles
 	case familyStuckRead:
 		return familyStuckRead
-	case "login_failed", "other":
+	case familyAudio:
+		return familyAudio
+	case "login_failed", whatOther:
 		return familyInfra
 	default:
 		return familyPlayback
 	}
+}
+
+func dedupFamily(what, itemID, title string, media *MediaInfo) string {
+	mediaBound := itemID != "" || strings.TrimSpace(title) != "" || media != nil
+	if mediaBound && strings.EqualFold(strings.TrimSpace(what), whatOther) {
+		return familyPlayback
+	}
+	return whatFamily(what)
+}
+
+func targetEpisodeKey(title, details string, media *MediaInfo) string {
+	switch {
+	case media == nil || media.Season == nil:
+		return EpisodeKey(title, details)
+	case media.Episode == nil:
+		return "s" + strconv.Itoa(*media.Season)
+	}
+	return formatEpisodeKey(*media.Season, *media.Episode)
+}
+
+func mediaConflict(a, b *MediaInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.MediaType != b.MediaType || (a.TmdbID > 0 && b.TmdbID > 0 && a.TmdbID != b.TmdbID)
+}
+
+func isSeriesReport(details string, media *MediaInfo) bool {
+	return strings.Contains(details, seerrTVMarker) || (media != nil && media.MediaType == MediaTV)
 }
 
 func EpisodeKey(title, details string) string {
@@ -220,80 +263,69 @@ func formatEpisodeKey(season, episode int) string {
 }
 
 func sameTarget(existing *Incident, incoming *NewIncident) bool {
-	if whatFamily(existing.What) != whatFamily(incoming.What) {
+	if dedupFamily(existing.What, existing.JellyfinItemID, existing.Title, existing.Media) !=
+		dedupFamily(incoming.What, incoming.JellyfinItemID, incoming.Title, incoming.Media) ||
+		mediaConflict(existing.Media, incoming.Media) {
 		return false
 	}
-	epA := EpisodeKey(existing.Title, existing.Details)
-	epB := EpisodeKey(incoming.Title, incoming.Details)
+	epA := targetEpisodeKey(existing.Title, existing.Details, existing.Media)
+	epB := targetEpisodeKey(incoming.Title, incoming.Details, incoming.Media)
 	if epA != "" && epB != "" && epA != epB {
 		return false
 	}
 	sameItem := existing.JellyfinItemID != "" && incoming.JellyfinItemID != "" &&
 		strings.EqualFold(existing.JellyfinItemID, incoming.JellyfinItemID)
-	if sameItem {
-		isSeriesTV := strings.Contains(existing.Details, seerrTVMarker) ||
-			strings.Contains(incoming.Details, seerrTVMarker)
-		if isSeriesTV && (epA == "") != (epB == "") {
-			return false
-		}
-		return true
+	if !sameItem {
+		return epA == epB
 	}
-	if (epA != "" || epB != "") && epA != epB {
-		return false
-	}
-	return true
+	isSeriesTV := isSeriesReport(existing.Details, existing.Media) ||
+		isSeriesReport(incoming.Details, incoming.Media)
+	return !isSeriesTV || (epA == "") == (epB == "")
 }
 
 func (d *DB) findMergeCandidate(ctx context.Context, tx *sql.Tx, r *NewIncident) (*Incident, error) {
-	if strings.TrimSpace(r.JellyfinItemID) != "" {
-		inc, err := d.matchByItemID(ctx, tx, r)
-		if err != nil || inc != nil {
-			return inc, err
+	statuses, err := dedupStatusesJSON()
+	if err != nil {
+		return nil, err
+	}
+	if itemID := strings.TrimSpace(r.JellyfinItemID); itemID != "" {
+		inc, ferr := pickMatchingIncident(ctx, tx, r, findByItemIDQuery, itemID, statuses)
+		if ferr != nil || inc != nil {
+			return inc, ferr
 		}
 	}
-	return d.matchActiveByTitle(ctx, tx, r)
+	if r.Media != nil && r.Media.TmdbID > 0 {
+		inc, ferr := pickMatchingIncident(ctx, tx, r, findByMediaQuery, r.Media.MediaType, r.Media.TmdbID, statuses)
+		if ferr != nil || inc != nil {
+			return inc, ferr
+		}
+	}
+	norm := d.normalizeTitle(r.Title)
+	return pickMatchingIncident(ctx, tx, r, findByTitleForDedupQuery, norm, likeEscape(norm), statuses)
 }
 
-func (d *DB) matchByItemID(ctx context.Context, tx *sql.Tx, r *NewIncident) (*Incident, error) {
+func dedupStatusesJSON() (string, error) {
 	statuses := append(lifecycle.StatesWhere(func(m lifecycle.StateMeta) bool { return m.Active }),
 		lifecycle.ManualTestNeeded)
 	raw, err := json.Marshal(statuses)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, findByItemIDQuery, strings.TrimSpace(r.JellyfinItemID), string(raw))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return pickMatchingIncident(rows, r)
+	return string(raw), err
 }
 
-func (d *DB) matchActiveByTitle(ctx context.Context, tx *sql.Tx, r *NewIncident) (*Incident, error) {
-	norm := d.normalizeTitle(r.Title)
-	active, err := json.Marshal(lifecycle.StatesWhere(func(m lifecycle.StateMeta) bool { return m.Active }))
+func pickMatchingIncident(
+	ctx context.Context, tx *sql.Tx, r *NewIncident, query string, args ...any,
+) (*Incident, error) {
+	candidates, err := queryIncidents(ctx, tx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, findActiveByTitleAllQuery, norm, likeEscape(norm), string(active))
-	if err != nil {
+	if err = attachMedia(ctx, tx, candidates...); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return pickMatchingIncident(rows, r)
-}
-
-func pickMatchingIncident(rows *sql.Rows, r *NewIncident) (*Incident, error) {
-	for rows.Next() {
-		inc, err := scanIncident(rows)
-		if err != nil {
-			return nil, err
-		}
-		if sameTarget(inc, r) {
-			return inc, nil
-		}
+	var match *Incident
+	if i := slices.IndexFunc(candidates, func(inc *Incident) bool { return sameTarget(inc, r) }); i >= 0 {
+		match = candidates[i]
 	}
-	return nil, rows.Err()
+	return match, nil
 }
 
 func (d *DB) ListFoldedReports(ctx context.Context, incidentID string) ([]FoldedReport, error) {
@@ -324,20 +356,6 @@ func (d *DB) FindSiblingIncidents(ctx context.Context, inc *Incident) ([]*Incide
 	}
 	itemID := strings.TrimSpace(inc.JellyfinItemID)
 	norm := d.normalizeTitle(inc.Title)
-	rows, err := d.read.QueryContext(
-		ctx, findSiblingsQuery, inc.ID, itemID, itemID, norm, likeEscape(norm), siblingLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*Incident
-	for rows.Next() {
-		sib, scanErr := scanIncident(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, sib)
-	}
-	return out, rows.Err()
+	return queryIncidents(ctx, d.read, findSiblingsQuery,
+		inc.ID, itemID, itemID, norm, likeEscape(norm), siblingLimit)
 }

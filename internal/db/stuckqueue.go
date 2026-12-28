@@ -84,7 +84,7 @@ func scanStuck(rows *sql.Rows) (StuckRow, error) {
 	return r, nil
 }
 
-func queryStuck(ctx context.Context, q opQuerier, where string, args ...any) ([]StuckRow, error) {
+func queryStuck(ctx context.Context, q rowsQuerier, where string, args ...any) ([]StuckRow, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+stuckColumns+` FROM stuck_downloads WHERE `+where+
 		` ORDER BY app, download_id`, args...)
 	if err != nil {

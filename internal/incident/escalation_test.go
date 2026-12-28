@@ -127,6 +127,7 @@ func newEscalationFixtureLogger(
 func (fx *escalationFixture) incident(t *testing.T) *db.Incident {
 	t.Helper()
 	inc := &db.Incident{Status: db.StatusOpen, Source: "discord", What: "cant_play", Title: "The Boys"}
+	inc.Details = nextEpisodeDetails(t, fx.db)
 	lifecycletest.Incident(t, fx.db, inc)
 	finding := agent.DiagnosticResult{
 		RootCause:      "bad release",

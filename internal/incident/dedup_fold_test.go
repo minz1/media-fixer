@@ -101,3 +101,21 @@ func TestCardRenderer_ShowsSiblingIncidents(t *testing.T) {
 		t.Errorf("card sections = %+v, want Related field mentioning sibling %s", res.Update.Sections, b.ID[:8])
 	}
 }
+
+func TestHandleReport_TitleOnlyFoldsIntoWaiting(t *testing.T) {
+	t.Parallel()
+	env := newLifecycleEnv(t, nil)
+	s := lifecycletest.SeedReport(t, env.db, lcReport("Severance"), lifecycletest.Spec{
+		State: lifecycle.ManualTestNeeded, Reason: lifecycle.ReasonNeedsOwner,
+	})
+
+	inc, merged, err := env.svc.HandleReport(t.Context(), &incident.Report{
+		Source: "discord", ReportedBy: "bob", What: "other", Title: "Severance (2022)",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !merged || inc.ID != s.ID {
+		t.Fatalf("merged=%v id=%s, want merged into %s", merged, inc.ID, s.ID)
+	}
+}

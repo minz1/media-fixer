@@ -438,21 +438,27 @@ func TestOpen_Idempotent(t *testing.T) {
 	lifecycletest.Incident(t, second, inc)
 }
 
-func TestOpen_FreshInitializesSchema28(t *testing.T) {
+func TestOpen_FreshInitializesSchema29(t *testing.T) {
 	t.Parallel()
 	d := openTestDB(t)
-	versions, err := d.SchemaVersionsForTest(context.Background())
+	ctx := context.Background()
+	versions, err := d.SchemaVersionsForTest(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(versions, []int{28}) {
-		t.Fatalf("schema_version = %v, want [28]", versions)
+	if !slices.Equal(versions, []int{29}) {
+		t.Fatalf("schema_version = %v, want [29]", versions)
+	}
+	n, err := d.QueryIntForTest(ctx, `SELECT COUNT(*) FROM sqlite_master
+		WHERE name IN ('incident_media', 'idx_incident_media_lookup', 'incident_health')`)
+	if err != nil || n != 3 {
+		t.Fatalf("v29 objects = %d (err %v), want 3", n, err)
 	}
 }
 
-func TestOpen_ExistingSchema28Succeeds(t *testing.T) {
+func TestOpen_ExistingSchema29Succeeds(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "prod-v28.db")
+	path := filepath.Join(t.TempDir(), "prod-v29.db")
 	d, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -464,7 +470,7 @@ func TestOpen_ExistingSchema28Succeeds(t *testing.T) {
 	}
 
 	raw := rawOpen(t, path)
-	for v := 1; v < 28; v++ {
+	for v := 1; v < 29; v++ {
 		mustExec(t, raw, `INSERT INTO schema_version (version, name) VALUES (?, ?)`, v, "historical")
 	}
 	if err = raw.Close(); err != nil {
@@ -473,7 +479,7 @@ func TestOpen_ExistingSchema28Succeeds(t *testing.T) {
 
 	reopened, err := db.Open(path)
 	if err != nil {
-		t.Fatalf("opening existing v28 database failed: %v", err)
+		t.Fatalf("opening existing v29 database failed: %v", err)
 	}
 	t.Cleanup(func() { reopened.Close() })
 
@@ -481,7 +487,7 @@ func TestOpen_ExistingSchema28Succeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(versions) != 28 || versions[len(versions)-1] != 28 {
+	if len(versions) != 29 || versions[len(versions)-1] != 29 {
 		t.Fatalf("schema_version mutated on open: %v", versions)
 	}
 	got, err := reopened.GetIncident(context.Background(), inc.ID)
@@ -490,51 +496,91 @@ func TestOpen_ExistingSchema28Succeeds(t *testing.T) {
 	}
 }
 
-func TestOpen_MigratesV27ToV28(t *testing.T) {
+func TestOpen_MigratesPopulatedV28ToV29(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "prod-v27-migrate.db")
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "prod-v28-migrate.db")
 	d, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	inc := &db.Incident{
 		Status: db.StatusOpen, Source: "discord", ReportedBy: "carol",
-		What: "cant_play", Title: "Z", JellyfinItemID: "item-z",
+		What: "cant_play", Title: "Z", JellyfinItemID: "item-z", Details: "[media_type:tv] S01E02 broken",
 	}
 	lifecycletest.Incident(t, d, inc)
+	if _, err = d.AddSeerrIssue(ctx, inc.ID, "7"); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.SaveIncidentPseudonyms(ctx, inc.ID, []db.PseudonymEntry{
+		{Kind: "user", Token: "user-1", RealValue: "Carol", NormValue: "carol"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := d.QueryIntForTest(ctx, `SELECT COUNT(*) FROM incident_events`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = d.Close(); err != nil {
 		t.Fatal(err)
 	}
 
 	raw := rawOpen(t, path)
-	mustExec(t, raw, `DROP TABLE incident_pseudonyms`)
-	mustExec(t, raw, `UPDATE schema_version SET version = 27, name = 'schema_v27' WHERE version = 28`)
+	mustExec(t, raw, `DROP TABLE incident_media`)
+	mustExec(t, raw, `DROP TABLE incident_health`)
+	mustExec(t, raw, `UPDATE schema_version SET version = 28, name = 'schema_v28' WHERE version = 29`)
 	if err = raw.Close(); err != nil {
 		t.Fatal(err)
 	}
 
 	migrated, err := db.Open(path)
 	if err != nil {
-		t.Fatalf("migrating v27 to v28 failed: %v", err)
+		t.Fatalf("migrating v28 to v29 failed: %v", err)
 	}
-	t.Cleanup(func() { migrated.Close() })
-
-	versions, err := migrated.SchemaVersionsForTest(context.Background())
-	if err != nil {
+	assertMigratedV29(t, migrated, inc, before)
+	if err = migrated.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(versions, []int{27, 28}) {
-		t.Fatalf("schema_version = %v, want [27 28]", versions)
+	reopened := openDB(t, path)
+	versions, err := reopened.SchemaVersionsForTest(ctx)
+	if err != nil || !slices.Equal(versions, []int{28, 29}) {
+		t.Fatalf("schema_version after reopen = %v (err %v), want [28 29]", versions, err)
 	}
-	if err = migrated.SaveIncidentPseudonyms(context.Background(), inc.ID, []db.PseudonymEntry{
-		{Kind: "user", Token: "user-1", RealValue: "Carol", NormValue: "carol"},
-		{Kind: "ip", Token: "ip-1 (loopback)", RealValue: "127.0.0.1", NormValue: "127.0.0.1"},
-	}); err != nil {
-		t.Fatalf("SaveIncidentPseudonyms after v28 migration: %v", err)
+}
+
+func assertMigratedV29(t *testing.T, d *db.DB, inc *db.Incident, wantEvents int) {
+	t.Helper()
+	ctx := context.Background()
+	versions, err := d.SchemaVersionsForTest(ctx)
+	if err != nil || !slices.Equal(versions, []int{28, 29}) {
+		t.Fatalf("schema_version = %v (err %v), want [28 29]", versions, err)
 	}
-	got, err := migrated.ListIncidentPseudonyms(context.Background(), inc.ID)
-	if err != nil || len(got) != 2 || got[0].Token != "user-1" || got[1].RealValue != "127.0.0.1" {
-		t.Fatalf("ListIncidentPseudonyms = %+v, err = %v", got, err)
+	got, err := d.GetIncident(ctx, inc.ID)
+	if err != nil || got.Title != "Z" || got.Details != inc.Details || got.JellyfinItemID != "item-z" ||
+		got.Media != nil {
+		t.Fatalf("migrated incident = %+v (err %v)", got, err)
+	}
+	events, err := d.QueryIntForTest(ctx, `SELECT COUNT(*) FROM incident_events`)
+	if err != nil || events != wantEvents {
+		t.Fatalf("events = %d (err %v), want %d", events, err, wantEvents)
+	}
+	reporters, err := d.ListReporters(ctx, inc.ID)
+	if err != nil || !slices.Equal(reporters, []string{"carol"}) {
+		t.Fatalf("reporters = %v (err %v)", reporters, err)
+	}
+	issues, err := d.ListSeerrIssueIDs(ctx, inc.ID)
+	if err != nil || !slices.Equal(issues, []string{"7"}) {
+		t.Fatalf("seerr issues = %v (err %v)", issues, err)
+	}
+	names, err := d.ListIncidentPseudonyms(ctx, inc.ID)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("pseudonyms = %v (err %v)", names, err)
+	}
+	if err = d.SetIncidentMedia(ctx, inc.ID, db.MediaInfo{MediaType: db.MediaTV, TmdbID: 5}); err != nil {
+		t.Fatalf("SetIncidentMedia after migration: %v", err)
+	}
+	if err = d.SetIncidentHealth(ctx, db.IncidentHealth{IncidentID: inc.ID, Degraded: []byte(`[]`)}); err != nil {
+		t.Fatalf("SetIncidentHealth after migration: %v", err)
 	}
 }
 
@@ -545,19 +591,19 @@ func TestOpen_RejectsUnsupportedSchemaVersion(t *testing.T) {
 		setup func(t *testing.T, path string)
 	}{
 		{
-			name: "older than 27",
+			name: "older than 28",
 			setup: func(t *testing.T, path string) {
 				t.Helper()
 				openDB(t, path).Close()
-				rawExec(t, path, `UPDATE schema_version SET version = 26 WHERE version = 28`)
+				rawExec(t, path, `UPDATE schema_version SET version = 27 WHERE version = 29`)
 			},
 		},
 		{
-			name: "newer than 28",
+			name: "newer than 29",
 			setup: func(t *testing.T, path string) {
 				t.Helper()
 				openDB(t, path).Close()
-				rawExec(t, path, `INSERT INTO schema_version (version, name) VALUES (29, 'future')`)
+				rawExec(t, path, `INSERT INTO schema_version (version, name) VALUES (30, 'future')`)
 			},
 		},
 		{
@@ -585,8 +631,8 @@ func TestOpen_RejectsUnsupportedSchemaVersion(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected Open to reject %s, got nil", tc.name)
 			}
-			if !strings.Contains(err.Error(), "28") {
-				t.Errorf("error should mention schema version 28, got: %v", err)
+			if !strings.Contains(err.Error(), "29") {
+				t.Errorf("error should mention schema version 29, got: %v", err)
 			}
 		})
 	}

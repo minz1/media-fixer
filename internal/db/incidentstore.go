@@ -134,6 +134,7 @@ type NewIncident struct {
 	Title             string
 	JellyfinItemID    string
 	Details           string
+	Media             *MediaInfo
 	Render            Render
 }
 
@@ -337,6 +338,25 @@ func (d *DB) CreateFromReport(ctx context.Context, r *NewIncident, decide Decide
 	return out.withSeqs(), nil
 }
 
+func (d *DB) MergeReport(ctx context.Context, id string, r *NewIncident) (Applied, error) {
+	var out Applied
+	err := runTx(ctx, d.write, func(ctx context.Context, tx *sql.Tx) error {
+		existing, err := scanIncident(tx.QueryRowContext(ctx, incidentQuery, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		out, err = mergeReport(ctx, tx, existing, r)
+		return err
+	})
+	if err != nil {
+		return Applied{}, err
+	}
+	return out.withSeqs(), nil
+}
+
 func mergeReport(ctx context.Context, tx *sql.Tx, existing *Incident, r *NewIncident) (Applied, error) {
 	id := existing.ID
 	events, effects, err := addReport(ctx, tx, id, r)
@@ -366,6 +386,11 @@ func addReport(ctx context.Context, tx *sql.Tx, id string, r *NewIncident) ([]*E
 		 VALUES (?, ?, ?, ?, ?)`, id, r.ReportedBy, r.Source, nullStr(r.ReporterDiscordID), now)
 	if err != nil {
 		return nil, nil, err
+	}
+	if r.Media != nil {
+		if _, err = tx.ExecContext(ctx, insertMediaIfMissingQuery, mediaArgs(id, *r.Media)...); err != nil {
+			return nil, nil, fmt.Errorf("record incident media: %w", err)
+		}
 	}
 	payload, err := json.Marshal(FoldedReport{
 		Reporter:       r.ReportedBy,

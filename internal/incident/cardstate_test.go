@@ -77,6 +77,7 @@ func newCardService(t *testing.T, notif incident.Notifier, logs *bytes.Buffer) (
 func cardIncident(t *testing.T, d *db.DB, status db.IncidentStatus, action string) *db.Incident {
 	t.Helper()
 	inc := &db.Incident{Status: db.StatusOpen, Source: "discord", What: "cant_play", Title: "The Boys"}
+	inc.Details = nextEpisodeDetails(t, d)
 	lifecycletest.Incident(t, d, inc)
 	if action != "" {
 		finding := agent.DiagnosticResult{RootCause: "bad release", EscalateAction: action}
