@@ -6,17 +6,15 @@ import (
 )
 
 func Title(p string) string {
-	for _, root := range []struct {
-		prefix string
-		skip   int
-	}{{"/mnt/decypharr/__all__/", 0}, {"/data/downloads/", 1}} {
-		rest, ok := strings.CutPrefix(p, root.prefix)
-		if !ok {
-			continue
+	if rest, ok := strings.CutPrefix(p, "/mnt/decypharr/__all__/"); ok {
+		if folder, _, nested := strings.Cut(rest, "/"); nested {
+			return folder
 		}
-		parts := strings.Split(rest, "/")
-		if len(parts) >= root.skip+2 {
-			return parts[root.skip]
+	}
+	if rest, ok := strings.CutPrefix(p, "/data/downloads/"); ok {
+		if category, inside, nested := strings.Cut(rest, "/"); nested {
+			name, _, _ := strings.Cut(inside, "/")
+			return name + " [" + category + "]"
 		}
 	}
 	return path.Base(p)
