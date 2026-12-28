@@ -150,3 +150,18 @@ func TestShutdownBudget_MatchesAgentBoundTest(t *testing.T) {
 		t.Errorf("shutdownBudget = %v: update shutdownBudgetMirror in internal/agent/registry_test.go", shutdownBudget)
 	}
 }
+
+func TestShutdown_LogsReadableDurations(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var r recorder
+		var logs bytes.Buffer
+		slow := step{name: "slow", run: within(func() { <-time.After(1500 * time.Millisecond) })}
+		shutdown(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)), r.plan([]step{slow}, nil))
+		for _, want := range []string{`"step":"slow","duration":"1.5s"`, `"total":"1.5s"`} {
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("logs miss %s:\n%s", want, logs.String())
+			}
+		}
+	})
+}

@@ -48,7 +48,7 @@ func shutdown(ctx context.Context, log *slog.Logger, p shutdownPlan) bool {
 	} else {
 		log.ErrorContext(ctx, "shutdown bound hit", "stragglers", stragglers)
 	}
-	log.InfoContext(ctx, "shutdown done", "total", time.Since(began), "clean", clean)
+	log.InfoContext(ctx, "shutdown done", "total", time.Since(began).Round(time.Microsecond).String(), "clean", clean)
 	return clean
 }
 
@@ -72,7 +72,7 @@ func waitAll(ctx context.Context, log *slog.Logger, steps []step) []string {
 func runStep(ctx context.Context, log *slog.Logger, st step) error {
 	began := time.Now()
 	err := st.run(ctx)
-	attrs := []any{"step", st.name, "duration", time.Since(began)}
+	attrs := []any{"step", st.name, "duration", time.Since(began).Round(time.Microsecond).String()}
 	if err != nil {
 		attrs = append(attrs, "error", err)
 	}
