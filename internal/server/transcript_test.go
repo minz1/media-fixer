@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	openai "github.com/sashabaranov/go-openai"
 
@@ -201,5 +202,42 @@ func TestL7_HighlightResetsOnNewRunWithoutLowRender(t *testing.T) {
 	round(2)
 	if runOf() == first {
 		t.Error("a new run keeps the old run id, so the highlight never resets")
+	}
+}
+
+func TestTranscriptPage_ShowsReporterFeedback(t *testing.T) {
+	t.Parallel()
+	srv, database := newDashboardTestServer(t)
+	ctx := t.Context()
+	inc := &db.Incident{
+		Status: db.StatusManualTestNeeded, Source: "discord", ReportedBy: "fixture", What: "cant_play", Title: "Lost",
+	}
+	lifecycletest.Incident(t, database, inc)
+	if err := database.AddReporter(ctx, inc.ID, "Sam", "discord", "90210"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 3, 4, 5, 6, 0, 0, time.UTC)
+	for _, p := range []string{
+		`{"user_id":"90210","verb":"works","at":"2026-03-04T05:06:00Z"}`,
+		`{"user_id":"555","verb":"broken"}`,
+	} {
+		if err := database.AppendEvents(ctx, &db.Event{
+			IncidentID: inc.ID, Kind: "reporter_feedback", Payload: []byte(p), At: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	body := do(t, srv, http.MethodGet, "/media/incidents/"+inc.ID+"/transcript", nil).Body.String()
+	for _, want := range []string{
+		"Sam clicked Works now · 2026-03-04 05:06 UTC",
+		"555 clicked Still broken · 2026-03-04 05:06 UTC",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("transcript page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "90210") {
+		t.Error("transcript page shows a raw Discord id for a known reporter")
 	}
 }

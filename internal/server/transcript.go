@@ -2,10 +2,13 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	openai "github.com/sashabaranov/go-openai"
 
@@ -182,6 +185,8 @@ func (s *Server) incidentTranscript(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	turns, _ := data["Transcript"].([]transcriptTurn)
+	data["Transcript"] = s.withReporterFeedback(r.Context(), id, turns)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = s.tmpl.t.ExecuteTemplate(w, "transcript_page", data)
 }
@@ -195,4 +200,47 @@ func diagnosticResultOrNil(finding any) *agent.DiagnosticResult {
 		return nil
 	}
 	return result
+}
+
+const kindReporterFeedback = "reporter_feedback"
+
+func (s *Server) withReporterFeedback(ctx context.Context, id string, turns []transcriptTurn) []transcriptTurn {
+	events, err := s.db.EventsByKinds(ctx, id, kindReporterFeedback)
+	if err != nil {
+		return turns
+	}
+	for _, ev := range events {
+		var p struct {
+			UserID string    `json:"user_id"`
+			Verb   string    `json:"verb"`
+			At     time.Time `json:"at"`
+		}
+		if json.Unmarshal(ev.Payload, &p) != nil {
+			continue
+		}
+		name, nameErr := s.db.ReporterNameByDiscordID(ctx, id, p.UserID)
+		if nameErr != nil {
+			name = p.UserID
+		}
+		at := p.At
+		if at.IsZero() {
+			at = ev.At
+		}
+		turns = append(turns, transcriptTurn{
+			Role: openai.ChatMessageRoleUser,
+			Content: fmt.Sprintf("%s clicked %s · %s UTC",
+				name, feedbackLabel(p.Verb), at.UTC().Format("2006-01-02 15:04")),
+		})
+	}
+	return turns
+}
+
+func feedbackLabel(verb string) string {
+	switch verb {
+	case "works":
+		return "Works now"
+	case "broken":
+		return "Still broken"
+	}
+	return verb
 }
