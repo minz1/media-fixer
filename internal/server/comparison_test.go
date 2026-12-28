@@ -2,7 +2,7 @@ package server_test
 
 import (
 	"net/http"
-	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -51,10 +51,7 @@ func previewPage(t *testing.T, plan any) (*server.Server, string, string) {
 	srv, database := newEscalationTestServer(t, &stubEscalationAgent{planResult: plan})
 	inc := newManualTestNeededIncidentWhat(t, database, agent.WhatAudio)
 	path := "/media/incidents/" + inc.ID
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
-		http.MethodGet, path+"/escalation-preview?v="+curV(t, database, inc.ID), nil,
-	))
+	rec := do(t, srv, http.MethodPost, path+"/escalation-preview", url.Values{"v": {curV(t, database, inc.ID)}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
 	}
@@ -63,7 +60,11 @@ func previewPage(t *testing.T, plan any) (*server.Server, string, string) {
 
 func TestAudioSwapPreview_ShowsWarningAndComparison(t *testing.T) {
 	t.Parallel()
-	srv, path, preview := previewPage(t, audioSwapPlan())
+	plan := audioSwapPlan()
+	plan.Files = []client.ReplaceFile{{ID: 1, Path: audioFile}}
+	plan.Scope = "episode"
+	plan.SkipBlocklist = true
+	srv, path, preview := previewPage(t, plan)
 	for where, body := range map[string]string{"preview": preview, "incident page": getBody(srv, path)} {
 		for _, want := range []string{
 			"Target file is readable", audioFile, `id="release-comparison"`, "wanted audio: en", "2 of 14",
@@ -71,6 +72,7 @@ func TestAudioSwapPreview_ShowsWarningAndComparison(t *testing.T) {
 			"Nyaa · Bluray-1080p", `class="delta-green">&#43;80<`, `class="delta-red">-30<`,
 			"Worse&lt;b&gt;", "same release as the current file", "Not an upgrade",
 			"Sonarr picks the release.", "Raw plan", "Approve &amp; Run",
+			"Deletes 1 file (episode), skips blocklisting, and starts a fresh search.",
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s misses %q:\n%s", where, want, body)

@@ -79,6 +79,17 @@ func (s *Server) stuckSettingsSave(w http.ResponseWriter, r *http.Request) {
 		s.renderStuckCard(r.Context(), w, "", "")
 		return
 	}
+	if field := r.FormValue("toggle_field"); field != "" {
+		s.stuckToggleField(w, r, field)
+		return
+	}
+	if wantFP := r.FormValue("settings_fp"); wantFP != "" {
+		cur, err := stuckqueue.LoadSettings(r.Context(), s.db)
+		if err == nil && settingsFP(cur) != wantFP {
+			s.renderStuckCard(r.Context(), w, "", msgSettingsConflict)
+			return
+		}
+	}
 	set, errs := parseStuckSettings(r)
 	notice := ""
 	if len(errs) == 0 {
@@ -92,6 +103,33 @@ func (s *Server) stuckSettingsSave(w http.ResponseWriter, r *http.Request) {
 	data := s.stuckCardData(res, running, set, errs, notice, "", "")
 	data["Failed"] = s.stuckFailedFor(r.Context())
 	s.writeStuckCard(w, data)
+}
+
+func (s *Server) stuckToggleField(w http.ResponseWriter, r *http.Request, field string) {
+	if field != fieldEnabled && field != "dry_run" {
+		http.Error(w, "invalid toggle field", http.StatusBadRequest)
+		return
+	}
+	cur, err := stuckqueue.LoadSettings(r.Context(), s.db)
+	if errors.Is(err, stuckqueue.ErrCorruptSettings) {
+		s.renderStuckCard(r.Context(), w, "", stuckSettingsUnreadable)
+		return
+	}
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	on := r.FormValue("toggle_value") == "1"
+	if field == fieldEnabled {
+		cur.Enabled = on
+	} else {
+		cur.DryRun = on
+	}
+	if err = stuckqueue.SaveSettings(r.Context(), s.db, cur); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.renderStuckCard(r.Context(), w, msgSaved, "")
 }
 
 func (s *Server) stuckRun(w http.ResponseWriter, r *http.Request) {
@@ -191,16 +229,17 @@ func (s *Server) stuckCardData(
 	notice, failure, unreadable string,
 ) map[string]any {
 	card := map[string]any{
-		tplKeyBaseURL: s.baseURL,
-		"Settings":    set,
-		"Errors":      errs,
-		tplKeyNotice:  notice,
-		tplKeyFailure: failure,
-		"Unreadable":  unreadable,
-		"Bounds":      stuckqueue.SettingBounds(),
-		"Defaults":    stuckqueue.DefaultSettings(),
-		"Running":     running,
-		"StartedAt":   s.stuck.StartedAt(),
+		tplKeyBaseURL:    s.baseURL,
+		"Settings":       set,
+		tplKeySettingsFP: settingsFP(set),
+		tplKeyErrors:     errs,
+		tplKeyNotice:     notice,
+		tplKeyFailure:    failure,
+		"Unreadable":     unreadable,
+		"Bounds":         stuckqueue.SettingBounds(),
+		"Defaults":       stuckqueue.DefaultSettings(),
+		"Running":        running,
+		"StartedAt":      s.stuck.StartedAt(),
 	}
 	if res == nil {
 		return card

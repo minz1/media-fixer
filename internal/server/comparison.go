@@ -45,6 +45,33 @@ func splitReplacePlan(plan any) (*client.ReplacePlan, *comparisonView) {
 	return nil, nil
 }
 
+func approvalConfirmText(rp *client.ReplacePlan) string {
+	if rp == nil || (rp.MediaType == "" && rp.Scope == "" && len(rp.Files) == 0 &&
+		!rp.SkipBlocklist && len(rp.GrabsToBlocklist) == 0) {
+		return "Run the approved recovery plan?"
+	}
+	files := fmt.Sprintf("%d files", len(rp.Files))
+	switch len(rp.Files) {
+	case 0:
+		files = "no existing files"
+	case 1:
+		files = "1 file"
+	}
+	if rp.Scope != "" {
+		files += " (" + rp.Scope + ")"
+	}
+	blocklist := "no prior grabs to blocklist"
+	switch {
+	case rp.SkipBlocklist:
+		blocklist = "skips blocklisting"
+	case len(rp.GrabsToBlocklist) == 1:
+		blocklist = "blocklists 1 grab"
+	case len(rp.GrabsToBlocklist) > 1:
+		blocklist = fmt.Sprintf("blocklists %d grabs", len(rp.GrabsToBlocklist))
+	}
+	return fmt.Sprintf("Deletes %s, %s, and starts a fresh search.", files, blocklist)
+}
+
 func newComparisonView(p *agent.AudioSwapPlan) *comparisonView {
 	c := p.Comparison
 	if c == nil {

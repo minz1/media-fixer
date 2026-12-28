@@ -22,7 +22,7 @@
           {{template "tabs" (dict "BaseURL" .BaseURL "Active" .Active)}}
         </div>
         <div class="topbar-right">
-          {{with discordConn}}{{if .Header}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+          <span id="topbar-discord-conn" class="cluster-sm">{{with discordConn}}{{if .Header}}{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}{{end}}{{end}}</span>
           {{if .Stream}}<span id="stream-status" class="status status-green"><span class="status-dot" aria-hidden="true"></span>live</span>{{end}}
           <span id="deferred-status" class="chip tone-yellow" hidden></span>
           {{template "pause_toggle" (dict "BaseURL" .BaseURL "Paused" .Paused)}}
@@ -133,7 +133,7 @@
 {{define "ts"}}{{with utc .}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Rel}}</time>{{else}}never{{end}}{{end}}
 
 {{template "page_top" (dict "Title" "Mendarr" "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done "Stream" true)}}
-      <div hx-sse:connect="{{.BaseURL}}/events" hx-swap="none"></div>
+      <div hx-sse:connect="{{.BaseURL}}/events{{with .WhatFilter}}?what={{.}}{{end}}" hx-swap="none"></div>
       {{if .Paused}}
       <div class="alert alert-warn" role="status">Autonomous actions paused. Incoming incidents queue until resumed.</div>
       {{end}}
@@ -267,6 +267,7 @@
           data-what="{{.What}}"
           data-title="{{.Title}}"
           data-show="{{showName .Title}}"
+          data-show-key="{{showGroupKey .}}"
           data-created="{{.CreatedAt.Unix}}"
           data-search="{{.Title}} {{.ID}} {{.What}} {{whatLabel .What}} {{(statusMeta .Status).Label}} {{.Source}}"
         >
@@ -499,7 +500,7 @@
         Recommended escalation: {{if eq .Finding.EscalateAction "remove_and_search"}}remove &amp; re-search{{else}}delete torrent &amp; re-add{{end}}
       </h2>
       <button
-        hx-get="{{.BaseURL}}/incidents/{{.Incident.ID}}/escalation-preview"
+        hx-post="{{.BaseURL}}/incidents/{{.Incident.ID}}/escalation-preview"
         hx-vals='{"v":"v{{.Owner.Version}}"}'
         hx-target="#escalation-preview"
         hx-swap="innerHTML"
@@ -733,7 +734,7 @@
     hx-post="{{.BaseURL}}/incidents/{{.IncidentID}}/approve-escalation"
     hx-swap="outerHTML"
     hx-target="body"
-    data-confirm="Deletes current file(s), blocklists release, and starts a fresh search."
+    data-confirm="{{or .ConfirmText "Run the approved recovery plan?"}}"
     hx-disable="find button[type=submit]"
     class="arm-form"
   >
@@ -749,8 +750,10 @@
       <div class="page-head">
         <h1 class="page-title">Health</h1>
         <div class="cluster">
-          {{with discordConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
-          {{with jellyfinConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+          <span id="health-live-badges" class="cluster">
+            {{with discordConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+            {{with jellyfinConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+          </span>
           {{if .HealthSnapshot}}
           <button
             hx-post="{{.BaseURL}}/health/refresh"
@@ -847,6 +850,11 @@
   </section>
   {{end}}
 </div>
+{{end}}
+
+{{define "health_refresh"}}{{template "health_status" .}}
+<span id="health-live-badges" hx-swap-oob="innerHTML">{{with discordConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}{{with jellyfinConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}</span>
+<span id="topbar-discord-conn" hx-swap-oob="innerHTML">{{with discordConn}}{{if .Header}}{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}{{end}}{{end}}</span>
 {{end}}
 
 {{define "selftest_error"}}
@@ -950,7 +958,7 @@
       </div>
 {{template "page_bottom"}}{{end}}
 
-{{define "proxy_switch"}}<label class="switch-label"><span>{{.Label}}</span><input type="checkbox" role="switch" class="switch" data-proxy="{{.Name}}" autocomplete="off"{{if .On}} checked{{end}}{{if .Locked}} disabled{{end}} /></label>{{end}}
+{{define "proxy_switch"}}<form hx-post="{{.URL}}" hx-target="{{.Target}}" hx-swap="outerHTML" hx-disable="find [data-proxy]" class="proxy-form"><input type="hidden" name="toggle_field" value="{{.Name}}" /><input type="hidden" name="toggle_value" value="{{if .On}}1{{else}}0{{end}}" /><label class="switch-label"><span>{{.Label}}</span><input type="checkbox" role="switch" class="switch" data-proxy="{{.Name}}" autocomplete="off"{{if .On}} checked{{end}}{{if .Locked}} disabled{{end}} /></label></form>{{end}}
 
 {{define "switch_row"}}<label class="switch-row"><span>{{.Label}}</span><input type="checkbox" role="switch" class="switch" name="{{.Name}}"{{if .On}} checked{{end}} /></label>{{end}}
 
@@ -980,8 +988,8 @@
     <div class="pane-head">
       <h2 class="pane-title">Stuck queue {{template "info" "Finished Sonarr/Radarr downloads that won't import. Leftovers for episodes you already have are removed from the queue; the rest wait here for you."}}</h2>
       <div class="cluster">
-        {{template "proxy_switch" (dict "Label" "Dry run" "Name" "dry_run" "On" .Settings.DryRun "Locked" $locked)}}
-        {{template "proxy_switch" (dict "Label" "Enabled" "Name" "enabled" "On" .Settings.Enabled "Locked" $locked)}}
+        {{template "proxy_switch" (dict "Label" "Dry run" "Name" "dry_run" "On" .Settings.DryRun "Locked" $locked "URL" (printf "%s/maintenance/stuck-queue/settings" .BaseURL) "Target" "#stuck-queue")}}
+        {{template "proxy_switch" (dict "Label" "Enabled" "Name" "enabled" "On" .Settings.Enabled "Locked" $locked "URL" (printf "%s/maintenance/stuck-queue/settings" .BaseURL) "Target" "#stuck-queue")}}
       </div>
     </div>
     <div class="pane-body">{{template "stuck_results" .}}</div>
@@ -990,6 +998,7 @@
     <form hx-post="{{.BaseURL}}/maintenance/stuck-queue/settings" hx-target="#stuck-queue" hx-swap="outerHTML"
       hx-disable="find button[type=submit]" class="settings-form" autocomplete="off"
       data-dirty-form="Stuck queue"{{if .Errors}} data-unsaved="1"{{end}}{{if .Unreadable}} data-needs-save="1"{{end}}>
+      <input type="hidden" name="settings_fp" value="{{.SettingsFP}}" />
       <h2 class="settings-title">Stuck queue</h2>
       <div class="settings-groups">
         <section>
@@ -1015,7 +1024,7 @@
 
 {{define "timers_card"}}
 <section id="incident-timers" class="pane maint-card" data-maint-card="timers">
-  {{template "notice" (dict "Ok" .Notice)}}
+  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
   {{if or .Unreadable .StateErr}}
   <div class="pane-body stack-sm">
     {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
@@ -1026,6 +1035,7 @@
     <form hx-post="{{.BaseURL}}/maintenance/incident-timers/settings" hx-target="#incident-timers" hx-swap="outerHTML"
       hx-disable="find button[type=submit]" class="settings-form" autocomplete="off"
       data-dirty-form="Incident timers"{{if .Errors}} data-unsaved="1"{{end}}{{if .Unreadable}} data-needs-save="1"{{end}}>
+      <input type="hidden" name="settings_fp" value="{{.SettingsFP}}" />
       <h2 class="settings-title">Incident timers {{template "info" "How long the incident pipeline waits, retries and tracks. A saved value applies the next time it is used."}}</h2>
       <div class="settings-groups">
         {{range .Groups}}
@@ -1160,7 +1170,7 @@
   <div class="view-overview">
     <div class="pane-head">
       <h2 class="pane-title">Pack sweep {{template "info" "Grabs season packs for Sonarr seasons with missing episodes, then searches the episodes still missing."}}</h2>
-      {{template "proxy_switch" (dict "Label" "Enabled" "Name" "enabled" "On" .Settings.Enabled "Locked" .Unreadable)}}
+      {{template "proxy_switch" (dict "Label" "Enabled" "Name" "enabled" "On" .Settings.Enabled "Locked" .Unreadable "URL" (printf "%s/maintenance/pack-sweep/settings" .BaseURL) "Target" "#pack-sweep")}}
     </div>
     <div class="pane-body stack">
       <div class="spread">
@@ -1324,6 +1334,7 @@
       autocomplete="off"
       data-dirty-form="Pack sweep"{{if .Errors}} data-unsaved="1"{{end}}{{if .Unreadable}} data-needs-save="1"{{end}}
     >
+      <input type="hidden" name="settings_fp" value="{{.SettingsFP}}" />
       <h2 class="settings-title">Pack sweep</h2>
       {{$ug := ""}}{{$ul := ""}}{{$us := ""}}
       {{with .Usage}}

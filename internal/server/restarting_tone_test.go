@@ -50,7 +50,10 @@ func TestServer_RestartingNoticeIsYellowOnPages(t *testing.T) {
 
 	wantRestartingTone(t, "incident page", getBody(srv, "/media/incidents/"+inc.ID+"?done=restarting"))
 	wantRestartingTone(t, "dashboard", getBody(srv, "/media/?done=restarting"))
-	wantRestartingTone(t, "preview", getBody(srv, "/media/incidents/"+inc.ID+"/escalation-preview"))
+	wantRestartingTone(
+		t, "preview",
+		do(t, srv, http.MethodPost, "/media/incidents/"+inc.ID+"/escalation-preview", nil).Body.String(),
+	)
 
 	req := httptest.NewRequest(http.MethodPost, "/media/pause", nil)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")

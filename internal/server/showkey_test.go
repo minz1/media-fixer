@@ -15,6 +15,8 @@ func TestShowName(t *testing.T) {
 		"Severance - Season 2 stuck":             "Severance",
 		"Doctor Who 2x05 skips":                  "Doctor Who",
 		"The Boys Episode 3":                     "The Boys",
+		"The.Boys.S01E03":                        "The Boys",
+		"The_Boys_S01E03":                        "The Boys",
 		"Dune: Part Two":                         "Dune: Part Two",
 		"Open Season":                            "Open Season",
 		"Four Season Hotel":                      "Four Season Hotel",

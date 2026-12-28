@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,9 +21,22 @@ const (
 	sweepRunsShown          = 10
 	sweepUnavailable        = "sweep unavailable (Sonarr not configured)"
 	sweepSettingsUnreadable = "Stored sweep settings couldn't be read; saving replaces them."
+	msgSettingsConflict     = "Settings changed in another tab; showing the latest values."
 	triggerManual           = "manual"
 	lookupRounding          = 100 * time.Millisecond
+	settingsFPBytes         = 8
 )
+
+func settingsFP(v any) string {
+	b, _ := json.Marshal(v)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:settingsFPBytes])
+}
+
+func sweepSettingsFP(set sweep.Settings) string {
+	set.ExcludedSeries = nil
+	return settingsFP(set)
+}
 
 type sweepStatus struct {
 	BaseURL  string
@@ -57,6 +73,21 @@ func (s *Server) sweepSettingsSave(w http.ResponseWriter, r *http.Request) {
 	if !s.sweepConfigured(w) {
 		return
 	}
+	if field := r.FormValue("toggle_field"); field != "" {
+		s.sweepToggleField(w, r, field)
+		return
+	}
+	if wantFP := r.FormValue("settings_fp"); wantFP != "" {
+		cur, unreadable, err := s.loadSweepSettings(r.Context())
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if unreadable == "" && sweepSettingsFP(cur) != wantFP {
+			s.renderSweepCard(r.Context(), w, cur, nil, "", msgSettingsConflict, false)
+			return
+		}
+	}
 	set, errs := parseSweepSettings(r)
 	notice := ""
 	if len(errs) == 0 {
@@ -67,6 +98,31 @@ func (s *Server) sweepSettingsSave(w http.ResponseWriter, r *http.Request) {
 		notice = msgSaved
 	}
 	s.renderSweepCard(r.Context(), w, set, errs, notice, "", false)
+}
+
+func (s *Server) sweepToggleField(w http.ResponseWriter, r *http.Request, field string) {
+	if field != fieldEnabled {
+		http.Error(w, "invalid toggle field", http.StatusBadRequest)
+		return
+	}
+	cur, unreadable, err := s.loadSweepSettings(r.Context())
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if unreadable != "" {
+		card := s.sweepCard(r.Context(), cur, nil, "", unreadable, false)
+		card["Unreadable"] = unreadable
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = s.tmpl.t.ExecuteTemplate(w, "sweep_card", card)
+		return
+	}
+	cur.Enabled = r.FormValue("toggle_value") == "1"
+	if err = s.sweep.Save(r.Context(), cur, time.Now()); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.renderSweepCard(r.Context(), w, cur, nil, msgSaved, "", false)
 }
 
 func (s *Server) sweepRun(w http.ResponseWriter, r *http.Request) {
@@ -149,13 +205,14 @@ func (s *Server) sweepCard(
 	ctx context.Context, set sweep.Settings, errs map[string]string, notice, failure string, started bool,
 ) map[string]any {
 	card := map[string]any{
-		tplKeyBaseURL: s.baseURL,
-		"Settings":    set,
-		"Defaults":    sweep.DefaultSettings(),
-		"Errors":      errs,
-		tplKeyNotice:  notice,
-		tplKeyFailure: failure,
-		"Status":      s.sweepStatus(ctx, started),
+		tplKeyBaseURL:    s.baseURL,
+		"Settings":       set,
+		tplKeySettingsFP: sweepSettingsFP(set),
+		"Defaults":       sweep.DefaultSettings(),
+		tplKeyErrors:     errs,
+		tplKeyNotice:     notice,
+		tplKeyFailure:    failure,
+		"Status":         s.sweepStatus(ctx, started),
 	}
 	sonarr := s.sweep.Runner().Sonarr
 	stored, _ := sweep.LoadSettings(ctx, s.db)

@@ -95,8 +95,9 @@ func (s *Server) dashboardEvents(w http.ResponseWriter, r *http.Request) {
 	ch, unsubscribe := s.journal.SubscribeAll()
 	defer unsubscribe()
 
+	whatFilter := r.URL.Query().Get("what")
 	render := func() {
-		incidents, err := s.db.ListIncidents(ctx, "", dashboardPageSize, 0)
+		incidents, err := s.db.ListWorkbenchIncidents(ctx, whatFilter, dashboardPageSize)
 		if err != nil {
 			return
 		}

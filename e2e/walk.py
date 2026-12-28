@@ -7,10 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
-from shots import BASE, PAGES, SCHEMES, SEED, VIEWPORTS
+from shots import BASE, PAGES, SCHEMES, SEED, STATE, VIEWPORTS
 
 SONARR = f"http://127.0.0.1:{os.environ.get('E2E_SONARR_PORT', '18989')}"
-SHOTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "shots")
+SHOTS = os.path.join(STATE, "shots")
 os.makedirs(SHOTS, exist_ok=True)
 
 EXPECT = {
@@ -175,7 +175,15 @@ def maintenance_views(pg):
     check(pg.locator("#timer-min_age_hours").is_visible(), "Discard did not open the other section")
     check(grabs.input_value() == before, "Discard kept the change")
 
-    pg.click("[data-maint-view=overview]")
+    # Dirty settings also guard leaving Maintenance via top-level links.
+    min_age = pg.locator("#timer-min_age_hours")
+    min_age.fill("5")
+    pg.locator(".tabs .tab", has_text="Health").click()
+    check(guard.is_visible() and "Stuck queue" in guard.inner_text(), "leaving Maintenance via tab link bypassed dirty guard")
+    pg.click("[data-guard=discard]")
+    pg.wait_for_url("**/health")
+    pg.goto(BASE + "/maintenance", wait_until="load")
+
     dry = pg.locator("#stuck-queue [data-proxy=dry_run]")
     was = dry.is_checked()
     pg.route("**/stuck-queue/settings", lambda r: r.abort())
@@ -193,6 +201,7 @@ def maintenance_views(pg):
 
 def health(pg):
     pg.goto(BASE + "/health", wait_until="load")
+    pg.evaluate("document.getElementById('health-status').dataset.beforeRefresh = '1'")
     held = []
     pg.route("**/health/refresh", lambda r: held.append(r))
     btn = pg.locator("button[hx-post$='/health/refresh']")
@@ -204,12 +213,21 @@ def health(pg):
     check(got.value.status == 200, f"health refresh: HTTP {got.value.status}")
     pg.wait_for_function("!document.querySelector(\"button[hx-post$='/health/refresh']\").disabled")
     pg.unroute("**/health/refresh")
+    check(
+        pg.evaluate("!document.getElementById('health-status').dataset.beforeRefresh"),
+        "health refresh did not replace #health-status",
+    )
     check(pg.locator("#health-status").count() == 1, "health refresh lost or doubled #health-status")
     check(pg.locator("#health-status .cap").count() == 7, "health page does not list 7 capabilities")
     check(pg.locator("#health-status tbody tr").count() == 9, "health page does not list 9 services")
     check(not pg.locator("form[hx-post$='/selftest/run']").is_visible(), "the deep check is open by default")
     pg.click("summary:has-text('Deep tool check')")
     check(pg.locator("form[hx-post$='/selftest/run'] .switch").is_visible(), "the deep check has no writes switch")
+    # Tooltips must not inject inline style attributes.
+    info = pg.locator(".info[data-tip]").first
+    if info.count() > 0:
+        info.hover()
+        check(pg.evaluate("document.querySelectorAll('[style]').length === 0"), "hovering .info injected inline style")
     for msg in layout(pg, "deep check"):
         check(False, msg)
 
@@ -327,6 +345,19 @@ def interactions(br):
 
     import_and_grab(br)
 
+    pg.goto(BASE + PAGES["incident-audio"], wait_until="load")
+    approves = []
+    pg.route("**/approve-escalation", lambda r: (approves.append(r.request.method), r.fulfill(status=204, body="")))
+    approve_btn = pg.locator("button", has_text="Approve & Run")
+    approve_btn.click()
+    pg.wait_for_timeout(200)
+    check("is-armed" in (approve_btn.get_attribute("class") or ""), "first click did not arm Audio Approve & Run")
+    check(len(approves) == 0, f"arming click sent {len(approves)} approve requests")
+    approve_btn.click()
+    pg.wait_for_timeout(200)
+    check(approves == ["POST"], f"confirm click requests = {approves}, want ['POST']")
+    pg.unroute("**/approve-escalation")
+
     pg.goto(BASE + "/", wait_until="load")
     pg.locator("a", has_text="NOVA S01E01").first.click()
     pg.wait_for_load_state("load")
@@ -379,6 +410,7 @@ def open_states(pg, scheme, tag):
     pg.click("[data-maint-view=overview]")
     pg.wait_for_selector("#maint-guard", state="visible")
     look("unsaved-confirm")
+    pg.click("[data-guard=discard]")
     pg.goto(BASE + "/health", wait_until="load")
     pg.click("summary:has-text('Deep tool check')")
     look("deep-check")

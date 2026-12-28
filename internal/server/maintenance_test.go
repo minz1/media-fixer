@@ -656,7 +656,9 @@ func TestSweepCard_ConfirmLeftToday(t *testing.T) {
 }
 
 var (
-	formRe  = regexp.MustCompile(`(?s)<form[^>]*` + regexp.QuoteMeta(sweepSettingsPath) + `.*?</form>`)
+	formRe = regexp.MustCompile(
+		`(?s)<form[^>]*` + regexp.QuoteMeta(sweepSettingsPath) + `[^>]*class="settings-form".*?</form>`,
+	)
 	fieldRe = regexp.MustCompile(`<(?:input|select)\b[^>]*>`)
 )
 
@@ -714,8 +716,8 @@ func TestSweepCard_FormRoundTrip(t *testing.T) {
 	post := browserForm(form)
 
 	read := []string{
-		"enabled", "anime", "interval_hours", "min_missing", "max_grabs", "max_lookups", "max_searches",
-		"backoff_base_hours", "backoff_max_days", "burst_failures", "stuck_after", "digest_hour_utc",
+		"settings_fp", "enabled", "anime", "interval_hours", "min_missing", "max_grabs", "max_lookups",
+		"max_searches", "backoff_base_hours", "backoff_max_days", "burst_failures", "stuck_after", "digest_hour_utc",
 	}
 	var rendered []string
 	for k := range post {

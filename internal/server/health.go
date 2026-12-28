@@ -14,7 +14,7 @@ import (
 	"github.com/minz1/mendarr/internal/livecheck"
 )
 
-const healthFragmentName = "health_status"
+const healthRefreshName = "health_refresh"
 
 type healthSummary struct {
 	Healthy   int
@@ -67,9 +67,22 @@ func (s *Server) incidentDegraded(ctx context.Context, id string) *degradedView 
 		return nil
 	}
 	view := &degradedView{At: h.CapturedAt}
-	if err = json.Unmarshal(h.Degraded, &view.Services); err != nil {
+	var raw []livecheck.DegradedService
+	if err = json.Unmarshal(h.Degraded, &raw); err != nil {
 		s.log.WarnContext(ctx, "decode incident health", "incident", id, "error", err)
 		return nil
+	}
+	for _, svc := range raw {
+		if svc.Name == "" {
+			continue
+		}
+		if svc.Status != livecheck.ServiceDegraded && svc.Status != livecheck.ServiceOffline {
+			continue
+		}
+		if svc.Label == "" {
+			svc.Label = svc.Name
+		}
+		view.Services = append(view.Services, svc)
 	}
 	if len(view.Services) == 0 {
 		return nil
@@ -139,7 +152,7 @@ func (s *Server) healthRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.t.ExecuteTemplate(w, healthFragmentName, snap)
+	_ = s.tmpl.t.ExecuteTemplate(w, healthRefreshName, snap)
 }
 
 func (s *Server) healthError(w http.ResponseWriter, r *http.Request, msg string) {

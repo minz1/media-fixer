@@ -21,6 +21,16 @@ type timersGroup struct {
 }
 
 func (s *Server) timersSettingsSave(w http.ResponseWriter, r *http.Request) {
+	if wantFP := r.FormValue("settings_fp"); wantFP != "" {
+		cur, err := incident.LoadTimers(r.Context(), s.db)
+		if err == nil && settingsFP(cur) != wantFP {
+			card := s.timersCard(cur, nil, "", "", "")
+			card[tplKeyFailure] = msgSettingsConflict
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_ = s.tmpl.t.ExecuteTemplate(w, "timers_card", card)
+			return
+		}
+	}
 	t, errs := parseTimers(r)
 	notice := ""
 	if len(errs) == 0 {
@@ -60,11 +70,13 @@ func (s *Server) timersCard(
 		})
 	}
 	return map[string]any{
-		tplKeyBaseURL: s.baseURL,
-		"Groups":      groups,
-		tplKeyNotice:  notice,
-		"Unreadable":  unreadable,
-		"StateErr":    failure,
+		tplKeyBaseURL:    s.baseURL,
+		"Groups":         groups,
+		tplKeyErrors:     errs,
+		tplKeySettingsFP: settingsFP(t),
+		tplKeyNotice:     notice,
+		"Unreadable":     unreadable,
+		"StateErr":       failure,
 	}
 }
 

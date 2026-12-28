@@ -1,18 +1,49 @@
 package server
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/minz1/mendarr/internal/db"
 )
+
+func showGroupKey(inc *db.Incident) string {
+	if inc == nil {
+		return ""
+	}
+	if inc.Media != nil && inc.Media.TmdbID > 0 && inc.Media.MediaType != "" {
+		return fmt.Sprintf("tmdb:%s:%d", inc.Media.MediaType, inc.Media.TmdbID)
+	}
+	return strings.ToLower(showName(inc.Title))
+}
 
 func showName(title string) string {
 	words := strings.Fields(title)
-	for i, w := range words {
-		if i > 0 && startsEpisode(words[i:], w) {
-			return strings.TrimRight(strings.Join(words[:i], " "), " -–—:·,(")
+	if name, ok := trimAtEpisode(words); ok {
+		return name
+	}
+	if sepWords := splitSeparators(title); len(sepWords) > len(words) {
+		if name, ok := trimAtEpisode(sepWords); ok {
+			return name
 		}
 	}
 	return strings.Join(words, " ")
+}
+
+func trimAtEpisode(words []string) (string, bool) {
+	for i, w := range words {
+		if i > 0 && startsEpisode(words[i:], w) {
+			return strings.TrimRight(strings.Join(words[:i], " "), " -–—:·,("), true
+		}
+	}
+	return "", false
+}
+
+func splitSeparators(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '.' || r == '_'
+	})
 }
 
 func startsEpisode(rest []string, word string) bool {

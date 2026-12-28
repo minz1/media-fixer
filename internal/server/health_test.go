@@ -105,7 +105,11 @@ func TestHealthRefresh_ReturnsTheNewReading(t *testing.T) {
 		t.Fatalf("status %d, refreshes %d", rec.Code, stub.refreshes.Load())
 	}
 	body := rec.Body.String()
-	mustContain(t, body, `id="health-status"`, "status-green")
+	mustContain(
+		t, body, `id="health-status"`, "status-green",
+		`id="health-live-badges" hx-swap-oob="innerHTML"`,
+		`id="topbar-discord-conn" hx-swap-oob="innerHTML"`,
+	)
 	if strings.Contains(body, "<html") {
 		t.Errorf("refresh returned a whole page")
 	}

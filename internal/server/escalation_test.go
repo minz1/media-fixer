@@ -200,8 +200,10 @@ func TestEscalationPreview_Success(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	resp, err := ts.Client().
-		Get(ts.URL + "/media/incidents/" + inc.ID + "/escalation-preview?v=" + curV(t, database, inc.ID))
+	resp, err := ts.Client().PostForm(
+		ts.URL+"/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +215,21 @@ func TestEscalationPreview_Success(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "would_delete") {
 		t.Errorf("preview body missing plan content: %s", body)
+	}
+}
+
+func TestEscalationPreview_RejectsGET(t *testing.T) {
+	t.Parallel()
+	ag := &stubEscalationAgent{planResult: map[string]any{"would_delete": []string{"ep01.mkv"}}}
+	srv, database := newEscalationTestServer(t, ag)
+	inc := newManualTestNeededIncident(t, database)
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodGet, "/media/incidents/"+inc.ID+"/escalation-preview?v="+curV(t, database, inc.ID), nil,
+	))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET preview status = %d, want 405", rec.Code)
 	}
 }
 
@@ -229,8 +246,10 @@ func TestEscalationPreview_NoFinding(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	resp, err := ts.Client().
-		Get(ts.URL + "/media/incidents/" + inc.ID + "/escalation-preview?v=" + curV(t, database, inc.ID))
+	resp, err := ts.Client().PostForm(
+		ts.URL+"/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +279,10 @@ func TestApproveEscalation_Success(t *testing.T) {
 	defer ts.Close()
 
 	// Approval executes the stored preview, so take one first.
-	previewResp, err := ts.Client().
-		Get(ts.URL + "/media/incidents/" + inc.ID + "/escalation-preview?v=" + curV(t, database, inc.ID))
+	previewResp, err := ts.Client().PostForm(
+		ts.URL+"/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,8 +327,10 @@ func TestApproveEscalation_RunFails(t *testing.T) {
 
 	// Approval now requires a stored preview, so take one first — this test
 	// is about the run failing, not about the missing-plan guard.
-	previewResp, err := ts.Client().
-		Get(ts.URL + "/media/incidents/" + inc.ID + "/escalation-preview?v=" + curV(t, database, inc.ID))
+	previewResp, err := ts.Client().PostForm(
+		ts.URL+"/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,8 +407,10 @@ func TestApproveEscalation_RunsThePreviewedPlan(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	previewResp, err := ts.Client().
-		Get(ts.URL + "/media/incidents/" + inc.ID + "/escalation-preview?v=" + curV(t, database, inc.ID))
+	previewResp, err := ts.Client().PostForm(
+		ts.URL+"/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,10 +444,10 @@ func TestApproveEscalation_SurvivesCancelledRequest(t *testing.T) {
 	srv, database := newEscalationTestServer(t, ag)
 	inc := newManualTestNeededIncident(t, database)
 
-	preview := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(preview, httptest.NewRequest(
-		http.MethodGet, "/media/incidents/"+inc.ID+"/escalation-preview?v="+curV(t, database, inc.ID), nil,
-	))
+	preview := do(
+		t, srv, http.MethodPost, "/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if preview.Code != http.StatusOK {
 		t.Fatalf("preview status = %d", preview.Code)
 	}
@@ -452,10 +477,10 @@ func TestEscalationPreview_RendersApproveWithPlanFP(t *testing.T) {
 	srv, database := newEscalationTestServer(t, ag)
 	inc := newManualTestNeededIncident(t, database)
 
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
-		http.MethodGet, "/media/incidents/"+inc.ID+"/escalation-preview?v="+curV(t, database, inc.ID), nil,
-	))
+	rec := do(
+		t, srv, http.MethodPost, "/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	body := rec.Body.String()
 	for _, want := range []string{
 		"/media/incidents/" + inc.ID + "/approve-escalation", "data-confirm=", `name="plan_fp"`,
@@ -491,8 +516,10 @@ func TestApproveEscalation_MissingPlanFPRefused(t *testing.T) {
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
-	previewResp, err := ts.Client().
-		Get(ts.URL + "/media/incidents/" + inc.ID + "/escalation-preview?v=" + curV(t, database, inc.ID))
+	previewResp, err := ts.Client().PostForm(
+		ts.URL+"/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,10 +564,10 @@ func TestEscalationPreview_StuckReadNotProbed(t *testing.T) {
 	srv, database := newEscalationTestServer(t, ag)
 	inc := newManualTestNeededIncidentWhat(t, database, agent.WhatStuckRead)
 
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
-		http.MethodGet, "/media/incidents/"+inc.ID+"/escalation-preview?v="+curV(t, database, inc.ID), nil,
-	))
+	rec := do(
+		t, srv, http.MethodPost, "/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	body := rec.Body.String()
 	if !strings.Contains(body, "Not probed: reading a stuck file would hang") ||
 		strings.Contains(body, "no media-agent configured") {
@@ -599,8 +626,10 @@ func assertPreviewSurvivesStreamFrame(t *testing.T, plan any, mustShow string) {
 	if _, ok := nextSSE(t, events, sseEventDeadline); !ok {
 		t.Fatal("no first stream frame")
 	}
-	previewResp, err := ts.Client().
-		Get(ts.URL + "/media/incidents/" + inc.ID + "/escalation-preview?v=" + curV(t, database, inc.ID))
+	previewResp, err := ts.Client().PostForm(
+		ts.URL+"/media/incidents/"+inc.ID+"/escalation-preview",
+		url.Values{"v": {curV(t, database, inc.ID)}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

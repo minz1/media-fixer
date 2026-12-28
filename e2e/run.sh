@@ -4,11 +4,15 @@ set -euo pipefail
 mode=${1:?usage: run.sh walk | shots <outdir>}
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
-state=$here/state
 export E2E_PORT=${E2E_PORT:-18080}
 export E2E_SONARR_PORT=${E2E_SONARR_PORT:-18989}
 export E2E_RADARR_PORT=${E2E_RADARR_PORT:-18878}
 cd "$root"
+
+if [[ "$E2E_PORT" == "$E2E_SONARR_PORT" || "$E2E_PORT" == "$E2E_RADARR_PORT" || "$E2E_SONARR_PORT" == "$E2E_RADARR_PORT" ]]; then
+	echo "E2E_PORT, E2E_SONARR_PORT and E2E_RADARR_PORT must be distinct" >&2
+	exit 1
+fi
 
 for port in "$E2E_PORT" "$E2E_SONARR_PORT" "$E2E_RADARR_PORT"; do
 	if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
@@ -17,12 +21,16 @@ for port in "$E2E_PORT" "$E2E_SONARR_PORT" "$E2E_RADARR_PORT"; do
 	fi
 done
 
-rm -rf "$state"
-mkdir -p "$state"
+state=$(mktemp -d "${TMPDIR:-/tmp}/mendarr-e2e.XXXXXX")
+export E2E_STATE_DIR=$state
 
 pids=()
 cleanup() {
-	((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null || true
+	if ((${#pids[@]})); then
+		kill "${pids[@]}" 2>/dev/null || true
+		wait "${pids[@]}" 2>/dev/null || true
+	fi
+	rm -rf "$state"
 }
 trap cleanup EXIT
 
@@ -53,17 +61,33 @@ go run ./e2e/seed -db "$state/mf.db" >"$state/seed.json"
 
 fixtures=$root/internal/sweep/testdata
 python3 -I "$here/fakearr.py" "$E2E_SONARR_PORT" sonarr "$fixtures" 2>"$state/sonarr.log" &
-pids+=($!)
+sonarr_pid=$!
+pids+=("$sonarr_pid")
 python3 -I "$here/fakearr.py" "$E2E_RADARR_PORT" radarr "$fixtures" 2>"$state/radarr.log" &
-pids+=($!)
-"$state/mendarr" -config "$state/config.toml" >"$state/server.log" 2>&1 &
-pids+=($!)
+radarr_pid=$!
+pids+=("$radarr_pid")
 
-for _ in $(seq 100); do
-	curl -fs -o /dev/null http://127.0.0.1:$E2E_PORT/media/ && break
-	sleep 0.2
-done
-curl -fs -o /dev/null http://127.0.0.1:$E2E_PORT/media/ || { echo "server did not start" >&2; exit 1; }
+wait_http() {
+	local url=$1 pid=$2 name=$3
+	for _ in $(seq 100); do
+		curl -fs -o /dev/null "$url" && return 0
+		if ! kill -0 "$pid" 2>/dev/null; then
+			echo "$name exited before becoming ready" >&2
+			return 1
+		fi
+		sleep 0.2
+	done
+	echo "$name did not start ($url)" >&2
+	return 1
+}
+
+wait_http "http://127.0.0.1:$E2E_SONARR_PORT/_writes" "$sonarr_pid" "fake sonarr"
+wait_http "http://127.0.0.1:$E2E_RADARR_PORT/_writes" "$radarr_pid" "fake radarr"
+
+"$state/mendarr" -config "$state/config.toml" >"$state/server.log" 2>&1 &
+server_pid=$!
+pids+=("$server_pid")
+wait_http "http://127.0.0.1:$E2E_PORT/media/" "$server_pid" "mendarr"
 
 # Seeded after startup recovery, which would rerun an investigating row against the dead fake LLM.
 go run ./e2e/seed -db "$state/mf.db" -late >"$state/seed-late.json"

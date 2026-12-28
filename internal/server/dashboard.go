@@ -38,18 +38,21 @@ const (
 
 // tplKeyBaseURL is the template data key every page passes s.baseURL under.
 const (
-	tplKeyBaseURL  = "BaseURL"
-	tplKeyNotice   = "Notice"
-	tplKeyFailure  = "Failure"
-	tplKeyPaused   = "Paused"
-	msgSaved       = "Saved."
-	msgWholeNumber = "must be a whole number"
-	doneRestarting = "restarting"
-	doneStale      = "stale"
-	doneRefused    = "refused-"
-	doneNote       = "note-"
-	refusedPrefix  = "Refused: "
-	staleNotice    = refusedPrefix + "this changed, look again."
+	tplKeyBaseURL    = "BaseURL"
+	tplKeyNotice     = "Notice"
+	tplKeyFailure    = "Failure"
+	tplKeyErrors     = "Errors"
+	tplKeySettingsFP = "SettingsFP"
+	fieldEnabled     = "enabled"
+	tplKeyPaused     = "Paused"
+	msgSaved         = "Saved."
+	msgWholeNumber   = "must be a whole number"
+	doneRestarting   = "restarting"
+	doneStale        = "stale"
+	doneRefused      = "refused-"
+	doneNote         = "note-"
+	refusedPrefix    = "Refused: "
+	staleNotice      = refusedPrefix + "this changed, look again."
 )
 
 type refusalNoticeRow struct {
@@ -174,6 +177,7 @@ func buildDashboardTemplate(discordConn, jellyfinConn func() connView) (*dashboa
 		"checkTone":      checkTone,
 		"healthTone":     healthTone,
 		"showName":       showName,
+		"showGroupKey":   showGroupKey,
 		"sweepMeta":      sweepMeta,
 		"season":         seasonLabel,
 		"ms":             lookupDuration,
@@ -462,7 +466,8 @@ func (s *Server) redirectIncident(w http.ResponseWriter, r *http.Request, id, do
 }
 
 func (s *Server) dashboardIndex(w http.ResponseWriter, r *http.Request) {
-	incidents, err := s.db.ListIncidents(r.Context(), "", dashboardPageSize, 0)
+	whatFilter := r.URL.Query().Get("what")
+	incidents, err := s.db.ListWorkbenchIncidents(r.Context(), whatFilter, dashboardPageSize)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -471,6 +476,7 @@ func (s *Server) dashboardIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	data := map[string]any{
 		"Incidents":   incidents,
+		"WhatFilter":  whatFilter,
 		tplKeyPaused:  s.isPaused(r.Context()),
 		tplKeyBaseURL: s.baseURL,
 		"Health":      s.healthSummary(),
@@ -637,6 +643,9 @@ func replacePlanFields(plan any, what string, data map[string]any) {
 	rp, comparison := splitReplacePlan(plan)
 	if comparison != nil {
 		data["Comparison"] = comparison
+	}
+	if rp != nil {
+		data["ConfirmText"] = approvalConfirmText(rp)
 	}
 	if rp == nil || rp.Readability == nil {
 		return

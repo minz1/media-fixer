@@ -322,6 +322,56 @@ func (d *DB) ListIncidents(ctx context.Context, statusFilter string, limit, offs
 	return out, nil
 }
 
+// ListWorkbenchIncidents returns all non-settled incidents plus up to
+// settledLimit of the most recent settled incidents, ordered newest-first.
+// When whatFilter is non-empty, both halves are filtered by what before
+// applying settledLimit.
+func (d *DB) ListWorkbenchIncidents(ctx context.Context, whatFilter string, settledLimit int) ([]*Incident, error) {
+	const cols = `id, created_at, updated_at, status, source, reported_by, what, title,
+	             COALESCE(jellyfin_item_id,''), COALESCE(details,''),
+	             COALESCE(finding,''), COALESCE(recommended_actions,''),
+	             action_count, autonomous_locked, version, generation, parked, COALESCE(reason, ''), stuck_read_reran`
+	var (
+		q    string
+		args []any
+	)
+	if whatFilter != "" {
+		q = `SELECT ` + cols + ` FROM incidents
+		     WHERE (status NOT IN (?, ?) AND what = ?)
+		        OR id IN (
+		            SELECT id FROM incidents WHERE status IN (?, ?) AND what = ?
+		            ORDER BY created_at DESC LIMIT ?
+		        )
+		     ORDER BY created_at DESC`
+		args = []any{
+			StatusResolved,
+			StatusAgentFixed,
+			whatFilter,
+			StatusResolved,
+			StatusAgentFixed,
+			whatFilter,
+			settledLimit,
+		}
+	} else {
+		q = `SELECT ` + cols + ` FROM incidents
+		     WHERE status NOT IN (?, ?)
+		        OR id IN (
+		            SELECT id FROM incidents WHERE status IN (?, ?)
+		            ORDER BY created_at DESC LIMIT ?
+		        )
+		     ORDER BY created_at DESC`
+		args = []any{StatusResolved, StatusAgentFixed, StatusResolved, StatusAgentFixed, settledLimit}
+	}
+	out, err := queryIncidents(ctx, d.read, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err = attachMedia(ctx, d.read, out...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func queryIncidents(ctx context.Context, q rowsQuerier, query string, args ...any) ([]*Incident, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {

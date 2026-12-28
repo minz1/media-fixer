@@ -187,7 +187,7 @@ func New(
 		r.Post("/incidents/{id}/resume", s.actionResumeOperation)
 		r.Post("/incidents/{id}/keep-searching", s.actionKeepSearching)
 		r.Post("/incidents/{id}/unlock", s.actionUnlock)
-		r.Get("/incidents/{id}/escalation-preview", s.escalationPreview)
+		r.Post("/incidents/{id}/escalation-preview", s.escalationPreview)
 		r.Post("/incidents/{id}/approve-escalation", s.approveEscalation)
 		r.Get("/health", s.healthIndex)
 		r.Post("/health/refresh", s.healthRefresh)

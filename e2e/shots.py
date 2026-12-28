@@ -7,8 +7,9 @@ from playwright.sync_api import sync_playwright
 
 BASE = f"http://127.0.0.1:{os.environ.get('E2E_PORT', '18080')}/media"
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEED = json.load(open(os.path.join(HERE, "state", "seed.json")))
-SEED_LATE = json.load(open(os.path.join(HERE, "state", "seed-late.json")))
+STATE = os.environ.get("E2E_STATE_DIR", os.path.join(HERE, "state"))
+SEED = json.load(open(os.path.join(STATE, "seed.json")))
+SEED_LATE = json.load(open(os.path.join(STATE, "seed-late.json")))
 IDS = {**SEED["ids"], **SEED_LATE["ids"]}
 SEED["statuses"] = {**SEED["statuses"], **SEED_LATE["statuses"]}
 

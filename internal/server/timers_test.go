@@ -42,8 +42,11 @@ func TestTimersCard_FormRoundTrip(t *testing.T) {
 
 	var tm incident.Timers
 	fields := tm.Fields()
-	if len(post) != len(fields) {
-		t.Errorf("form has %d inputs, want %d: %v", len(post), len(fields), post)
+	if post.Get("settings_fp") == "" {
+		t.Error("form missing hidden settings_fp input")
+	}
+	if len(post) != len(fields)+1 {
+		t.Errorf("form has %d inputs, want %d (+ settings_fp): %v", len(post), len(fields)+1, post)
 	}
 	for _, f := range fields {
 		if _, ok := post[f.Name]; !ok {
