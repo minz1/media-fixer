@@ -466,6 +466,8 @@ func TestA6_ThreeListsOneRegistry(t *testing.T) {
 		"restart_jellyfin":        agent.LiveTierDisruptive,
 		"jellyfin_library_scan":   agent.LiveTierDisruptive,
 		"arr_remove_and_search":   agent.LiveTierPreview,
+		"compare_releases":        agent.LiveTierRead,
+		"jellyfin_refresh_item":   agent.LiveTierWrite,
 	}
 	for name, want := range wantTier {
 		got, ok := agent.LiveTierOf(name)
@@ -476,7 +478,7 @@ func TestA6_ThreeListsOneRegistry(t *testing.T) {
 	if _, ok := agent.LiveTierOf("complete_diagnosis"); ok {
 		t.Error("complete_diagnosis must have no live tier")
 	}
-	excluded := []string{"complete_diagnosis", "compare_releases", "jellyfin_refresh_item"}
+	excluded := []string{"complete_diagnosis"}
 	for _, name := range excluded {
 		if !agent.ExcludedFromLiveCheck(name) {
 			t.Errorf("%s must be excluded from the live check", name)

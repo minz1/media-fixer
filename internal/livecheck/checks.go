@@ -134,6 +134,8 @@ func checkDefs() map[string]checkDef {
 		"restart_jellyfin":        {run: checkRestartJellyfin},
 		"jellyfin_library_scan":   {run: checkJellyfinLibraryScan},
 		"arr_remove_and_search":   {run: checkArrRemoveAndSearch, fixtures: fixSonarr | fixRadarr},
+		"compare_releases":        {run: checkCompareReleases, fixtures: fixSonarr | fixRadarr},
+		"jellyfin_refresh_item":   {run: checkRefreshItem, fixtures: fixJellyfinPlayback},
 	}
 }
 
@@ -296,7 +298,7 @@ func arrMediaStatusArgs(fx *Fixtures) (map[string]any, string, bool) {
 	case fx.SeriesTitle != "":
 		return map[string]any{argMediaType: "tv", argTitle: fx.SeriesTitle}, "", true
 	case fx.MovieTitle != "":
-		return map[string]any{argMediaType: "movie", argTitle: fx.MovieTitle}, "", true
+		return map[string]any{argMediaType: client.ReplaceMediaMovie, argTitle: fx.MovieTitle}, "", true
 	default:
 		return nil, noMediaTitleReason, false
 	}
@@ -320,7 +322,52 @@ func checkArrGrabHistory(ctx context.Context, disp *agent.Dispatcher, fx *Fixtur
 	return classify(result, err)
 }
 
+func compareReleasesArgs(fx *Fixtures) (map[string]any, bool) {
+	switch {
+	case fx.MovieTitle != "":
+		return map[string]any{argMediaType: client.ReplaceMediaMovie, argTitle: fx.MovieTitle}, true
+	case fx.SeriesTitle != "":
+		return map[string]any{
+			argMediaType: "tv", argTitle: fx.SeriesTitle, "season": float64(1), "episode": float64(1),
+		}, true
+	}
+	return nil, false
+}
+
+func checkCompareReleases(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures, _ Options) Result {
+	args, ok := compareReleasesArgs(fx)
+	if !ok {
+		return degraded("no fixture: " + noMediaTitleReason)
+	}
+	result, err := disp.Call(ctx, "compare_releases", args)
+	comparison, ok := result.(*agent.ReleaseComparison)
+	switch {
+	case err != nil || !ok:
+		return classify(result, err)
+	case comparison.Problem != "":
+		return Result{Status: StatusFail, Error: comparison.Problem}
+	case comparison.TotalCandidates == 0:
+		return degraded("query ok, but the indexers offered no releases")
+	}
+	return Result{Status: StatusOK, Detail: fmt.Sprintf("%d candidate(s)", comparison.TotalCandidates)}
+}
+
 // --- write checks ---
+
+func checkRefreshItem(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures, _ Options) Result {
+	if fx.JellyfinPlaybackItemID == "" {
+		return degraded("no fixture: no playback-safe Jellyfin item discovered")
+	}
+	result, err := disp.Call(ctx, "jellyfin_refresh_item", map[string]any{argItemID: fx.JellyfinPlaybackItemID})
+	refreshed, ok := result.(*agent.RefreshItemResult)
+	if err != nil || !ok {
+		return classify(result, err)
+	}
+	if refreshed.PlaybackReady != nil && !*refreshed.PlaybackReady {
+		return degraded("refreshed, but not playable yet: " + refreshed.PlaybackError)
+	}
+	return classify(result, nil)
+}
 
 func checkRefreshLinks(ctx context.Context, disp *agent.Dispatcher, _ *Fixtures, _ Options) Result {
 	if skip, r := skipIfRepairRunning(ctx, disp); skip {
@@ -527,7 +574,7 @@ func arrRemoveAndSearchArgs(fx *Fixtures) (map[string]any, string, bool) {
 		}, "", true
 	case fx.MovieTitle != "":
 		return map[string]any{
-			argMediaType: "movie",
+			argMediaType: client.ReplaceMediaMovie,
 			argTitle:     fx.MovieTitle,
 			argReason:    client.ReplaceReasonOther,
 		}, "", true

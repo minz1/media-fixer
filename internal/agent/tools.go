@@ -983,7 +983,7 @@ func (s toolSpec) bound() time.Duration {
 
 func LiveTierOf(name string) (LiveTier, bool) {
 	spec, ok := specByName(name)
-	if !ok || awaitsLiveCheck(name) {
+	if !ok {
 		return "", false
 	}
 	switch spec.Risk {
@@ -1009,11 +1009,7 @@ func LiveTierOf(name string) (LiveTier, bool) {
 // requirement to tools that actually call out to a service.
 func ExcludedFromLiveCheck(name string) bool {
 	spec, ok := specByName(name)
-	return ok && (spec.Risk == riskControl || awaitsLiveCheck(name))
-}
-
-func awaitsLiveCheck(name string) bool {
-	return name == toolCompareReleases || name == toolJellyfinRefreshItem
+	return ok && spec.Risk == riskControl
 }
 
 func specByName(name string) (toolSpec, bool) {

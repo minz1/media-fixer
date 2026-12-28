@@ -40,6 +40,8 @@ func TestD11_3_UnconfiguredServicesShowUnconfigured(t *testing.T) {
 		"jellyfin_scan_status":    "jellyfin not configured",
 		"jellyfin_sessions":       "jellyfin not configured",
 		"jellyfin_library_scan":   "jellyfin not configured",
+		"jellyfin_refresh_item":   "jellyfin not configured",
+		"compare_releases":        "sonarr and radarr not configured",
 		"clear_jellyfin_cache":    "jellyfin not configured",
 		"get_torrent_state":       "decypharr not configured",
 		"get_repair_status":       "decypharr not configured",
