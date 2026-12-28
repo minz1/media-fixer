@@ -784,7 +784,7 @@
     {{with .StateErr}}<p class="notice notice-err">{{.}}</p>{{end}}
     {{template "stuck_results" .}}
     <form hx-post="{{.BaseURL}}/maintenance/stuck-queue/settings" hx-target="#stuck-queue" hx-swap="outerHTML"
-      hx-disable="find button[type=submit]" class="cluster">
+      hx-disable="find button[type=submit]" class="form-row">
       <label class="check"><input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}} /> Enabled</label>
       <label class="check"><input type="checkbox" name="dry_run" {{if .Settings.DryRun}}checked{{end}} /> Dry run</label>
       {{template "sweep_num" (dict "Label" "Every (minutes)" "Name" "interval_minutes" "Value" .Settings.IntervalMinutes "Min" .Bounds.IntervalLo "Max" .Bounds.IntervalHi "Err" (index .Errors "interval_minutes"))}}

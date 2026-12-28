@@ -273,6 +273,8 @@ code, pre, time, .mono {
 .stack-lg { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .cluster { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .cluster-sm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
+.form-row > .check { height: 28px; }
 .spread { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .grow { flex: 1 1 auto; min-width: 0; }
 
