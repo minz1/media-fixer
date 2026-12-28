@@ -41,6 +41,20 @@ func NewJellyfin(base, apiKey string) *JellyfinClient {
 	}
 }
 
+type JellyfinStatusError struct {
+	Op     string
+	Status int
+}
+
+func (e *JellyfinStatusError) Error() string {
+	return fmt.Sprintf("jellyfin %s: status %d", e.Op, e.Status)
+}
+
+func JellyfinRejected(err error) bool {
+	se, ok := errors.AsType[*JellyfinStatusError](err)
+	return ok && (se.Status == http.StatusBadRequest || se.Status == http.StatusNotFound)
+}
+
 func (c *JellyfinClient) Configured() bool { return c != nil && c.base != "" }
 
 func (c *JellyfinClient) authorize(req *http.Request) {
@@ -202,7 +216,7 @@ func (c *JellyfinClient) PlaybackInfo(ctx context.Context, itemID string) (*Play
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("jellyfin PlaybackInfo: status %d", resp.StatusCode)
+		return nil, &JellyfinStatusError{Op: "PlaybackInfo", Status: resp.StatusCode}
 	}
 	var result PlaybackInfoResult
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
@@ -287,7 +301,7 @@ func (c *JellyfinClient) ListEpisodes(ctx context.Context, seriesID string) ([]J
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("jellyfin episodes: status %d", resp.StatusCode)
+		return nil, &JellyfinStatusError{Op: "episodes", Status: resp.StatusCode}
 	}
 	var result ItemsResponse
 	if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
@@ -393,6 +407,10 @@ func (c *JellyfinClient) ScanStatus(ctx context.Context) (*ScanStatus, error) {
 
 // DeleteCache runs a full refresh and re-probe of an item; provider metadata and images are not replaced.
 func (c *JellyfinClient) DeleteCache(ctx context.Context, itemID string) error {
+	return c.RefreshItem(ctx, itemID)
+}
+
+func (c *JellyfinClient) RefreshItem(ctx context.Context, itemID string) error {
 	p := fmt.Sprintf("/Items/%s/Refresh", url.PathEscape(itemID))
 	q := url.Values{
 		"metadataRefreshMode": {"FullRefresh"},
@@ -499,7 +517,7 @@ func (c *JellyfinClient) ItemInfo(ctx context.Context, itemID string) (*ItemInfo
 		return nil, fmt.Errorf("jellyfin item decode: %w", decodeErr)
 	}
 	if len(result.Items) == 0 {
-		return nil, fmt.Errorf("jellyfin item %s: not found", itemID)
+		return nil, fmt.Errorf("jellyfin item %s: %w", itemID, ErrNotFound)
 	}
 	return &result.Items[0], nil
 }

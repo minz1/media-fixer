@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -467,5 +468,40 @@ func TestCommand_NotFoundIsErrNotFound(t *testing.T) {
 	}
 	if _, ok := errors.AsType[*client.HTTPStatusError](err); !ok {
 		t.Fatalf("err = %v does not wrap the HTTPStatusError", err)
+	}
+}
+
+func TestArr_ReleaseCarriesScoreAndHash(t *testing.T) {
+	t.Parallel()
+	c, _ := sweepServer(t, http.StatusOK,
+		`[{"guid":"g","title":"Show.S01E02.MULTi","customFormatScore":-120,"infoHash":"ABC","size":9}]`)
+	rels, err := c.EpisodeReleases(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rels) != 1 || rels[0].CustomFormatScore != -120 || rels[0].InfoHash != "ABC" {
+		t.Fatalf("releases = %+v", rels)
+	}
+}
+
+func TestArr_FileScores(t *testing.T) {
+	t.Parallel()
+	const reply = `[{"id":1,"customFormatScore":40},{"id":2,"customFormatScore":0},{"id":3}]`
+	want := map[int]int{1: 40, 2: 0}
+	c, calls := sweepServer(t, http.StatusOK, reply)
+	got, err := c.EpisodeFileScores(t.Context(), 42)
+	if err != nil || !maps.Equal(got, want) {
+		t.Fatalf("episode scores = %v, %v; want %v", got, err, want)
+	}
+	wantCall(t, *calls, sweepCall{http.MethodGet, "/sonarr/api/v3/episodefile", "seriesId=42", ""})
+	c, calls = sweepServer(t, http.StatusOK, reply)
+	got, err = c.MovieFileScores(t.Context(), 5)
+	if err != nil || !maps.Equal(got, want) {
+		t.Fatalf("movie scores = %v, %v; want %v", got, err, want)
+	}
+	wantCall(t, *calls, sweepCall{http.MethodGet, "/sonarr/api/v3/moviefile", "movieId=5", ""})
+	c, _ = sweepServer(t, http.StatusInternalServerError, "")
+	if _, err = c.EpisodeFileScores(t.Context(), 42); err == nil {
+		t.Fatal("a failed lookup returned no error")
 	}
 }

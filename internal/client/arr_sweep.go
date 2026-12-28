@@ -23,17 +23,19 @@ const (
 )
 
 type Release struct {
-	GUID          string   `json:"guid"`
-	IndexerID     int      `json:"indexerId"`
-	Title         string   `json:"title"`
-	Indexer       string   `json:"indexer"`
-	Protocol      string   `json:"protocol"`
-	FullSeason    bool     `json:"fullSeason"`
-	Rejections    []string `json:"rejections"`
-	ReleaseWeight int      `json:"releaseWeight"`
-	SeasonNumber  int      `json:"seasonNumber"`
-	Size          int64    `json:"size"`
-	Quality       struct {
+	GUID              string   `json:"guid"`
+	InfoHash          string   `json:"infoHash"`
+	IndexerID         int      `json:"indexerId"`
+	Title             string   `json:"title"`
+	Indexer           string   `json:"indexer"`
+	Protocol          string   `json:"protocol"`
+	FullSeason        bool     `json:"fullSeason"`
+	Rejections        []string `json:"rejections"`
+	ReleaseWeight     int      `json:"releaseWeight"`
+	CustomFormatScore int      `json:"customFormatScore"`
+	SeasonNumber      int      `json:"seasonNumber"`
+	Size              int64    `json:"size"`
+	Quality           struct {
 		Quality struct {
 			Name string `json:"name"`
 		} `json:"quality"`
@@ -127,6 +129,31 @@ func (c *ArrClient) MovieReleases(ctx context.Context, movieID int) ([]Release, 
 	var rels []Release
 	err := c.do(ctx, c.slow, http.MethodGet, pathRelease, q, nil, &rels)
 	return rels, err
+}
+
+func (c *ArrClient) EpisodeFileScores(ctx context.Context, seriesID int) (map[int]int, error) {
+	return c.fileScores(ctx, "/api/v3/episodefile", url.Values{paramSeriesID: {strconv.Itoa(seriesID)}})
+}
+
+func (c *ArrClient) MovieFileScores(ctx context.Context, movieID int) (map[int]int, error) {
+	return c.fileScores(ctx, "/api/v3/moviefile", url.Values{paramMovieID: {strconv.Itoa(movieID)}})
+}
+
+func (c *ArrClient) fileScores(ctx context.Context, path string, q url.Values) (map[int]int, error) {
+	var files []struct {
+		ID    int  `json:"id"`
+		Score *int `json:"customFormatScore"`
+	}
+	if err := c.do(ctx, c.http, http.MethodGet, path, q, nil, &files); err != nil {
+		return nil, err
+	}
+	scores := make(map[int]int, len(files))
+	for _, f := range files {
+		if f.Score != nil {
+			scores[f.ID] = *f.Score
+		}
+	}
+	return scores, nil
 }
 
 func (c *ArrClient) GrabRelease(ctx context.Context, guid string, indexerID int) error {
