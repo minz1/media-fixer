@@ -198,16 +198,17 @@ The title plays but stalls, buffers, or drops to a low quality. This is usually 
 link (a throttled or stale CDN URL), not a broken one, so expect dd_readability_test to SUCCEED
 with no I/O error. Run the five playback steps above, then judge Step 4 by its speed_mb_s, not
 by whether the read errored.
-  - Compare speed_mb_s with what the file needs to stream: if Pre-fix baseline or
-    jellyfin_playback_info reported MediaSource.Bitrate (in bps), divide by 8,000,000 for the
-    file's average MB/s and treat speed_mb_s below ~1.5x that rate as too slow. Only when
-    bitrate is unavailable, fall back to ~1 MB/s for 1080p web, 5 MB/s for 1080p remux, and
-    10 MB/s+ for 4K.
+  - Compare speed_mb_s with what the file needs to stream. When the Pre-fix baseline reports
+    need_mb_s, use it. Otherwise, if jellyfin_playback_info reported MediaSource.Bitrate (in
+    bps), the file needs bitrate / 8 / 1,048,576 x 1.5 MB/s. Only when bitrate is unavailable,
+    fall back to 0.9 MB/s for 720p or lower, 1.8 for 1080p, 6.3 for 1080p remux, 4.5 for 2160p,
+    and 14 for 2160p remux.
   - A slow read on a file that already reads cleanly → refresh_decypharr_links (check
     get_repair_status first, as always), then call complete_diagnosis with
-    escalate_action=manual_investigation, requires_approval=true, and verify_after_seconds=0
-    (automated verification checks file readability, not streaming speed, so owner/reporter
-    playback confirmation is needed). Do not wait in-run.
+    primary_action=refresh_decypharr_links, escalate_action=none, requires_approval=false, and
+    verify_after_seconds=120. Verification re-reads the file and passes only when the speed is
+    at least 1.5x the pre-fix speed and meets what the file needs; otherwise the owner is asked
+    to confirm playback. Do not wait in-run.
   - A read well above what the file needs means the mount is not the bottleneck: check Step 5
     Jellyfin/ffmpeg transcode evidence before blaming transcoding overhead or hardware limits:
     * Transcode speed (ffmpeg speed=, surfaced in transcode.speed_min_x / speed_max_x) well above
@@ -768,6 +769,10 @@ type FixSignature struct {
 	// improvement against such a baseline.
 	ProbeFailed bool `json:"probe_failed,omitempty"`
 
+	Bitrate     int     `json:"bitrate,omitempty"`
+	DDSpeedMBs  float64 `json:"dd_speed_mb_s,omitempty"`
+	MinSpeedMBs float64 `json:"min_speed_mb_s,omitempty"`
+
 	ItemID      string `json:"item_id,omitempty"`
 	Unprobed    bool   `json:"unprobed,omitempty"`
 	ArrTitle    string `json:"arr_title,omitempty"`
@@ -898,6 +903,9 @@ func (a *Agent) initMessages(
 	seed []openai.ChatCompletionMessage,
 	obs *baselineObs,
 ) []openai.ChatCompletionMessage {
+	if inc.What == WhatBuffering && obs != nil && obs.ddProbed {
+		obs.needMBs = requiredReadMBs(obs.sig)
+	}
 	if len(seed) > 0 {
 		out := slices.Clone(seed)
 		if note := strings.TrimSpace(formatBaselineObs(inc.JellyfinItemID, obs)); note != "" {
@@ -1009,7 +1017,7 @@ func (a *Agent) handleCompleteDiagnosis(
 	}
 
 	a.applySpeedOnlyBufferingFallback(ctx, inc, preFix, obs.Unreadable, &result)
-	a.verifyFixNow(ctx, inc, itemID, preFix, &result)
+	a.verifyFixNow(ctx, inc, itemID, result.PreFix, &result)
 
 	if err = CheckDiagnosis(&result); err != nil {
 		a.log.ErrorContext(ctx, "diagnosis failed its invariants", "incident", inc.ID, "error", err)
@@ -1037,6 +1045,9 @@ func (a *Agent) verifyFixNow(
 		what = "service health"
 		verified = a.VerifyInfra(ctx, services)
 	default:
+		if preFix != nil && preFix.MinSpeedMBs > 0 {
+			what = "read speed"
+		}
 		verified = a.VerifyResolved(ctx, itemID, inc.Title, preFix)
 	}
 	if !verified {
@@ -1706,11 +1717,10 @@ type baselineObs struct {
 	playbackChecked   bool
 	playbackErr       string
 	playbackErrorCode string
-	bitrate           int
+	needMBs           float64
 	episodesChecked   bool
 	episodesErr       string
 	ddProbed          bool
-	ddSpeedMBs        float64
 	ddNotFound        bool
 }
 
@@ -1749,7 +1759,7 @@ func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSi
 		if sig.SourceCount > 0 {
 			sig.Path = info.MediaSources[0].Path
 			sig.AudioTracks = audioTracksOf(info.MediaSources[0].MediaStreams)
-			obs.bitrate = info.MediaSources[0].Bitrate
+			sig.Bitrate = info.MediaSources[0].Bitrate
 		}
 	} else {
 		obs.playbackErr = client.RedactCredentials(err.Error())
@@ -1767,7 +1777,7 @@ func (a *Agent) probeItemBaseline(ctx context.Context, itemID string, sig *FixSi
 		if dd, err := a.disp.MediaAgent.DDReadabilityTest(ctx, sig.Path); err == nil {
 			sig.DDBytesRead = dd.BytesRead
 			sig.DDError = dd.Error
-			obs.ddSpeedMBs = dd.SpeedMBs
+			sig.DDSpeedMBs = dd.SpeedMBs
 			obs.ddNotFound = dd.NotFound
 		} else {
 			sig.DDError = err.Error()
@@ -1813,13 +1823,19 @@ func (a *Agent) applySpeedOnlyBufferingFallback(
 	if !isSpeedOnlyBufferingBaseline(inc.What, inc.JellyfinItemID, preFix, unreadable) {
 		return
 	}
-	a.log.InfoContext(ctx, "speed-only buffering fix needs playback confirmation; skipping readability verify",
+	if result.PrimaryAction == toolRefreshLinks && hasSpeedBaseline(preFix) {
+		gated := *preFix
+		gated.MinSpeedMBs = max(requiredReadMBs(preFix), preFix.DDSpeedMBs*readSpeedGain)
+		result.PreFix = &gated
+		return
+	}
+	a.log.InfoContext(ctx, "speed-only buffering fix needs playback confirmation; no read speed to compare",
 		"incident", inc.ID)
 	result.RequiresApproval = true
 	result.EscalateAction = EscalateManualInvestigation
 	result.VerifyAfterSeconds = 0
-	result.PrimaryReason = "autonomous fix applied; automated verification checks readability, not streaming " +
-		"speed, so owner/reporter playback confirmation is needed; " + result.PrimaryReason
+	result.PrimaryReason = "autonomous fix applied; there is no read speed to compare, so owner/reporter " +
+		"playback confirmation is needed; " + result.PrimaryReason
 	result.Outcome = DiagnosisOutcome{Kind: DiagnosisManual, Reason: result.PrimaryReason}
 }
 
@@ -1839,6 +1855,52 @@ func isSpeedOnlyBufferingBaseline(what, incItemID string, pre *FixSignature, obs
 		}
 	}
 	return !observedUnreadable
+}
+
+const (
+	readSpeedGain     = 1.5
+	readHeadroom      = 1.5
+	bitsPerByte       = 8
+	bytesPerMiB       = 1 << 20
+	bitrate720p       = 5_000_000
+	bitrate1080p      = 10_000_000
+	bitrate1080pRemux = 35_000_000
+	bitrate2160p      = 25_000_000
+	bitrate2160pRemux = 80_000_000
+)
+
+func typicalBitrate(path string) int {
+	lower := strings.ToLower(path)
+	words := strings.FieldsFunc(lower, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	named := func(tags ...string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return slices.Contains(tags, w) })
+	}
+	uhd, remux := named("2160p", "4k", "uhd"), strings.Contains(lower, "remux")
+	switch {
+	case uhd && remux:
+		return bitrate2160pRemux
+	case uhd:
+		return bitrate2160p
+	case remux:
+		return bitrate1080pRemux
+	case named("720p", "576p", "480p"):
+		return bitrate720p
+	}
+	return bitrate1080p
+}
+
+func requiredReadMBs(sig *FixSignature) float64 {
+	bitrate := sig.Bitrate
+	if bitrate <= 0 {
+		bitrate = typicalBitrate(sig.Path)
+	}
+	return float64(bitrate) / bitsPerByte / bytesPerMiB * readHeadroom
+}
+
+func hasSpeedBaseline(sig *FixSignature) bool {
+	return sig != nil && sig.Path != "" && sig.DDError == "" && sig.DDBytesRead > 0 && sig.DDSpeedMBs > 0
 }
 
 func (a *Agent) arrHasFileForEpisode(ctx context.Context, title string, season, episode int) (bool, bool) {
@@ -1912,6 +1974,9 @@ func (a *Agent) VerifyResolved(ctx context.Context, itemID, title string, pre *F
 	}
 	if pre == nil {
 		return true
+	}
+	if pre.MinSpeedMBs > 0 {
+		return post.Path == pre.Path && hasSpeedBaseline(post) && post.DDSpeedMBs >= pre.MinSpeedMBs
 	}
 	if itemID != "" && (pre.Unprobed || (pre.ItemID != "" && pre.ItemID != itemID)) {
 		return a.changedSinceBaseline(ctx, title, pre, post)
@@ -2222,7 +2287,10 @@ func formatBaselineObs(itemID string, obs *baselineObs) string {
 	}
 	if obs.ddProbed {
 		fmt.Fprintf(&sb, "  - dd_readability_test(%q): bytes_read=%d speed_mb_s=%.2f not_found=%t",
-			sig.Path, sig.DDBytesRead, obs.ddSpeedMBs, obs.ddNotFound)
+			sig.Path, sig.DDBytesRead, sig.DDSpeedMBs, obs.ddNotFound)
+		if obs.needMBs > 0 {
+			fmt.Fprintf(&sb, " need_mb_s=%.2f", obs.needMBs)
+		}
 		if sig.DDError != "" {
 			fmt.Fprintf(&sb, " error=%q", client.RedactCredentials(sig.DDError))
 		}
@@ -2245,8 +2313,8 @@ func writePlaybackBaseline(sb *strings.Builder, itemID string, obs *baselineObs)
 	}
 	fmt.Fprintf(sb, "  - jellyfin_playback_info(%s): media_sources=%d path=%q",
 		itemID, obs.sig.SourceCount, obs.sig.Path)
-	if obs.bitrate > 0 {
-		fmt.Fprintf(sb, " bitrate=%d", obs.bitrate)
+	if obs.sig.Bitrate > 0 {
+		fmt.Fprintf(sb, " bitrate=%d", obs.sig.Bitrate)
 	}
 	if obs.playbackErrorCode != "" {
 		fmt.Fprintf(sb, " error_code=%q", obs.playbackErrorCode)
