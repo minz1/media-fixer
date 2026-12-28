@@ -134,8 +134,7 @@ func (f *fakeAttempts) AttemptsSince(_ context.Context, tool string, since time.
 }
 
 type holdGate struct {
-	f     *resyncFake
-	holds []int
+	f *resyncFake
 }
 
 func (g *holdGate) Claim(context.Context) error { return nil }
@@ -143,11 +142,7 @@ func (g *holdGate) Act(context.Context, string, map[string]any) (agent.Verdict, 
 	g.f.log("act")
 	return agent.GateAllowed, nil
 }
-func (g *holdGate) Gen() int64 { return 1 }
-func (g *holdGate) HoldStale(minutes int) {
-	g.holds = append(g.holds, minutes)
-	g.f.log("hold")
-}
+func (g *holdGate) Gen() int64                         { return 1 }
 func (g *holdGate) ActionLogged(context.Context)       {}
 func (g *holdGate) Live(context.Context) agent.Verdict { return agent.GateAllowed }
 func (g *holdGate) Calls() []agent.CallRecord          { return nil }
@@ -208,7 +203,7 @@ func TestRS4_SubmitsAsyncWithoutBlocking(t *testing.T) {
 		t.Errorf("history reads = %d, want 1 (baseline only)", f.history)
 	}
 	if ev := f.eventList(); !slices.Equal(ev, []string{"act", "patch"}) {
-		t.Errorf("events %v, want act then patch (no hold)", ev)
+		t.Errorf("events %v, want act then patch", ev)
 	}
 	q := f.patches[0]
 	if q.Get("action") != "sync" || q.Get("path") != "/tv/Show.S01E02.en.srt" || q.Get("type") != "episode" ||
@@ -254,8 +249,8 @@ func checkRefusal(t *testing.T, name, what, lang string, setup func(*resyncFake,
 	if lang == "zz" && !errors.Is(err, agent.ErrUnknownLanguage) {
 		t.Errorf("err = %v, want ErrUnknownLanguage", err)
 	}
-	if f.patchCount() != 0 || len(g.holds) != 0 {
-		t.Errorf("patches %d holds %v", f.patchCount(), g.holds)
+	if f.patchCount() != 0 {
+		t.Errorf("patches %d", f.patchCount())
 	}
 	if (lang == "zz" || what != "") && f.history != 0 {
 		t.Errorf("bazarr history read before the refusal")

@@ -33,7 +33,6 @@ type Gate interface {
 	Claim(ctx context.Context) error
 	Act(ctx context.Context, tool string, params map[string]any) (Verdict, error)
 	Gen() int64
-	HoldStale(minutes int)
 	ActionLogged(ctx context.Context)
 	Live(ctx context.Context) Verdict
 	Calls() []CallRecord

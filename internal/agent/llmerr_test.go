@@ -79,7 +79,6 @@ func (noopGate) Act(context.Context, string, map[string]any) (agent.Verdict, err
 	return agent.GateAllowed, nil
 }
 func (noopGate) Gen() int64                         { return 1 }
-func (noopGate) HoldStale(int)                      {}
 func (noopGate) ActionLogged(context.Context)       {}
 func (noopGate) Live(context.Context) agent.Verdict { return agent.GateAllowed }
 func (noopGate) Calls() []agent.CallRecord          { return nil }
