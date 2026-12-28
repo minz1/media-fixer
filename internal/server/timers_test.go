@@ -197,7 +197,7 @@ func TestTimersCard_FormLayout(t *testing.T) {
 		mustContain(
 			t,
 			form,
-			`class="btn btn-secondary btn-sm" data-reset="`+f.Name+`" data-default="`+strconv.Itoa(f.Default)+`"`,
+			`class="btn btn-secondary btn-xs" data-reset="`+f.Name+`" data-default="`+strconv.Itoa(f.Default)+`"`,
 			`title="Reset to `+strconv.Itoa(f.Default)+" "+f.Unit+`"`,
 			`id="timer-`+f.Name+`"`,
 			`for="timer-`+f.Name+`"`,

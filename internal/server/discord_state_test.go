@@ -20,8 +20,8 @@ func TestSelftest_ShowsDiscordConnected(t *testing.T) {
 	srv, _ := newTestServer(t)
 	wireDiscord(srv, discord.Conn{State: discord.ConnConnected, Since: time.Now()})
 	body := getBody(srv, "/media/selftest")
-	if !strings.Contains(body, "Discord connected") || !strings.Contains(body, "tone-green") {
-		t.Errorf("missing connected badge")
+	if !strings.Contains(body, "Discord connected") || !strings.Contains(body, "status-green") {
+		t.Errorf("missing connected status")
 	}
 }
 
@@ -33,7 +33,7 @@ func TestSelftest_ShowsDiscordBackoffWithInfo(t *testing.T) {
 		Err: "dial tcp: boom",
 	})
 	body := getBody(srv, "/media/selftest")
-	for _, want := range []string{"Discord offline", "tone-red", "Retrying at ", "12:34", "dial tcp: boom"} {
+	for _, want := range []string{"Discord offline", "status-red", "Retrying at ", "12:34", "dial tcp: boom"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}
@@ -110,7 +110,7 @@ func TestE4_SelftestShowsJellyfinEvents(t *testing.T) {
 		return client.JellyfinWSState{Err: "dial tcp: refused", RetryAt: time.Date(2026, 11, 8, 12, 34, 0, 0, time.UTC)}
 	})
 	body := getBody(srv, "/media/selftest")
-	for _, want := range []string{"Jellyfin events offline", "tone-red", "12:34", "dial tcp: refused"} {
+	for _, want := range []string{"Jellyfin events offline", "status-red", "12:34", "dial tcp: refused"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}

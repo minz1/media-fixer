@@ -458,7 +458,7 @@ func TestEscalationPreview_RendersApproveWithPlanFP(t *testing.T) {
 	))
 	body := rec.Body.String()
 	for _, want := range []string{
-		"/media/incidents/" + inc.ID + "/approve-escalation", "hx-confirm", `name="plan_fp"`,
+		"/media/incidents/" + inc.ID + "/approve-escalation", "data-confirm=", `name="plan_fp"`,
 		`value="` + storedPlanFP(t, database, inc.ID) + `"`,
 	} {
 		if !strings.Contains(body, want) {

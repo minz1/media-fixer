@@ -70,16 +70,25 @@ func TestBadges_OneStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(raw)
-	start := strings.Index(src, `{{define "badge"}}`)
-	if start < 0 {
-		t.Fatal(`no {{define "badge"}}`)
+	for _, def := range []string{`{{define "status_dot"}}`, `{{define "chip"}}`} {
+		if !strings.Contains(src, def) {
+			t.Fatalf("missing %s", def)
+		}
 	}
-	end := start + strings.Index(src[start:], "{{end}}")
-	rest := src[:start] + src[end:]
-	if n := strings.Count(rest, "rounded-full"); n != 0 {
-		t.Errorf("%d rounded-full outside the badge define", n)
+	if n := strings.Count(src, "rounded-full"); n != 0 {
+		t.Errorf("%d rounded-full in dashboard.html", n)
 	}
-	for _, m := range pillRe.FindAllString(rest, -1) {
+	if strings.Contains(src, `class="badge`) {
+		t.Error("legacy pill .badge class still used in dashboard.html")
+	}
+	for _, m := range pillRe.FindAllString(src, -1) {
 		t.Errorf("pill utilities on a span: %s", m)
+	}
+	css, err := os.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(css), "9999px"); n > 1 {
+		t.Errorf("app.css has %d 9999px rules; only .tab-count may use pill radius", n)
 	}
 }

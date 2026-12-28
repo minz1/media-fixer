@@ -891,7 +891,10 @@ func TestMaintenance_CrashedBadgeAndInfo(t *testing.T) {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	badge := regexp.MustCompile(`<span class="badge tone-(\w+)">(\w+)</span>(<span class="info"[^>]*>i</span>)?`)
+	badge := regexp.MustCompile(
+		`<span class="status status-(\w+)"><span class="status-dot" aria-hidden="true"></span>(\w+)</span>` +
+			`(<span class="info"[^>]*>i</span>)?`,
+	)
 	for status, want := range map[sweepstate.RunStatus]struct {
 		tone, word string
 		info       bool
@@ -904,7 +907,7 @@ func TestMaintenance_CrashedBadgeAndInfo(t *testing.T) {
 		sweepstate.Interrupted: {"yellow", "interrupted", false},
 		sweepstate.Crashed:     {"yellow", "interrupted", true},
 	} {
-		_, rest, ok := strings.Cut(body, "<span class=\"font-semibold\">#"+strconv.FormatInt(ids[status], 10)+"</span>")
+		_, rest, ok := strings.Cut(body, `<span class="mono">#`+strconv.FormatInt(ids[status], 10)+`</span>`)
 		if !ok {
 			t.Errorf("%s: run %d not on the page", status, ids[status])
 			continue

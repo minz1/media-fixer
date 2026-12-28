@@ -91,8 +91,12 @@ func TestServer_RefusedRequestScriptShowsRestartingInYellow(t *testing.T) {
 	t.Parallel()
 	srv, _ := newDashboardTestServer(t)
 	body := getBody(srv, "/media/")
-	want := `text === "` + card.RestartingNotice + `" ? "tone-yellow" : ""`
-	if !strings.Contains(body, want) {
-		t.Errorf("dashboard script does not tone the restarting text yellow; want %q", want)
+	wantAttr := `data-restarting-text="` + card.RestartingNotice + `"`
+	if !strings.Contains(body, wantAttr) {
+		t.Errorf("dashboard page missing restarting text attribute; want %q", wantAttr)
+	}
+	script := getBody(srv, "/media/static/app.js")
+	if !strings.Contains(script, `text === rt ? "tone-yellow" : ""`) {
+		t.Error("app.js does not tone the restarting text yellow")
 	}
 }

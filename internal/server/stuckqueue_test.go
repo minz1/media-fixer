@@ -394,7 +394,7 @@ func TestStuckItem_ImportingChipNoButtons(t *testing.T) {
 	it := stateItem("IMP", "Importing Show", stuckqueue.StateImportInflight, nil)
 	it.Actions = nil
 	body := stuckItemBody(t, env, it)
-	mustContain(t, body, "Importing Show", `<span class="badge tone-gray">Importing</span>`, `class="info"`)
+	mustContain(t, body, "Importing Show", `<span class="chip tone-gray">Importing</span>`, `class="info"`)
 	for _, banned := range []string{`name="download_id"`, "/stuck-queue/import", "/stuck-queue/regrab", "/stuck-queue/remove"} {
 		if strings.Contains(body, banned) {
 			t.Fatalf("an importing download offers %q:\n%s", banned, body)
@@ -418,9 +418,9 @@ func TestStuckItem_ActedStaysListedWithBadge(t *testing.T) {
 	body := stuckItemBody(t, env, imp, grab, gone)
 	mustContain(t, body,
 		"Imported Show", "Grabbed Show", "Removed Show",
-		`<span class="badge tone-green">Imported</span>`,
-		`<span class="badge tone-green">Re-grabbed</span>`,
-		`<span class="badge tone-green">Removed</span>`,
+		`<span class="chip tone-green">Imported</span>`,
+		`<span class="chip tone-green">Re-grabbed</span>`,
+		`<span class="chip tone-green">Removed</span>`,
 		"2026-10-29 21:00 UTC",
 	)
 	if strings.Contains(body, `name="download_id"`) {
@@ -458,7 +458,7 @@ func TestStuckSettings_ImportTimeoutSavedBoundedAndResettable(t *testing.T) {
 	}
 	rec := do(t, env.srv, http.MethodPost, "/media/maintenance/stuck-queue/settings", form("90"))
 	mustContain(t, rec.Body.String(), "Saved.", `name="import_timeout_minutes"`, `value="90"`, `min="10"`, `max="720"`,
-		`data-reset="import_timeout_minutes"`, `data-default="60"`, `class="btn btn-secondary btn-sm"`, ">Reset<")
+		`data-reset="import_timeout_minutes"`, `data-default="60"`, `class="btn btn-secondary btn-xs"`, ">Reset<")
 	got, err := stuckqueue.LoadSettings(context.Background(), env.db)
 	if err != nil || got.ImportTimeoutMinutes != 90 {
 		t.Fatalf("saved = %+v, err = %v", got, err)

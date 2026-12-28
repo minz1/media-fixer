@@ -391,7 +391,7 @@ func TestMonitor_ListRenders(t *testing.T) {
 	}
 	body := do(t, e.srv, http.MethodGet, "/media/monitoring", nil).Body.String()
 	mustContain(t, body, `href="/media/monitoring/7"`, "Seven", "Eight", "grabbed", "&lt;script&gt;",
-		`hx-confirm="Include`, `hx-confirm="Exclude`, `<option value="7"`, `name="series_id"`)
+		`data-confirm="Include`, `data-confirm="Exclude`, `<option value="7"`, `name="series_id"`)
 	if strings.Contains(body, `<option value="8"`) {
 		t.Error("an excluded series is in the picker")
 	}
@@ -453,7 +453,7 @@ func TestMonitorShow_LiveStuckEmpty(t *testing.T) {
 	e := newMonitorTestServer(t)
 	e.stuckSeven(t)
 	body := do(t, e.srv, http.MethodGet, "/media/monitoring/7", nil).Body.String()
-	mustContain(t, body, "Nothing stuck in Sonarr&#39;s queue for this show.")
+	mustContain(t, body, "No stuck downloads.")
 	if strings.Contains(body, "Propose mapping") || strings.Contains(body, "No stuck-queue run") {
 		t.Error("propose button or the old stuck-queue line is shown")
 	}
@@ -717,7 +717,7 @@ func TestMonitor_ExcludedListStaysOpenAfterSave(t *testing.T) {
 	t.Parallel()
 	e := newMonitorTestServer(t)
 	rec := do(t, e.srv, http.MethodPost, "/media/monitoring/exclude", url.Values{"series_id": {"7"}})
-	mustContain(t, rec.Body.String(), "<details open>")
+	mustContain(t, rec.Body.String(), `<details class="details-block" data-details-key="monitor-excluded" open>`)
 }
 
 func TestMonitor_CrossSitePostsRefused(t *testing.T) {
@@ -815,17 +815,10 @@ func TestMonitorList_RowsAreLinks(t *testing.T) {
 	mustContain(
 		t,
 		list,
-		`<a class="row" href="/media/monitoring/7"`,
-		"›",
-		"<b>1</b><span>season</span>",
-		"<b>1</b><span>missing</span>",
-		"<b>1</b><span>stuck</span>",
-		"<b>0</b><span>in queue</span>",
-		`class="badge tone-red">stuck<`,
+		`<table class="tbl">`,
+		`<a class="row-link" href="/media/monitoring/7">Seven</a>`,
+		`<span class="status status-red"><span class="status-dot" aria-hidden="true"></span>stuck</span>`,
 	)
-	if strings.Contains(list, "<table") {
-		t.Error("the Monitoring list is still a table")
-	}
 }
 
 func TestMonitorShow_SonarrDownNoEmptyClaim(t *testing.T) {
@@ -839,7 +832,7 @@ func TestMonitorShow_SonarrDownNoEmptyClaim(t *testing.T) {
 	}
 	body := rec.Body.String()
 	mustContain(t, body, "Sonarr could not be read")
-	if strings.Contains(body, "Nothing stuck in Sonarr") {
+	if strings.Contains(body, "No stuck downloads.") {
 		t.Errorf("empty queue claimed while Sonarr is down:\n%s", body)
 	}
 }

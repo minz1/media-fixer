@@ -40,7 +40,11 @@ func TestLayout_EveryPageHasShell(t *testing.T) {
 			t.Fatalf("GET %s: %d", p.path, rec.Code)
 		}
 		body := rec.Body.String()
-		mustContain(t, body, `id="progress"`, `id="pause-toggle"`, "htmx:before:swap")
+		mustContain(t, body, `id="progress"`, `id="pause-toggle"`, `/media/static/app.css`, `/media/static/app.js`,
+			`id="shortcuts-dialog"`)
+		if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") {
+			t.Errorf("GET %s: missing strict CSP header, got %q", p.path, csp)
+		}
 		if n := strings.Count(body, `id="notice"`); n != 1 {
 			t.Errorf("GET %s: %d notice regions, want 1", p.path, n)
 		}
@@ -51,6 +55,17 @@ func TestLayout_EveryPageHasShell(t *testing.T) {
 			t.Errorf("GET %s: tab %s is not the current one", p.path, p.tab)
 		}
 	}
+	jsRec := do(t, e.srv, http.MethodGet, "/media/static/app.js", nil)
+	if jsRec.Code != http.StatusOK {
+		t.Fatalf("GET /media/static/app.js: %d", jsRec.Code)
+	}
+	mustContain(t, jsRec.Body.String(), "htmx:before:swap", "isOperatorBusy", "deferredSwaps", "data-armed")
+
+	cssRec := do(t, e.srv, http.MethodGet, "/media/static/app.css", nil)
+	if cssRec.Code != http.StatusOK {
+		t.Fatalf("GET /media/static/app.css: %d", cssRec.Code)
+	}
+	mustContain(t, cssRec.Body.String(), "--bg: #111318", "@media (prefers-color-scheme: light)")
 }
 
 func TestNotice_ActionEmitsOOB(t *testing.T) {
@@ -268,9 +283,30 @@ func scanTags(src, open string) []string {
 
 var (
 	classRe   = regexp.MustCompile(`class="([^"]*)"`)
-	variantRe = regexp.MustCompile(`\bbtn-(?:primary|secondary|danger|link)\b`)
+	variantRe = regexp.MustCompile(`\bbtn-(?:primary|secondary|danger)\b`)
 	btnRe     = regexp.MustCompile(`(^|\s)btn(\s|$)`)
+	inlineEv  = regexp.MustCompile(`\bon[a-z]+\s*=`)
 )
+
+func TestTemplate_DesignInvariants(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("templates/dashboard.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	banned := []string{
+		"btn-link", "hx-confirm=", "window.confirm", "<style", `style="`, "@tailwindcss/browser",
+	}
+	for _, token := range banned {
+		if strings.Contains(src, token) {
+			t.Errorf("dashboard.html contains disallowed %q", token)
+		}
+	}
+	if inlineEv.MatchString(src) {
+		t.Error("dashboard.html contains inline event handler attribute")
+	}
+}
 
 func TestButtons_OneSet(t *testing.T) {
 	t.Parallel()
@@ -295,6 +331,9 @@ func TestButtons_OneSet(t *testing.T) {
 			continue
 		}
 		class := m[1]
+		if strings.Contains(class, "filter-chip") {
+			continue
+		}
 		if !btnRe.MatchString(class) {
 			t.Errorf("no btn class: %s", tag)
 		}
@@ -316,17 +355,23 @@ func TestButtons_DangerOnlyDestructive(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(raw)
-	for _, word := range []string{"Pause agent", "Forget"} {
-		i := strings.Index(src, word)
-		if i < 0 {
-			t.Fatalf("%q not found", word)
-		}
-		tag := src[strings.LastIndex(src[:i], "<button"):i]
-		if !strings.Contains(tag, "btn-secondary") {
-			t.Errorf("%q is not btn-secondary: %s", word, tag)
-		}
+	i := strings.Index(src, "Forget")
+	if i < 0 {
+		t.Fatal("Forget not found")
 	}
-	if !strings.Contains(src, `class="btn btn-danger">`+"\n      Approve &amp; Run") {
+	tag := src[strings.LastIndex(src[:i], "<button"):i]
+	if !strings.Contains(tag, "btn-secondary") {
+		t.Errorf("Forget is not btn-secondary: %s", tag)
+	}
+	pi := strings.Index(src, "Pause agent")
+	if pi < 0 {
+		t.Fatal("Pause agent not found")
+	}
+	ptag := src[strings.LastIndex(src[:pi], "<button"):pi]
+	if !strings.Contains(ptag, "btn-danger") {
+		t.Errorf("Pause agent is not btn-danger: %s", ptag)
+	}
+	if !strings.Contains(src, `class="btn btn-danger">Approve &amp; Run</button>`) {
 		t.Error("Approve & Run is no longer danger")
 	}
 }
@@ -353,26 +398,27 @@ func TestTables_ScrollWrapped(t *testing.T) {
 	}
 }
 
-var cssRuleRe = regexp.MustCompile(`(?m)^\s*(\.[\w-]+)[\s,{:]`)
-
-func TestDarkOverrides_AfterLightRules(t *testing.T) {
+func TestLightOverrides_AfterDarkTokens(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("templates/dashboard.html")
+	raw, err := os.ReadFile("static/app.css")
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := string(raw)
-	style := src[strings.Index(src, "<style>"):strings.Index(src, "</style>")]
-	start := strings.Index(style, "@media (prefers-color-scheme: dark)")
-	end := start + strings.Index(style[start:], "\n    }\n")
-	if start < 0 || end < start {
-		t.Fatal("dark media block not found")
+	darkIdx := strings.Index(src, ":root {")
+	lightIdx := strings.Index(src, "@media (prefers-color-scheme: light)")
+	if darkIdx < 0 || lightIdx < 0 || lightIdx < darkIdx {
+		t.Fatal("light media block must follow dark-default :root tokens")
 	}
-	light := style[:start] + style[end:]
-	for _, m := range cssRuleRe.FindAllStringSubmatch(style[start:end], -1) {
-		sel := m[1]
-		if i := strings.Index(light, "\n    "+sel+" "); i >= 0 && i > start {
-			t.Errorf("light %s rule sits after the dark block, so it wins in dark mode", sel)
+	tokens := []string{
+		"--bg:", "--s1:", "--fg:", "--muted:", "--outline:", "--primary:", "--ok:", "--warn:", "--bad:",
+	}
+	for _, token := range tokens {
+		if !strings.Contains(src[darkIdx:lightIdx], token) {
+			t.Errorf("dark :root missing %s", token)
+		}
+		if !strings.Contains(src[lightIdx:], token) {
+			t.Errorf("light media override missing %s", token)
 		}
 	}
 }

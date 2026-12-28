@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,10 +29,13 @@ import (
 	"github.com/minz1/mendarr/internal/sweep"
 )
 
-//go:embed templates/dashboard.html
+//go:embed templates/dashboard.html static/*
 var templateFS embed.FS
 
-const dashboardPageSize = 50
+const (
+	dashboardPageSize = 50
+	assetVersionLen   = 12
+)
 
 // tplKeyBaseURL is the template data key every page passes s.baseURL under.
 const (
@@ -148,6 +153,7 @@ func retryInfo(c discord.Conn) string {
 }
 
 func buildDashboardTemplate(discordConn, jellyfinConn func() connView) (*dashboardTemplates, error) {
+	ver := computeAssetVersion()
 	t, err := template.New("dashboard.html").Funcs(template.FuncMap{
 		"json": func(v any) string {
 			b, _ := json.MarshalIndent(v, "", "  ")
@@ -161,6 +167,11 @@ func buildDashboardTemplate(discordConn, jellyfinConn func() connView) (*dashboa
 		"trigger":        sweep.TriggerLabel,
 		"utc":            utcStamp,
 		"statusMeta":     statusMeta,
+		"statusBucket":   statusBucket,
+		"whatLabel":      whatLabel,
+		"whatTone":       whatTone,
+		"shortID":        shortID,
+		"incidentCounts": countIncidents,
 		"checkTone":      checkTone,
 		"sweepMeta":      sweepMeta,
 		"season":         seasonLabel,
@@ -171,11 +182,114 @@ func buildDashboardTemplate(discordConn, jellyfinConn func() connView) (*dashboa
 		"discordConn":    discordConn,
 		"jellyfinConn":   jellyfinConn,
 		"restartingText": func() string { return card.RestartingNotice },
+		"assetVer":       func() string { return ver },
 	}).ParseFS(templateFS, "templates/dashboard.html")
 	if err != nil {
 		return nil, err
 	}
 	return &dashboardTemplates{t: t}, nil
+}
+
+func computeAssetVersion() string {
+	h := sha256.New()
+	for _, name := range []string{"static/app.css", "static/app.js"} {
+		if b, err := templateFS.ReadFile(name); err == nil {
+			_, _ = h.Write(b)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:assetVersionLen]
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	const csp = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; " +
+		"style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+		"object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", csp)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func staticCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type incidentCounts struct {
+	Active      int
+	NeedsAction int
+	Settled     int
+	Total       int
+}
+
+func statusBucket(s db.IncidentStatus) string {
+	if s == db.StatusManualTestNeeded || s == db.StatusBlocked {
+		return "needs_action"
+	}
+	if lifecycle.Meta(s).Active {
+		return "active"
+	}
+	return "settled"
+}
+
+func countIncidents(incidents []*db.Incident) incidentCounts {
+	c := incidentCounts{Total: len(incidents)}
+	for _, inc := range incidents {
+		switch statusBucket(inc.Status) {
+		case "active":
+			c.Active++
+		case "needs_action":
+			c.NeedsAction++
+		default:
+			c.Settled++
+		}
+	}
+	return c
+}
+
+func whatLabel(what string) string {
+	switch what {
+	case agent.WhatCantPlay:
+		return "CANT PLAY"
+	case agent.WhatBuffering:
+		return "BUFFERING"
+	case agent.WhatSubtitles:
+		return "SUBTITLES"
+	case agent.WhatMissingMedia:
+		return "MISSING"
+	case agent.WhatStuckRead:
+		return "STUCK READ"
+	case agent.WhatLoginFailed:
+		return "LOGIN"
+	case agent.WhatOther:
+		return "OTHER"
+	default:
+		return strings.ToUpper(strings.ReplaceAll(what, "_", " "))
+	}
+}
+
+func whatTone(what string) string {
+	switch what {
+	case agent.WhatStuckRead:
+		return toneRed
+	case agent.WhatCantPlay, agent.WhatBuffering:
+		return toneOrange
+	case agent.WhatSubtitles:
+		return toneBlue
+	case agent.WhatMissingMedia:
+		return toneYellow
+	default:
+		return toneGray
+	}
 }
 
 // dictPairSize is how many args make up one dict entry (a key and a value).

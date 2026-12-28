@@ -26,8 +26,9 @@ func TestActionLog_StatusTones(t *testing.T) {
 		if err := srv.ExecuteTemplateForTest(&b, "incident_actions", data); err != nil {
 			t.Fatal(err)
 		}
-		if want := `tone-` + tone + `">` + string(status); !strings.Contains(b.String(), want) {
-			t.Errorf("%s badge: %s missing from %s", status, want, b.String())
+		want := `status-` + tone + `"><span class="status-dot" aria-hidden="true"></span>` + string(status)
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%s status dot: %s missing from %s", status, want, b.String())
 		}
 	}
 }

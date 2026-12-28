@@ -3,855 +3,67 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{.Title}}</title>
+  <link rel="stylesheet" href="{{.BaseURL}}/static/app.css?v={{assetVer}}" />
   <script src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.0/dist/htmx.min.js"></script>
-  <!-- hx-sse:connect / hx-sse:close / <hx-partial> are implemented by this
-       extension, NOT by htmx core. Without it every hx-sse attribute on this
-       page is inert and the live stream in internal/server/stream.go is never
-       opened by any browser. -->
   <script src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.0/dist/ext/hx-sse.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --surface: white; --line: oklch(92.8% 0.006 264.531); --line-soft: oklch(96.7% 0.003 264.542);
-      --muted: oklch(50% 0.027 264.364); --ink: oklch(21% 0.034 264.665); --tint: oklch(98.5% 0.002 247.839);
-      --hover-tab: oklch(96.7% 0.003 264.542); --accent: oklch(54.6% 0.245 262.881);
-    }
-    .brand { display: flex; align-items: center; gap: 0.5rem; font-size: 1.25rem; line-height: 1.75rem; font-weight: 600; color: var(--ink); }
-    .brand-dot { width: 0.5rem; height: 0.5rem; border-radius: 9999px; background-color: var(--accent); }
-    .tabs { display: flex; gap: 0.25rem; margin-bottom: 1.5rem; box-shadow: inset 0 -1px 0 var(--line); font-size: 0.875rem; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
-    .tabs::-webkit-scrollbar { display: none; }
-    .tab { padding: 0.5rem 0.75rem; border-bottom: 2px solid transparent; border-radius: 0.375rem 0.375rem 0 0; color: var(--muted); text-decoration: none; }
-    .tab:hover { background-color: var(--hover-tab); color: var(--ink); }
-    .tab[aria-current] { border-bottom-color: var(--accent); color: var(--ink); font-weight: 600; }
-    .card { background-color: var(--surface); border: 1px solid var(--line); border-radius: 0.75rem; box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); padding: 1.25rem; margin-bottom: 1.5rem; }
-    .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
-    .card-title { display: flex; align-items: center; gap: 0.375rem; font-size: 1.125rem; line-height: 1.75rem; font-weight: 600; color: var(--ink); }
-    .section-title { margin-bottom: 0.5rem; font-size: 0.75rem; line-height: 1rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
-    .kv { display: inline-flex; flex-wrap: wrap; color: var(--muted); }
-    .kv .v { color: var(--ink); font-weight: 400; }
-    .kv > * + *::before { content: "\00b7"; margin: 0 0.5rem; }
-    .stat { display: inline-flex; align-items: baseline; gap: 0.25rem; padding: 0.125rem 0.5rem; border: 1px solid var(--line); border-radius: 0.5rem; font-size: 0.75rem; line-height: 1rem; color: var(--muted); white-space: nowrap; }
-    .stat b { font-size: 0.875rem; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
-    .stat small { font-size: 0.75rem; color: var(--muted); }
-    .stat-zero b { color: var(--muted); font-weight: 400; }
-    .stats { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
-    .run-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.75rem; }
-    .tbl { width: 100%; border-collapse: collapse; }
-    .tbl th { font-size: 0.75rem; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; text-align: left; color: var(--muted); border-bottom: 1px solid var(--line); }
-    .tbl td { border-bottom: 1px solid var(--line-soft); }
-    .tbl th, .tbl td { padding-right: 1rem; }
-    .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
-    .tbl tbody tr:hover { background-color: var(--tint); }
-    .tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
-    @media (max-width: 639px) { .card { padding: 1rem; } }
-    .btn {
-      display: inline-flex; gap: 0.375rem; align-items: center; padding: 0.375rem 0.75rem;
-      font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; border-radius: 0.25rem;
-      border: 1px solid transparent; cursor: pointer; text-decoration: none;
-    }
-    .btn-primary { background-color: oklch(54.6% 0.245 262.881); color: white; }
-    .btn-primary:hover { background-color: oklch(48.8% 0.243 264.376); }
-    .btn-secondary { background-color: white; border-color: oklch(92.8% 0.006 264.531); color: oklch(27.8% 0.033 256.848); }
-    .btn-secondary:hover { background-color: oklch(98.5% 0.002 247.839); }
-    .btn-danger { background-color: oklch(57.7% 0.245 27.325); color: white; }
-    .btn-danger:hover { background-color: oklch(50.5% 0.213 27.518); }
-    .btn-link { background-color: transparent; border: 0; padding: 0; color: oklch(54.6% 0.245 262.881); }
-    .btn-link:hover { text-decoration: underline; }
-    .btn:disabled { opacity: 0.6; cursor: progress; }
-    form.htmx-request .btn:disabled::before, .btn.htmx-request::before {
-      content: ""; width: 0.75rem; height: 0.75rem; box-sizing: border-box; border-radius: 50%;
-      border: 2px solid currentColor; border-top-color: transparent; animation: btn-spin 0.8s linear infinite;
-    }
-    @keyframes btn-spin { to { transform: rotate(360deg); } }
-    .badge { display: inline-block; padding: 0.125rem 0.5rem; font-size: 0.75rem; line-height: 1rem; font-weight: 500; border-radius: 9999px; white-space: nowrap; }
-    .tone-gray { background-color: oklch(96.7% 0.003 264.542); color: oklch(44.6% 0.03 256.802); }
-    .tone-blue { background-color: oklch(93.2% 0.032 255.585); color: oklch(42.4% 0.199 265.638); }
-    .tone-green { background-color: oklch(96.2% 0.044 156.743); color: oklch(44.8% 0.119 151.328); }
-    .tone-yellow { background-color: oklch(97.3% 0.071 103.193); color: oklch(47.6% 0.114 61.907); }
-    .tone-orange { background-color: oklch(95.4% 0.038 75.164); color: oklch(47% 0.157 37.304); }
-    .tone-red { background-color: oklch(93.6% 0.032 17.717); color: oklch(44.4% 0.177 26.899); }
-    .tone-purple { background-color: oklch(94.6% 0.033 307.174); color: oklch(43.8% 0.218 303.724); }
-    .row {
-      display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; border: 1px solid var(--line);
-      border-radius: 0.75rem; box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); background-color: var(--surface); color: inherit; text-decoration: none;
-    }
-    .row:hover { background-color: var(--tint); }
-    .card .row { border-radius: 0.5rem; box-shadow: none; }
-    .empty { color: oklch(55.1% 0.027 264.364); padding: 1rem 0; font-size: 0.875rem; }
-    .notice { border-radius: 0.25rem; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
-    .notice-ok { background-color: oklch(96.2% 0.044 156.743); color: oklch(44.8% 0.119 151.328); }
-    .notice-err { background-color: oklch(93.6% 0.032 17.717); color: oklch(44.4% 0.177 26.899); }
-    .btn-sm { padding: 0.125rem 0.5rem; font-size: 0.75rem; line-height: 1rem; }
-    .btn[data-reset]:disabled { opacity: 0.4; cursor: default; }
-    .timer-grid { display: grid; grid-template-columns: minmax(0, 1fr) 6rem 5.5rem auto; gap: 0.375rem 0.75rem; align-items: center; }
-    .timer-grid .tabular { font-variant-numeric: tabular-nums; }
-    .timer-err { grid-column: 1 / -1; }
-    @media (max-width: 639px) {
-      .timer-grid { grid-template-columns: 6rem 1fr auto; }
-      .timer-label { grid-column: 1 / -1; margin-top: 0.5rem; }
-    }
-    .tl { list-style: none; margin: 0; padding: 0; }
-    .tl-item { position: relative; min-width: 0; padding: 0 0 1.25rem 2.5rem; font-size: 0.875rem; }
-    .tl-item::before { content: ""; position: absolute; left: 0.8125rem; top: 1.75rem; bottom: 0; width: 2px; background-color: var(--line); }
-    .tl-item:last-child { padding-bottom: 0; }
-    .tl-item:last-child::before { display: none; }
-    .tl-dot {
-      position: absolute; left: 0; top: 0; width: 1.75rem; height: 1.75rem; border-radius: 9999px; box-sizing: border-box;
-      display: flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 600;
-      background-color: var(--surface); border: 2px solid var(--line); color: var(--muted);
-    }
-    .tl-item[data-step] .tl-dot { border-color: var(--accent); color: var(--ink); }
-    .tl-label { margin-bottom: 0.25rem; font-size: 0.75rem; line-height: 1.75rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
-    .tl-text { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .tl-final .tl-body { border-left: 3px solid var(--accent); padding-left: 0.75rem; }
-    .tl-final .tl-label { color: var(--accent); }
-    .tool { margin-top: 0.5rem; padding: 0.375rem 0.625rem; border: 1px solid var(--line); border-radius: 0.5rem; font-size: 0.75rem; }
-    .tool-head { display: flex; flex-wrap: wrap; gap: 0.125rem 0.5rem; align-items: baseline; min-width: 0; }
-    .tool-name { font-family: ui-monospace, monospace; font-weight: 600; color: var(--ink); }
-    .tool-args { color: var(--muted); font-family: ui-monospace, monospace; min-width: 0; overflow-wrap: anywhere; }
-    .tool summary { cursor: pointer; margin-top: 0.25rem; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
-    .tool pre { margin: 0.375rem 0 0; padding: 0.5rem; max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background-color: var(--tint); border: 1px solid var(--line-soft); border-radius: 0.25rem; color: var(--ink); }
-    .tl-live { color: var(--muted); }
-    .tl-live .tl-dot { border-style: dashed; border-color: var(--accent); animation: tl-pulse 1.4s ease-in-out infinite; }
-    .tl-live .tl-label { margin: 0; }
-    .tl-new .tl-body { animation: tl-flash 2s ease-out; }
-    @keyframes tl-pulse { 50% { opacity: 0.4; } }
-    @keyframes tl-flash { from { background-color: color-mix(in oklab, var(--accent) 22%, transparent); } to { background-color: transparent; } }
-    @media (prefers-reduced-motion: reduce) { .tl-live .tl-dot, .tl-new .tl-body { animation: none; } }
-    .info {
-      position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none;
-      width: 1rem; height: 1rem; border-radius: 9999px; border: 1px solid currentColor; cursor: help;
-      font-size: 0.6875rem; line-height: 1; font-style: italic; font-weight: 600; color: oklch(55.1% 0.027 264.364);
-    }
-    .info:hover, .info:focus { color: oklch(37.3% 0.034 259.733); }
-    .info:hover::after, .info:focus::after {
-      content: attr(data-tip); position: absolute; z-index: 30; bottom: calc(100% + 0.375rem); left: 50%;
-      transform: translateX(-50%); width: max-content; max-width: min(18rem, calc(100vw - 2rem));
-      padding: 0.375rem 0.5rem; border-radius: 0.25rem; font-size: 0.75rem; line-height: 1rem;
-      font-style: normal; font-weight: 400; text-align: left; white-space: normal;
-      background-color: oklch(27.8% 0.033 256.848); color: white;
-    }
-    @media (max-width: 639px) {
-      .info { position: static; }
-      .info:hover::after, .info:focus::after { position: fixed; left: 1rem; right: 1rem; bottom: auto; top: 3.5rem; transform: none; width: auto; max-width: none; }
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --surface: oklch(21% 0.025 262); --line: oklch(34% 0.03 260); --line-soft: oklch(28% 0.03 257);
-        --muted: oklch(71% 0.02 261); --ink: oklch(97% 0.003 264); --tint: oklch(25% 0.028 260);
-        --hover-tab: oklch(25% 0.028 260); --accent: oklch(74% 0.13 255);
-        --color-gray-50: oklch(16% 0.02 262);
-        --color-gray-100: oklch(28% 0.03 257);
-        --color-gray-200: oklch(34% 0.03 260);
-        --color-gray-400: oklch(60% 0.02 261);
-        --color-gray-500: oklch(71% 0.02 261);
-        --color-gray-600: oklch(80% 0.015 260);
-        --color-gray-700: oklch(87% 0.01 258);
-        --color-gray-800: oklch(92% 0.006 264);
-        --color-gray-900: oklch(97% 0.003 264);
-        --color-red-100: oklch(30% 0.09 25);
-        --color-orange-100: oklch(31% 0.08 47);
-        --color-amber-50: oklch(25% 0.05 70);
-        --color-yellow-100: oklch(32% 0.07 86);
-        --color-green-100: oklch(30% 0.07 150);
-        --color-blue-100: oklch(30% 0.08 260);
-        --color-purple-50: oklch(24% 0.05 305);
-        --color-purple-100: oklch(30% 0.09 305);
-        --color-purple-200: oklch(38% 0.1 305);
-      }
-      .bg-white { background-color: oklch(21% 0.025 262); }
-      .text-red-600 { color: oklch(72% 0.17 25); }
-      .text-blue-600, .text-blue-700 { color: oklch(74% 0.13 255); }
-      .text-amber-600, .text-amber-700 { color: oklch(80% 0.14 75); }
-      .text-amber-800, .text-amber-900 { color: oklch(88% 0.1 80); }
-      .text-red-800 { color: oklch(85% 0.09 20); }
-      .text-orange-800 { color: oklch(86% 0.09 50); }
-      .text-yellow-800 { color: oklch(90% 0.1 95); }
-      .text-green-800 { color: oklch(87% 0.11 150); }
-      .text-blue-800 { color: oklch(86% 0.08 255); }
-      .text-purple-800 { color: oklch(85% 0.09 305); }
-      .btn-secondary { background-color: oklch(21% 0.025 262); border-color: oklch(45% 0.03 260); color: oklch(92% 0.006 264); }
-      .btn-secondary:hover { background-color: oklch(28% 0.03 257); }
-      .btn-link { background-color: transparent; color: oklch(74% 0.13 255); }
-      .tone-gray { background-color: oklch(28% 0.03 257); color: oklch(80% 0.015 260); }
-      .tone-blue { background-color: oklch(30% 0.08 260); color: oklch(86% 0.08 255); }
-      .tone-green { background-color: oklch(30% 0.07 150); color: oklch(87% 0.11 150); }
-      .tone-yellow { background-color: oklch(32% 0.07 86); color: oklch(90% 0.1 95); }
-      .tone-orange { background-color: oklch(31% 0.08 47); color: oklch(86% 0.09 50); }
-      .tone-red { background-color: oklch(30% 0.09 25); color: oklch(85% 0.09 20); }
-      .tone-purple { background-color: oklch(30% 0.09 305); color: oklch(85% 0.09 305); }
-      .empty { color: oklch(71% 0.02 261); }
-      .notice-ok { background-color: oklch(30% 0.07 150); color: oklch(87% 0.11 150); }
-      .notice-err { background-color: oklch(30% 0.09 25); color: oklch(85% 0.09 20); }
-      .info { color: oklch(71% 0.02 261); }
-      .info:hover, .info:focus { color: oklch(92% 0.006 264); }
-      .info:hover::after, .info:focus::after { background-color: oklch(37.3% 0.034 259.733); color: oklch(96.7% 0.003 264.542); }
-    }
-    #notice { position: sticky; top: 0; z-index: 10; }
-    #notice .notice { margin-bottom: 0.75rem; }
-    #progress {
-      position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 20; opacity: 0;
-      background: linear-gradient(90deg, transparent, oklch(54.6% 0.245 262.881), transparent);
-      background-size: 40% 100%; background-repeat: no-repeat;
-    }
-    #progress.htmx-request { opacity: 1; animation: progress-slide 1.1s linear infinite; }
-    @keyframes progress-slide { from { background-position: -40% 0; } to { background-position: 140% 0; } }
-  </style>
-  <script>
-    (function () {
-      var notice = function () { return document.getElementById("notice"); };
-      var key = function (ctx) { return ctx && ctx.request ? ctx.request.method + " " + ctx.request.action : ""; };
-      var show = function (text, ctx, tone) {
-        var n = notice();
-        if (!n) return;
-        var p = document.createElement("p");
-        p.className = "notice " + (tone || "notice-err");
-        p.textContent = text;
-        p.dataset.src = key(ctx);
-        n.replaceChildren(p);
-      };
-      document.addEventListener("htmx:before:request", function (e) {
-        var n = notice();
-        if (n && e.target.matches && e.target.matches("form, button")) n.replaceChildren();
-      });
-      document.addEventListener("htmx:before:swap", function (e) {
-        var ctx = e.detail.ctx;
-        if (!ctx.response) return;
-        if (ctx.response.status < 400) {
-          var n = notice(), p = n && n.querySelector("p[data-src]");
-          if (p && p.dataset.src === key(ctx)) n.replaceChildren();
-          return;
-        }
-        e.preventDefault();
-        var text = new DOMParser().parseFromString(ctx.text || "", "text/html").body.textContent.trim();
-        show(text || "Request failed (" + ctx.response.status + ")", ctx, text === {{restartingText}} ? "tone-yellow" : "");
-      });
-      document.addEventListener("htmx:error", function (e) {
-        show("Request failed: could not reach Mendarr.", e.detail && e.detail.ctx);
-      });
-      var sync = function (i) {
-        var b = i.form && i.form.querySelector('[data-reset="' + i.name + '"]');
-        if (b) b.disabled = i.value === b.dataset.default;
-      };
-      document.addEventListener("input", function (e) {
-        if (e.target.matches && e.target.matches("input[type=number]")) sync(e.target);
-      });
-      document.addEventListener("click", function (e) {
-        var b = e.target.closest && e.target.closest("[data-reset]");
-        var i = b && b.form && b.form.elements.namedItem(b.dataset.reset);
-        if (i) { i.value = b.dataset.default; sync(i); }
-      });
-      document.addEventListener("DOMContentLoaded", function () {
-        var steps = function () { return document.querySelectorAll("#incident-transcript [data-step]"); };
-        var ids = function () { return [].map.call(steps(), function (e) { return e.dataset.step; }); };
-        var runOf = function () { var t = document.getElementById("incident-transcript"); return t ? t.dataset.run : ""; };
-        var seen = ids(), run = runOf(), nearBottom = true;
-        var calm = matchMedia("(prefers-reduced-motion: reduce)");
-        var track = function () { nearBottom = innerHeight + scrollY >= document.documentElement.scrollHeight - 160; };
-        addEventListener("scroll", track, { passive: true });
-        track();
-        new MutationObserver(function (muts) {
-          if (!muts.some(function (m) {
-            return [].some.call(m.addedNodes, function (n) { return n.id === "incident-transcript"; });
-          })) return;
-          if (runOf() !== run) seen = [];
-          run = runOf();
-          var fresh = [].filter.call(steps(), function (e) { return seen.indexOf(e.dataset.step) < 0; });
-          if (fresh.length && !calm.matches) {
-            fresh.forEach(function (e) { e.classList.add("tl-new"); });
-            if (nearBottom) fresh[fresh.length - 1].scrollIntoView({ block: "nearest", behavior: "smooth" });
-          }
-          seen = ids();
-        }).observe(document.body, { childList: true, subtree: true });
-      });
-    })();
-  </script>
+  <script src="{{.BaseURL}}/static/app.js?v={{assetVer}}" defer></script>
 </head>
 {{end}}
 
 {{define "page_top"}}<!doctype html>
 <html lang="en">
-  {{template "head" (dict "Title" .Title)}}
-  <body class="bg-gray-50 font-sans">
+  {{template "head" (dict "Title" .Title "BaseURL" .BaseURL)}}
+  <body data-restarting-text="{{restartingText}}">
     <div id="progress" class="htmx-indicator" aria-hidden="true"></div>
-    <div class="max-w-5xl mx-auto px-4 py-8">
-      <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <h1 class="brand"><span class="brand-dot" aria-hidden="true"></span>Mendarr</h1>
-        {{with discordConn}}{{if .Header}}<span class="flex items-center gap-1.5">{{template "badge" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
-        {{template "pause_toggle" (dict "BaseURL" .BaseURL "Paused" .Paused)}}
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <a href="{{.BaseURL}}/" class="brand"><span class="brand-dot" aria-hidden="true"></span>mendarr</a>
+          {{template "tabs" (dict "BaseURL" .BaseURL "Active" .Active)}}
+        </div>
+        <div class="topbar-right">
+          {{with discordConn}}{{if .Header}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+          {{if .Stream}}<span id="stream-status" class="status status-green"><span class="status-dot" aria-hidden="true"></span>live</span>{{end}}
+          <span id="deferred-status" class="chip tone-yellow" hidden></span>
+          {{template "pause_toggle" (dict "BaseURL" .BaseURL "Paused" .Paused)}}
+        </div>
       </div>
-      {{template "tabs" (dict "BaseURL" .BaseURL "Active" .Active)}}
+    </header>
+    <main class="shell">
+      <div id="stream-banner" class="alert alert-warn" role="status" hidden>Live stream disconnected. Retrying in the background.</div>
       <div id="notice" aria-live="polite">{{with .Done}}{{template "ok_notice" .}}{{end}}</div>
 {{end}}
 
 {{define "page_bottom"}}
-    </div>
+    </main>
+    <footer class="footer">
+      <div class="footer-inner">
+        <span class="mono">mendarr</span>
+        <button type="button" class="btn btn-secondary btn-xs" data-shortcuts-open="1">? shortcuts</button>
+      </div>
+    </footer>
+    <dialog id="shortcuts-dialog" class="shortcuts-dialog" aria-labelledby="shortcuts-title">
+      <div class="pane-head">
+        <h2 id="shortcuts-title" class="pane-title">Keyboard shortcuts</h2>
+        <button type="button" class="btn btn-secondary btn-xs" data-shortcuts-close="1">Close</button>
+      </div>
+      <div class="pane-body">
+        <ul class="shortcut-list">
+          <li><span>Select next / previous row</span><span class="shortcut-key">j / k</span></li>
+          <li><span>Open selected row</span><span class="shortcut-key">Enter</span></li>
+          <li><span>Focus filter</span><span class="shortcut-key">/</span></li>
+          <li><span>Switch primary view</span><span class="shortcut-key">1 – 4</span></li>
+          <li><span>Disarm / close / blur</span><span class="shortcut-key">Esc</span></li>
+          <li><span>Toggle shortcuts</span><span class="shortcut-key">?</span></li>
+        </ul>
+      </div>
+    </dialog>
   </body>
 </html>
 {{end}}
 
-{{define "info"}}<span class="info" tabindex="0" role="img" aria-label="{{.}}" data-tip="{{.}}">i</span>{{end}}
-
-{{define "empty"}}<p class="empty">{{.}}</p>{{end}}
-
-{{define "stat"}}<span class="stat{{if not .N}} stat-zero{{end}}"><b>{{.N}}</b>{{with .Max}}<small>/ {{.}}</small>{{end}}<span>{{if and (eq .N 1) .One}}{{.One}}{{else}}{{.Label}}{{end}}</span></span>{{end}}
-
-{{define "badge"}}<span class="badge tone-{{.Tone}}">{{.Word}}</span>{{end}}
-
-{{define "ok_notice"}}<p class="notice {{if restarting .}}tone-yellow{{else}}notice-ok{{end}}">{{.}}</p>{{end}}
-
-{{define "notice"}}{{if or .Ok .Err}}<div id="notice" hx-swap-oob="innerHTML">{{with .Ok}}{{template "ok_notice" .}}{{end}}{{with .Err}}<p class="notice notice-err">{{.}}</p>{{end}}</div>{{end}}{{end}}
-
-{{define "pause_toggle"}}
-<div id="pause-toggle" class="flex items-center gap-3">
-  {{if .Paused}}
-  <span class="text-sm font-medium text-red-600">⏸ Autonomous actions paused</span>
-  <button
-    hx-post="{{.BaseURL}}/resume"
-    hx-target="#pause-toggle"
-    hx-swap="outerHTML"
-    hx-disable="this"
-    class="btn btn-primary"
-  >
-    Resume
-  </button>
-  {{else}}
-  <button
-    hx-post="{{.BaseURL}}/pause"
-    hx-target="#pause-toggle"
-    hx-swap="outerHTML"
-    hx-disable="this"
-    class="btn btn-secondary"
-  >
-    Pause agent
-  </button>
-  {{end}}
-</div>
-{{end}}
-
-{{define "pause_response"}}{{template "pause_toggle" .}}{{template "notice" (dict "Ok" .Notice)}}{{end}}
-
-{{define "ts"}}{{with utc .}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Rel}}</time>{{else}}never{{end}}{{end}}
-
-{{template "page_top" (dict "Title" "Mendarr" "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done)}}
-      <!-- Connects but never itself swaps (hx-swap="none"); incoming
-           <hx-partial> elements target #incidents-list by id instead. -->
-      <div hx-sse:connect="{{.BaseURL}}/events" hx-swap="none"></div>
-      {{with .Undelivered}}<p class="mb-3 flex items-center gap-1.5 text-sm text-gray-600">{{.}} {{if eq . 1}}message{{else}}messages{{end}} could not be delivered{{template "info" "Discord DMs and Seerr calls given up after 24 hours of retries in the last 7 days; see the mendarr log."}}</p>{{end}}
-      {{template "incidents_list" .}}
-{{template "page_bottom"}}
-
-{{define "incidents_list"}}
-<div id="incidents-list" class="space-y-3">
-  {{range .Incidents}}
-  <a class="row" href="{{$.BaseURL}}/incidents/{{.ID}}">
-    <div class="min-w-0 flex-1">
-      <div class="flex items-start justify-between gap-4">
-        <div class="font-medium text-gray-900">{{.Title}}</div>
-        <span class="shrink-0">{{template "badge" (dict "Tone" (statusMeta .Status).Tone "Word" (statusMeta .Status).Label)}}</span>
-      </div>
-      <div class="text-sm text-gray-500 mt-0.5">
-        {{.What}} · {{.Source}} · {{template "ts" .CreatedAt}}
-      </div>
-      {{if .AutonomousLocked}}
-      <div class="mt-2 text-xs text-red-600">🔒 Autonomous actions locked</div>
-      {{end}}
-    </div>
-    <span class="text-xl text-gray-500" aria-hidden="true">›</span>
-  </a>
-  {{else}}
-  {{template "empty" "No incidents yet."}}
-  {{end}}
-</div>
-{{end}}
-
-{{define "incident"}}{{template "page_top" (dict "Title" (printf "Incident %s · Mendarr" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done)}}
-      <div class="mb-6"><a href="{{.BaseURL}}/" class="btn btn-secondary">← All incidents</a></div>
-
-      <div
-        hx-sse:connect="{{.BaseURL}}/incidents/{{.Incident.ID}}/events"
-        hx-swap="none"
-      ></div>
-
-      {{template "incident_card" .}} {{template "incident_actions" .}}
-      {{template "incident_transcript" .}}
-{{template "page_bottom"}}{{end}}
-
-{{define "incident_card"}}
-<div id="incident-card" class="card">
-  <div class="card-head">
-    <div>
-      <h2 class="card-title">{{.Incident.Title}}</h2>
-      <p class="text-sm text-gray-500 mt-1">
-        #{{.Incident.ID}} · {{.Incident.Source}} · reported by
-        {{.Incident.ReportedBy}}
-      </p>
-    </div>
-    <div class="flex items-center gap-1.5">
-      {{template "badge" (dict "Tone" (statusMeta .Incident.Status).Tone "Word" (statusMeta .Incident.Status).Label)}}
-      {{with .Owner.Meta.Info}}{{template "info" .}}{{end}}
-      {{if .Owner.Parked}}{{template "badge" (dict "Tone" "gray" "Word" "paused")}}{{template "info" "Runs when autonomous actions resume"}}{{end}}
-      {{if .Owner.BudgetSpent}}{{template "badge" (dict "Tone" "orange" "Word" "budget spent")}}{{end}}
-    </div>
-  </div>
-
-  {{if .Incident.Details}}
-  <p class="mt-4 text-sm text-gray-700">{{.Incident.Details}}</p>
-  {{end}}
-
-  {{if .FoldedReports}}
-  <div class="mt-4">
-    <h3 class="section-title">Additional reports ({{len .FoldedReports}})</h3>
-    <ul class="mt-1 space-y-1 text-xs text-gray-600">
-      {{range .FoldedReports}}
-      <li>{{utc .At}} · {{.Reporter}} ({{.Source}}){{if .Details}} — {{.Details}}{{end}}</li>
-      {{end}}
-    </ul>
-  </div>
-  {{end}}
-
-  {{if .Siblings}}
-  <div class="mt-4">
-    <h3 class="section-title">Related unresolved incidents</h3>
-    <ul class="mt-1 space-y-1 text-xs text-gray-600">
-      {{range .Siblings}}
-      <li>
-        <a href="{{$.BaseURL}}/incidents/{{.ID}}" class="text-blue-600 hover:underline">#{{.ShortID}}</a>
-        · {{.Title}} · {{.What}} ·
-        {{template "badge" (dict "Tone" (statusMeta .Status).Tone "Word" (statusMeta .Status).Label)}}
-      </li>
-      {{end}}
-    </ul>
-  </div>
-  {{end}}
-
-  <!-- Prefer the structured report (.Finding, typed via
-       agent.ParseDiagnosticResult) over the raw JSON dump; fall back to the
-       raw dump only if the stored finding doesn't decode into that shape. -->
-  {{if .Finding}}
-  <div class="mt-6">
-    <h3 class="section-title">Agent diagnosis</h3>
-    <div class="bg-gray-50 border border-gray-200 rounded-sm p-4">
-      <div class="flex items-start justify-between gap-3">
-        <p class="text-sm text-gray-800">{{.Finding.RootCause}}</p>
-        <span class="shrink-0">{{template "badge" (dict "Tone" (confidenceTone .Finding.Confidence) "Word" (printf "%s confidence" .Finding.Confidence))}}</span>
-      </div>
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <code class="px-2 py-0.5 bg-gray-200 text-gray-800 text-xs rounded-sm"
-          >{{.Finding.PrimaryAction}}</code
-        >
-        {{if .Finding.RequiresApproval}}
-        {{template "badge" (dict "Tone" "orange" "Word" "requires owner approval")}}
-        {{end}}
-      </div>
-      <p class="mt-2 text-xs text-gray-600">{{.Finding.PrimaryReason}}</p>
-
-      {{if .Finding.FallbackAction}}
-      <p class="mt-2 text-xs text-gray-500">
-        Fallback: <code>{{.Finding.FallbackAction}}</code>
-      </p>
-      {{end}} {{if .Finding.EscalateAction}}
-      <p class="mt-2 text-xs text-gray-500">
-        Escalation: <code>{{.Finding.EscalateAction}}</code>
-        {{if .Finding.EscalateParams}} — {{json .Finding.EscalateParams}}{{end}}
-      </p>
-      {{end}} {{if .Finding.VerifyAfterSeconds}}
-      <p class="mt-2 text-xs text-gray-500">
-        Re-checking in ~{{.Finding.VerifyAfterSeconds}}s{{if .Finding.UserETAMinutes}}
-        (told the reporter ~{{.Finding.UserETAMinutes}} min){{end}}
-      </p>
-      {{end}} {{if .Finding.PreFix}}
-      <details class="mt-3">
-        <summary class="text-xs text-gray-500 cursor-pointer">
-          Pre-fix signature
-        </summary>
-        <pre class="mt-1 text-xs overflow-auto">{{json .Finding.PreFix}}</pre>
-      </details>
-      {{end}}
-      <details class="mt-3">
-        <summary class="text-xs text-gray-500 cursor-pointer">
-          Raw JSON
-        </summary>
-        <pre class="mt-1 text-xs overflow-auto">{{json .Incident.Finding}}</pre>
-      </details>
-    </div>
-  </div>
-  {{else if .Incident.Finding}}
-  <div class="mt-6">
-    <h3 class="section-title">Agent diagnosis</h3>
-    <pre
-      class="bg-gray-50 border border-gray-200 rounded-sm p-3 text-xs overflow-auto"
-    >
-{{json .Incident.Finding}}</pre
-    >
-  </div>
-  {{end}}
-
-  {{if .Incident.AutonomousLocked}}
-  <div class="mt-4 flex items-center gap-2 text-sm text-red-600">
-    🔒 Autonomous actions locked — the agent will not act on this incident
-    until you unlock it.
-  </div>
-  {{end}}
-
-  <div class="mt-4 flex flex-wrap gap-3">
-    {{range .Owner.Buttons}}
-    {{if eq .Path "rerun"}}
-    <form
-      hx-post="{{$.BaseURL}}/incidents/{{$.Incident.ID}}/rerun"
-      hx-swap="outerHTML"
-      hx-target="body"
-      hx-disable="this"
-      class="inline-flex flex-wrap items-center gap-2"
-    >
-      <input type="hidden" name="v" value="v{{$.Owner.Version}}" />
-      <button type="submit" class="btn btn-secondary">
-        {{.Label}}
-      </button>
-      <label class="inline-flex items-center gap-1 text-xs text-gray-600 cursor-pointer">
-        <input type="checkbox" name="silent" value="1" />
-        Silent
-      </label>
-      <label class="inline-flex items-center gap-1 text-xs text-gray-600 cursor-pointer">
-        <input type="checkbox" name="diagnose_only" value="1" />
-        Diagnose only
-      </label>
-    </form>
-    {{else}}
-    <button
-      hx-post="{{$.BaseURL}}/incidents/{{$.Incident.ID}}/{{.Path}}"
-      hx-vals='{"v":"v{{$.Owner.Version}}"{{if .Op}},"op":"{{.Op}}","opv":"{{.OpV}}"{{end}}}'
-      hx-swap="outerHTML"
-      hx-target="body"
-      hx-disable="this"
-      class="btn btn-secondary"
-    >
-      {{.Label}}
-    </button>
-    {{with .Next}}<span class="self-center text-sm text-gray-600">{{.}}</span>{{end}}
-    {{end}}
-    {{end}}
-  </div>
-  {{with .Owner.Partial}}<p class="mt-2 flex items-center gap-1.5 text-sm text-gray-600">{{.}}{{with $.Owner.PartialInfo}}{{template "info" .}}{{end}}</p>{{end}}
-
-  {{if and .Owner.Preview .Finding}}
-  <div class="mt-4 border-t border-gray-200 pt-4">
-    <h3 class="text-sm font-semibold text-gray-700 mb-2">
-      Recommended escalation: {{if eq .Finding.EscalateAction
-      "remove_and_search"}}remove &amp; re-search{{else}}delete torrent &amp;
-      re-add{{end}}
-    </h3>
-    <div class="flex flex-wrap gap-3">
-      <button
-        hx-get="{{.BaseURL}}/incidents/{{.Incident.ID}}/escalation-preview"
-        hx-vals='{"v":"v{{.Owner.Version}}"}'
-        hx-target="#escalation-preview"
-        hx-swap="innerHTML"
-        hx-disable="this"
-        hx-indicator="this, #progress"
-        class="btn btn-secondary"
-      >
-        Preview
-      </button>
-    </div>
-    <div id="escalation-preview" class="mt-3">{{with .StoredPreview}}{{template "escalation_preview" .}}{{end}}</div>
-  </div>
-  {{end}}
-
-  {{if and .Owner.Keep .PendingOutcome}}
-  <div class="mt-4 border-t border-gray-200 pt-4">
-    <h3 class="text-sm font-semibold text-gray-700 mb-2 flex items-center gap-1.5">
-      <span>Searched for {{.PendingOutcome.Title}}{{if ge .PendingOutcome.Season 0}} season
-      {{.PendingOutcome.Season}}{{if ge .PendingOutcome.Episode 0}} episode
-      {{.PendingOutcome.Episode}}{{end}}{{end}}, but no release was found (yet)</span>
-      {{template "info" (printf "Keep searching re-checks periodically for %s instead of giving up now." .KeepSearchingSpan)}}
-    </h3>
-    <button
-      hx-post="{{.BaseURL}}/incidents/{{.Incident.ID}}/keep-searching"
-      hx-vals='{"v":"v{{.Owner.Version}}"}'
-      hx-swap="outerHTML"
-      hx-target="body"
-      hx-disable="this"
-      class="btn btn-secondary"
-    >
-      Keep searching
-    </button>
-  </div>
-  {{end}}
-</div>
-{{end}}
-
-{{define "incident_actions"}}
-<div id="incident-actions" class="card">
-  <h3 class="card-title mb-3">Action log</h3>
-  <div class="space-y-2">
-    {{range .Actions}}
-    <div class="bg-white border border-gray-200 rounded-sm p-3 text-sm">
-      <div class="flex justify-between">
-        <span class="font-medium text-gray-800">{{.Action}}</span>
-        <span class="text-xs text-gray-500"
-          >{{.TriggeredBy}} {{template "badge" (dict "Tone" (actionTone .Status) "Word" .Status)}}</span
-        >
-      </div>
-      {{if .Result}}
-      <div class="mt-1 text-xs text-gray-600 break-all">{{.Result}}</div>
-      {{end}} {{if .Error}}
-      <div class="mt-1 text-xs text-red-600">{{.Error}}</div>
-      {{end}}
-    </div>
-    {{else}}
-    {{template "empty" "No actions yet."}}
-    {{end}}
-  </div>
-</div>
-{{end}}
-
-{{define "incident_transcript"}}
-<div id="incident-transcript" data-turns="{{.Turns}}" data-run="{{.Run}}" class="card">
-  <div class="card-head mb-3">
-    <h3 class="card-title flex items-center gap-2">
-      <span>Thought process</span>
-      {{if .DiagnoseOnly}}{{template "badge" (dict "Tone" "blue" "Word" "diagnose only")}}{{end}}
-    </h3>
-    <div class="flex items-center gap-3">
-      {{if not .Full}}
-      <a
-        href="{{.BaseURL}}/incidents/{{.Incident.ID}}/transcript"
-        class="btn btn-link"
-        >Full thought process →</a
-      >
-      {{end}}
-      <a
-        href="{{.BaseURL}}/incidents/{{.Incident.ID}}/export"
-        download
-        class="btn btn-secondary"
-        >Export log</a
-      >
-    </div>
-  </div>
-  {{if .EarlierSteps}}
-  <a href="{{.BaseURL}}/incidents/{{.Incident.ID}}/transcript" class="btn btn-link text-sm mb-3">{{.EarlierSteps}} earlier step{{if ne .EarlierSteps 1}}s{{end}} →</a>
-  {{end}}
-  {{if or .Transcript .Live}}
-  <ol class="tl">
-    {{range .Transcript}}
-    <li class="tl-item{{if .Final}} tl-final{{end}}" data-step="{{if eq .Role "assistant"}}{{.Round}}{{else}}{{.Role}}{{end}}">
-      <span class="tl-dot" aria-hidden="true">{{if eq .Role "assistant"}}{{.Round}}{{end}}</span>
-      <div class="tl-body">
-        <div class="tl-label">{{if eq .Role "assistant"}}{{if .Final}}Conclusion{{else}}Step {{.Round}}{{end}}{{else if eq .Role "user"}}Report{{else}}Instructions{{end}}</div>
-        {{if .Content}}<div class="tl-text">{{.Content}}</div>{{end}}
-        {{range .Tools}}
-        <div class="tool">
-          <div class="tool-head">
-            <code class="tool-name">{{.Name}}</code>
-            {{if .ArgsLine}}<span class="tool-args" title="{{.Arguments}}">{{.ArgsLine}}</span>{{end}}
-          </div>
-          <details>
-            <summary>{{if .ResultTop}}{{.ResultTop}}{{else}}(empty result){{end}}</summary>
-            <pre>{{.Result}}</pre>
-          </details>
-        </div>
-        {{end}}
-      </div>
-    </li>
-    {{end}}
-    {{if .Live}}
-    <li class="tl-item tl-live"><span class="tl-dot" aria-hidden="true"></span><div class="tl-label">Working on step {{.NextStep}}…</div></li>
-    {{end}}
-  </ol>
-  {{else}}
-  {{template "empty" "No conversation recorded yet."}}
-  {{end}}
-</div>
-{{end}}
-
-{{define "transcript_page"}}{{template "page_top" (dict "Title" (printf "Thought process · Incident %s · Mendarr" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused)}}
-      <a
-        href="{{.BaseURL}}/incidents/{{.Incident.ID}}"
-        class="text-sm text-blue-600 hover:underline inline-block mb-6"
-        >← Back to incident</a
-      >
-
-      <!-- ?full=1 tells incidentEvents to send only the incident-transcript
-           partial, rendered with Full=true — this page has no
-           incident-card/incident-actions elements to target. -->
-      <div
-        hx-sse:connect="{{.BaseURL}}/incidents/{{.Incident.ID}}/events?full=1"
-        hx-swap="none"
-      ></div>
-
-      <h2 class="card-title mb-6">{{.Incident.Title}}</h2>
-
-      {{template "incident_transcript" .}}
-{{template "page_bottom"}}{{end}}
-
-{{define "escalation_preview"}}
-<div class="bg-purple-50 border border-purple-200 rounded-sm p-3">
-  {{if .Error}}
-  {{if restarting .Error}}<p class="notice tone-yellow">{{.Error}}</p>{{else}}<p class="text-xs text-red-600">{{.Error}}</p>{{end}}
-  {{else}}
-  <h4 class="text-xs font-semibold text-purple-800 mb-1">Plan preview</h4>
-  {{if .ReadableFile}}
-  <div class="mb-2 border border-amber-400 bg-amber-50 rounded-sm p-2">
-    <p class="text-xs font-semibold text-amber-900">
-      A file this plan would delete currently reads fine
-    </p>
-    <p class="text-xs text-amber-800 mt-1 break-all">{{.ReadableFile}}</p>
-    <p class="text-xs text-amber-800 mt-1">
-      Stated reason: <strong>{{.Reason}}</strong>. That is not a readability
-      claim, so it was not refused &mdash; but the file is readable, so either
-      the diagnosis is about content rather than corruption, or the scope is
-      wider than the problem.
-    </p>
-  </div>
-  {{else if and .ReadabilityUnknown .StuckRead}}
-  <p class="mb-2 text-xs text-gray-600">
-    Not probed: reading a stuck file would hang.
-  </p>
-  {{else if .ReadabilityUnknown}}
-  <p class="mb-2 text-xs text-gray-600">
-    Readability unknown &mdash; no mendarr-agent configured, so the files this
-    plan would delete could not be tested.
-  </p>
-  {{end}}
-  <pre class="text-xs overflow-auto">{{json .Plan}}</pre>
-  <form
-    hx-post="{{.BaseURL}}/incidents/{{.IncidentID}}/approve-escalation"
-    hx-swap="outerHTML"
-    hx-target="body"
-    hx-confirm="This deletes the current file(s), blocklists the release, and starts a fresh search. Continue?"
-    hx-disable="find button"
-    class="mt-3"
-  >
-    <input type="hidden" name="plan_fp" value="{{.PlanFP}}" />
-    <input type="hidden" name="v" value="v{{.Version}}" />
-    <button type="submit" class="btn btn-danger">
-      Approve &amp; Run
-    </button>
-  </form>
-  {{end}}
-</div>
-{{end}}
-
-{{define "selftest"}}{{template "page_top" (dict "Title" "Live tool check · Mendarr" "BaseURL" .BaseURL "Active" "selftest" "Paused" .Paused)}}
-      <div class="card">
-        <h2 class="card-title mb-4">Live tool check {{template "info" "Drives every agent tool against the real configured services and reports whether each one works."}}</h2>
-        {{with discordConn}}{{if .Word}}<p class="mb-4 flex items-center gap-1.5">{{template "badge" .}}{{with .Info}}{{template "info" .}}{{end}}</p>{{end}}{{end}}
-        {{with jellyfinConn}}{{if .Word}}<p class="mb-4 flex items-center gap-1.5">{{template "badge" .}}{{with .Info}}{{template "info" .}}{{end}}</p>{{end}}{{end}}
-
-        {{if not .Configured}}
-        <p class="notice notice-err">Live checks not configured.</p>
-        {{else}}
-        <form
-          hx-post="{{.BaseURL}}/selftest/run"
-          hx-target="#selftest-results"
-          hx-swap="innerHTML"
-          hx-disable="find button"
-          hx-indicator="this, #progress"
-          class="flex items-center gap-4 mb-1"
-        >
-          <label class="flex items-center gap-2 text-sm text-gray-700">
-            <input type="checkbox" name="write" />
-            Include safe writes (rescans, cache cleanup, repair sweeps)
-          </label>
-          <button
-            type="submit"
-            class="btn btn-primary"
-          >
-            Run checks
-          </button>
-        </form>
-
-        <div id="selftest-results">
-          {{if .Running}}<p class="mb-2">{{template "badge" (dict "Tone" "blue" "Word" "Running…")}}</p>{{end}}
-          {{if .Report}} {{template "selftest_table" .Report}} {{else if not .Running}}
-          {{template "empty" "No checks run yet."}}
-          {{end}}
-        </div>
-        {{end}}
-      </div>
-{{template "page_bottom"}}{{end}}
-
-{{define "selftest_error"}}
-<p class="notice notice-err">{{.}}</p>
-{{end}}
-
-{{define "selftest_table"}}
-<div>
-  <p class="text-xs text-gray-500 mb-2">
-    {{template "ts" .StartedAt}} · write={{.Options.AllowWrite}}
-    disruptive={{.Options.AllowDisruptive}}
-  </p>
-
-  {{if or .Fixtures.SeriesTitle .Fixtures.MovieTitle .Fixtures.TorrentName .Fixtures.SamplePath}}
-  <p class="text-xs text-gray-600 mb-2">
-    fixtures: {{if .Fixtures.SeriesTitle}}sonarr="{{.Fixtures.SeriesTitle}}"
-    {{end}} {{if .Fixtures.MovieTitle}}radarr="{{.Fixtures.MovieTitle}}"
-    {{end}} {{if .Fixtures.TorrentName}}torrent="{{.Fixtures.TorrentName}}"
-    {{end}} {{if .Fixtures.ReaddTorrentName}}readd="{{.Fixtures.ReaddTorrentName}}"
-    {{end}} {{if .Fixtures.SamplePath}}file={{.Fixtures.SamplePath}}{{end}}
-  </p>
-  {{end}} {{range .Fixtures.Notes}}
-  <p class="text-xs text-amber-600">! {{.}}</p>
-  {{end}}
-
-  <div class="overflow-x-auto">
-    <table class="tbl mt-3 text-sm">
-      <thead>
-        <tr>
-          <th class="py-1 pr-3">Tool</th>
-          <th class="py-1 pr-3">Risk</th>
-          <th class="py-1 pr-3">Status</th>
-          <th class="py-1 pr-3 num">Latency</th>
-          <th class="py-1">Detail</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{range .Results}}
-        <tr class="border-b border-gray-100">
-          <td class="py-1.5 pr-3 font-medium text-gray-800">{{.Tool}}</td>
-          <td class="py-1.5 pr-3 text-gray-500">{{.Risk}}</td>
-          <td class="py-1.5 pr-3">
-            {{template "badge" (dict "Tone" (checkTone .Status) "Word" .Status)}}
-          </td>
-          <td class="py-1.5 pr-3 text-gray-500 num">
-            {{if .LatencyMS}}{{.LatencyMS}}ms{{else}}-{{end}}
-          </td>
-          <td class="py-1.5 text-gray-600">
-            {{if .Error}}{{.Error}}{{else}}{{.Detail}}{{end}}
-          </td>
-        </tr>
-        {{end}}
-      </tbody>
-    </table>
-  </div>
-
-  {{if .Env}}
-  <h4 class="section-title mt-4">Environment</h4>
-  <div class="overflow-x-auto">
-    <table class="tbl text-sm">
-      <tbody>
-        {{range .Env}}
-        <tr class="border-b border-gray-100">
-          <td class="py-1.5 pr-3 font-medium text-gray-800">{{.Tool}}</td>
-          <td class="py-1.5 pr-3">
-            {{template "badge" (dict "Tone" (checkTone .Status) "Word" .Status)}}
-          </td>
-          <td class="py-1.5 text-gray-600">
-            {{if .Error}}{{.Error}}{{else}}{{.Detail}}{{end}}
-          </td>
-        </tr>
-        {{end}}
-      </tbody>
-    </table>
-  </div>
-  {{end}}
-</div>
-{{end}}
-
 {{define "tabs"}}
-<nav class="tabs">
+<nav class="tabs" aria-label="Primary">
   <a
     href="{{.BaseURL}}/"{{if eq .Active "issues"}} aria-current="page"{{end}}
     class="tab"
@@ -875,100 +87,795 @@
 </nav>
 {{end}}
 
-{{define "maintenance"}}{{template "page_top" (dict "Title" "Maintenance · Mendarr" "BaseURL" .BaseURL "Active" "maintenance" "Paused" .Paused)}}
-      {{with .Card}}{{template "sweep_card" .}}{{else}}
-      <div class="card">
-        <h2 class="card-title mb-1">Pack sweep</h2>
-        <p class="notice notice-err">sweep unavailable (Sonarr not configured)</p>
+{{define "info"}}<span class="info" tabindex="0" role="img" aria-label="{{.}}" data-tip="{{.}}">i</span>{{end}}
+
+{{define "empty"}}<p class="empty">{{.}}</p>{{end}}
+
+{{define "stat"}}<span class="stat{{if not .N}} stat-zero{{end}}"><b>{{.N}}</b>{{with .Max}}<small>/ {{.}}</small>{{end}}<span>{{if and (eq .N 1) .One}}{{.One}}{{else}}{{.Label}}{{end}}</span></span>{{end}}
+
+{{define "status_dot"}}<span class="status status-{{.Tone}}"><span class="status-dot" aria-hidden="true"></span>{{.Word}}</span>{{end}}
+
+{{define "chip"}}<span class="chip tone-{{.Tone}}">{{.Word}}</span>{{end}}
+
+{{define "ok_notice"}}<p class="notice {{if restarting .}}tone-yellow{{else}}notice-ok{{end}}">{{.}}</p>{{end}}
+
+{{define "notice"}}{{if or .Ok .Err}}<div id="notice" hx-swap-oob="innerHTML">{{with .Ok}}{{template "ok_notice" .}}{{end}}{{with .Err}}<p class="notice notice-err">{{.}}</p>{{end}}</div>{{end}}{{end}}
+
+{{define "pause_toggle"}}
+<div id="pause-toggle" class="cluster-sm">
+  {{if .Paused}}
+  <span class="status status-red"><span class="status-dot" aria-hidden="true"></span>Autonomous actions paused</span>
+  <button
+    hx-post="{{.BaseURL}}/resume"
+    hx-target="#pause-toggle"
+    hx-swap="outerHTML"
+    hx-disable="this"
+    class="btn btn-primary btn-xs"
+  >
+    Resume
+  </button>
+  {{else}}
+  <button
+    hx-post="{{.BaseURL}}/pause"
+    hx-target="#pause-toggle"
+    hx-swap="outerHTML"
+    hx-disable="this"
+    class="btn btn-danger btn-xs"
+  >
+    Pause agent
+  </button>
+  {{end}}
+</div>
+{{end}}
+
+{{define "pause_response"}}{{template "pause_toggle" .}}{{template "notice" (dict "Ok" .Notice)}}{{end}}
+
+{{define "ts"}}{{with utc .}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Rel}}</time>{{else}}never{{end}}{{end}}
+
+{{template "page_top" (dict "Title" "Mendarr" "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done "Stream" true)}}
+      <div hx-sse:connect="{{.BaseURL}}/events" hx-swap="none"></div>
+      {{if .Paused}}
+      <div class="alert alert-warn" role="status">Autonomous actions paused. Incoming incidents queue until resumed.</div>
+      {{end}}
+      {{with .Undelivered}}
+      <div class="alert alert-warn cluster-sm" role="status">
+        <span>{{.}} {{if eq . 1}}message{{else}}messages{{end}} could not be delivered</span>
+        {{template "info" "Discord DMs and Seerr calls given up after 24 hours of retries in the last 7 days; see the mendarr log."}}
       </div>
       {{end}}
-      {{template "stuck_card" .Stuck}}
-      {{template "timers_card" .Timers}}
+      {{$counts := incidentCounts .Incidents}}
+      <div class="workbench">
+        <section class="pane">
+          <div class="pane-head">
+            <h1 class="pane-title">Incidents <span id="incidents-visible-count" class="tab-count">{{$counts.Total}}</span></h1>
+          </div>
+          <div class="filter-bar">
+            <input
+              type="search"
+              id="incident-filter"
+              class="input input-filter"
+              placeholder="Filter title, status, type…"
+              aria-label="Filter incidents"
+            />
+            <div class="filter-chips" role="group" aria-label="Status filter">
+              <button type="button" class="filter-chip is-active" data-filter-bucket="all" aria-pressed="true">All</button>
+              <button type="button" class="filter-chip" data-filter-bucket="active" aria-pressed="false">Active</button>
+              <button type="button" class="filter-chip" data-filter-bucket="needs_action" aria-pressed="false">Needs action</button>
+              <button type="button" class="filter-chip" data-filter-bucket="settled" aria-pressed="false">Settled</button>
+            </div>
+          </div>
+          {{template "incidents_list" .}}
+        </section>
+
+        <aside class="stack">
+          <section class="pane">
+            <div class="pane-head">
+              <h2 class="pane-title">Summary</h2>
+            </div>
+            <div class="pane-body">
+              <ul class="sidebar-list">
+                <li><span class="muted">Active</span><span class="mono num">{{$counts.Active}}</span></li>
+                <li><span class="muted">Needs action</span><span class="mono num">{{$counts.NeedsAction}}</span></li>
+                <li><span class="muted">Settled</span><span class="mono num">{{$counts.Settled}}</span></li>
+                <li><span class="muted">Loaded</span><span class="mono num">{{$counts.Total}}</span></li>
+              </ul>
+            </div>
+          </section>
+
+          <section class="pane">
+            <div class="pane-head">
+              <h2 class="pane-title">Services</h2>
+            </div>
+            <div class="pane-body">
+              <ul class="sidebar-list">
+                <li>
+                  <span class="muted">Autonomous</span>
+                  {{if .Paused}}
+                  {{template "status_dot" (dict "Tone" "red" "Word" "paused")}}
+                  {{else}}
+                  {{template "status_dot" (dict "Tone" "green" "Word" "active")}}
+                  {{end}}
+                </li>
+                {{with discordConn}}{{if .Header}}
+                <li>
+                  <span class="muted">Discord</span>
+                  <span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>
+                </li>
+                {{end}}{{end}}
+                {{with jellyfinConn}}{{if and .Word (ne .Tone "green")}}
+                <li>
+                  <span class="muted">Jellyfin</span>
+                  <span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>
+                </li>
+                {{end}}{{end}}
+              </ul>
+            </div>
+          </section>
+
+          <section class="pane">
+            <div class="pane-head">
+              <h2 class="pane-title">Console</h2>
+            </div>
+            <div class="pane-body cluster">
+              <a href="{{.BaseURL}}/maintenance" class="btn btn-secondary btn-xs">Maintenance</a>
+              <a href="{{.BaseURL}}/monitoring" class="btn btn-secondary btn-xs">Monitoring</a>
+              <a href="{{.BaseURL}}/selftest" class="btn btn-secondary btn-xs">Live tool check</a>
+            </div>
+          </section>
+        </aside>
+      </div>
+{{template "page_bottom"}}
+
+{{define "incidents_list"}}
+<div id="incidents-list">
+  {{if .Incidents}}
+  <div class="overflow-x-auto">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th>Title</th>
+          <th>Type</th>
+          <th>Status</th>
+          <th>Source</th>
+          <th class="num">Created</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Incidents}}
+        <tr
+          data-row-id="{{.ID}}"
+          data-bucket="{{statusBucket .Status}}"
+          data-search="{{.Title}} {{.ID}} {{.What}} {{(statusMeta .Status).Label}} {{.Source}}"
+        >
+          <td>
+            <a class="row-link" href="{{$.BaseURL}}/incidents/{{.ID}}">{{.Title}}</a>
+            <div class="row-sub">
+              #{{shortID .ID}}{{if .AutonomousLocked}} · locked{{end}}
+            </div>
+          </td>
+          <td class="nowrap">{{template "chip" (dict "Tone" (whatTone .What) "Word" (whatLabel .What))}}</td>
+          <td class="nowrap">
+            {{template "status_dot" (dict "Tone" (statusMeta .Status).Tone "Word" (statusMeta .Status).Label)}}
+            {{if .AutonomousLocked}} {{template "chip" (dict "Tone" "red" "Word" "locked")}}{{end}}
+          </td>
+          <td class="mono muted nowrap">{{.Source}}</td>
+          <td class="num muted">{{template "ts" .CreatedAt}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  <p class="empty pane-body" data-filter-empty="1" hidden>No matching incidents.</p>
+  {{else}}
+  {{template "empty" "No incidents."}}
+  {{end}}
+</div>
+{{end}}
+
+{{define "incident"}}{{template "page_top" (dict "Title" (printf "Incident %s · Mendarr" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Done" .Done "Stream" true)}}
+      <div
+        hx-sse:connect="{{.BaseURL}}/incidents/{{.Incident.ID}}/events"
+        hx-swap="none"
+      ></div>
+
+      <div class="stack">
+        {{template "incident_card" .}}
+        <div class="detail-grid">
+          {{template "incident_transcript" .}}
+          {{template "incident_actions" .}}
+        </div>
+      </div>
 {{template "page_bottom"}}{{end}}
 
-{{define "stuck_card"}}
-<div id="stuck-queue" class="card space-y-6">
-  <h2 class="card-title">Stuck queue {{template "info" "Finished Sonarr/Radarr downloads that won't import. Leftovers for episodes you already have are removed from the queue; the rest wait here for you."}}</h2>
-  {{if .Unavailable}}
-  <p class="notice notice-err">{{.Unavailable}}</p>
+{{define "incident_card"}}
+<div id="incident-card" class="stack">
+  <div class="action-bar">
+    <div class="cluster">
+      <a href="{{.BaseURL}}/" class="btn btn-secondary btn-xs">← All incidents</a>
+      <h1 class="action-bar-title">{{.Incident.Title}}</h1>
+      <span class="mono muted text-xs">#{{shortID .Incident.ID}}</span>
+      {{template "status_dot" (dict "Tone" (statusMeta .Incident.Status).Tone "Word" (statusMeta .Incident.Status).Label)}}
+      {{with .Owner.Meta.Info}}{{template "info" .}}{{end}}
+      {{if .Owner.Parked}}{{template "chip" (dict "Tone" "gray" "Word" "paused")}}{{template "info" "Runs when autonomous actions resume"}}{{end}}
+      {{if .Owner.BudgetSpent}}{{template "chip" (dict "Tone" "orange" "Word" "budget spent")}}{{end}}
+    </div>
+
+    <div class="cluster">
+      {{range .Owner.Buttons}}
+      {{if eq .Path "rerun"}}
+      <form
+        hx-post="{{$.BaseURL}}/incidents/{{$.Incident.ID}}/rerun"
+        hx-swap="outerHTML"
+        hx-target="body"
+        hx-disable="this"
+        class="cluster-sm"
+      >
+        <input type="hidden" name="v" value="v{{$.Owner.Version}}" />
+        <button type="submit" class="btn btn-secondary btn-xs">{{.Label}}</button>
+        <label class="check text-xs muted">
+          <input type="checkbox" name="silent" value="1" data-preserve-check="rerun-silent" />
+          Silent
+        </label>
+        <label class="check text-xs muted">
+          <input type="checkbox" name="diagnose_only" value="1" data-preserve-check="rerun-diagnose-only" />
+          Diagnose only
+        </label>
+      </form>
+      {{else if .Primary}}
+      <button
+        hx-post="{{$.BaseURL}}/incidents/{{$.Incident.ID}}/{{.Path}}"
+        hx-vals='{"v":"v{{$.Owner.Version}}"{{if .Op}},"op":"{{.Op}}","opv":"{{.OpV}}"{{end}}}'
+        hx-swap="outerHTML"
+        hx-target="body"
+        hx-disable="this"
+        class="btn btn-primary btn-xs"
+      >
+        {{.Label}}
+      </button>
+      {{with .Next}}<span class="text-xs muted">{{.}}</span>{{end}}
+      {{else}}
+      <button
+        hx-post="{{$.BaseURL}}/incidents/{{$.Incident.ID}}/{{.Path}}"
+        hx-vals='{"v":"v{{$.Owner.Version}}"{{if .Op}},"op":"{{.Op}}","opv":"{{.OpV}}"{{end}}}'
+        hx-swap="outerHTML"
+        hx-target="body"
+        hx-disable="this"
+        class="btn btn-secondary btn-xs"
+      >
+        {{.Label}}
+      </button>
+      {{with .Next}}<span class="text-xs muted">{{.}}</span>{{end}}
+      {{end}}
+      {{end}}
+    </div>
+  </div>
+
+  {{if .Incident.AutonomousLocked}}
+  <div class="alert alert-bad" role="status">Autonomous actions locked — unlock to resume automated handling.</div>
+  {{end}}
+
+  {{with .Owner.Partial}}
+  <div class="alert alert-warn cluster-sm" role="status">
+    <span>{{.}}</span>{{with $.Owner.PartialInfo}}{{template "info" .}}{{end}}
+  </div>
+  {{end}}
+
+  <section class="pane">
+    <div class="pane-head">
+      <h2 class="pane-title">Details</h2>
+      {{template "chip" (dict "Tone" (whatTone .Incident.What) "Word" (whatLabel .Incident.What))}}
+    </div>
+    <div class="pane-body stack">
+      <div class="facts">
+        <div class="fact"><span class="fact-k">Incident ID</span><span class="fact-v">{{.Incident.ID}}</span></div>
+        <div class="fact"><span class="fact-k">Source</span><span class="fact-v">{{.Incident.Source}}</span></div>
+        <div class="fact"><span class="fact-k">Reported by</span><span class="fact-v">{{.Incident.ReportedBy}}</span></div>
+        <div class="fact"><span class="fact-k">Created</span><span class="fact-v">{{template "ts" .Incident.CreatedAt}}</span></div>
+        <div class="fact"><span class="fact-k">Updated</span><span class="fact-v">{{template "ts" .Incident.UpdatedAt}}</span></div>
+      </div>
+
+      {{if .Incident.Details}}
+      <div class="external-block">
+        <div class="external-label">Reported details</div>
+        <p class="external-text">{{.Incident.Details}}</p>
+      </div>
+      {{end}}
+    </div>
+
+    {{if .FoldedReports}}
+    <div class="pane-sub">
+      <h3 class="section-title">Additional reports ({{len .FoldedReports}})</h3>
+      <ul class="plain-list text-xs muted">
+        {{range .FoldedReports}}
+        <li class="break-any"><span class="mono">{{utc .At}}</span> · {{.Reporter}} ({{.Source}}){{if .Details}} — {{.Details}}{{end}}</li>
+        {{end}}
+      </ul>
+    </div>
+    {{end}}
+
+    {{if .Siblings}}
+    <div class="pane-sub">
+      <h3 class="section-title">Related unresolved incidents</h3>
+      <ul class="plain-list text-xs">
+        {{range .Siblings}}
+        <li class="cluster-sm">
+          <a href="{{$.BaseURL}}/incidents/{{.ID}}" class="mono">#{{.ShortID}}</a>
+          <span class="break-any">{{.Title}}</span>
+          {{template "chip" (dict "Tone" (whatTone .What) "Word" (whatLabel .What))}}
+          {{template "status_dot" (dict "Tone" (statusMeta .Status).Tone "Word" (statusMeta .Status).Label)}}
+        </li>
+        {{end}}
+      </ul>
+    </div>
+    {{end}}
+  </section>
+
+  {{if .Finding}}
+  <section class="pane">
+    <div class="pane-head">
+      <h2 class="pane-title">Agent diagnosis</h2>
+      {{template "chip" (dict "Tone" (confidenceTone .Finding.Confidence) "Word" (printf "%s confidence" .Finding.Confidence))}}
+    </div>
+    <div class="pane-body stack-sm">
+      <p class="external-text">{{.Finding.RootCause}}</p>
+      <div class="cluster-sm">
+        <code class="code-inline">{{.Finding.PrimaryAction}}</code>
+        {{if .Finding.RequiresApproval}}
+        {{template "chip" (dict "Tone" "orange" "Word" "requires owner approval")}}
+        {{end}}
+      </div>
+      {{if .Finding.PrimaryReason}}
+      <p class="text-xs muted break-any">{{.Finding.PrimaryReason}}</p>
+      {{end}}
+      <div class="kv">
+        {{if .Finding.FallbackAction}}<span>Fallback <code class="code-inline">{{.Finding.FallbackAction}}</code></span>{{end}}
+        {{if .Finding.EscalateAction}}<span>Escalation <code class="code-inline">{{.Finding.EscalateAction}}</code>{{if .Finding.EscalateParams}} {{json .Finding.EscalateParams}}{{end}}</span>{{end}}
+        {{if .Finding.VerifyAfterSeconds}}<span>Re-check <span class="v">~{{.Finding.VerifyAfterSeconds}}s</span>{{if .Finding.UserETAMinutes}} (ETA ~{{.Finding.UserETAMinutes}}m){{end}}</span>{{end}}
+      </div>
+      {{if .Finding.PreFix}}
+      <details class="details-block" data-details-key="finding-prefix">
+        <summary>Pre-fix signature</summary>
+        <pre class="code-block">{{json .Finding.PreFix}}</pre>
+      </details>
+      {{end}}
+      <details class="details-block" data-details-key="finding-raw">
+        <summary>Raw JSON</summary>
+        <pre class="code-block">{{json .Incident.Finding}}</pre>
+      </details>
+    </div>
+  </section>
+  {{else if .Incident.Finding}}
+  <section class="pane">
+    <div class="pane-head">
+      <h2 class="pane-title">Agent diagnosis</h2>
+    </div>
+    <div class="pane-body">
+      <pre class="code-block">{{json .Incident.Finding}}</pre>
+    </div>
+  </section>
+  {{end}}
+
+  {{if and .Owner.Preview .Finding}}
+  <section class="pane">
+    <div class="pane-head">
+      <h2 class="pane-title">
+        Recommended escalation: {{if eq .Finding.EscalateAction "remove_and_search"}}remove &amp; re-search{{else}}delete torrent &amp; re-add{{end}}
+      </h2>
+      <button
+        hx-get="{{.BaseURL}}/incidents/{{.Incident.ID}}/escalation-preview"
+        hx-vals='{"v":"v{{.Owner.Version}}"}'
+        hx-target="#escalation-preview"
+        hx-swap="innerHTML"
+        hx-disable="this"
+        hx-indicator="this, #progress"
+        class="btn btn-secondary btn-xs"
+      >
+        Preview
+      </button>
+    </div>
+    <div class="pane-body">
+      <div id="escalation-preview">{{with .StoredPreview}}{{template "escalation_preview" .}}{{end}}</div>
+    </div>
+  </section>
+  {{end}}
+
+  {{if and .Owner.Keep .PendingOutcome}}
+  <section class="pane">
+    <div class="pane-head">
+      <h2 class="pane-title">
+        No release found: {{.PendingOutcome.Title}}{{if ge .PendingOutcome.Season 0}} S{{printf "%02d" .PendingOutcome.Season}}{{if ge .PendingOutcome.Episode 0}}E{{printf "%02d" .PendingOutcome.Episode}}{{end}}{{end}}
+        {{template "info" (printf "Keep searching re-checks periodically for %s instead of giving up now." .KeepSearchingSpan)}}
+      </h2>
+      <button
+        hx-post="{{.BaseURL}}/incidents/{{.Incident.ID}}/keep-searching"
+        hx-vals='{"v":"v{{.Owner.Version}}"}'
+        hx-swap="outerHTML"
+        hx-target="body"
+        hx-disable="this"
+        class="btn btn-secondary btn-xs"
+      >
+        Keep searching
+      </button>
+    </div>
+  </section>
+  {{end}}
+</div>
+{{end}}
+
+{{define "incident_actions"}}
+<section id="incident-actions" class="pane">
+  <div class="pane-head">
+    <h2 class="pane-title">Action log</h2>
+  </div>
+  {{if .Actions}}
+  <div class="overflow-x-auto">
+    <table class="tbl tbl-compact">
+      <thead>
+        <tr>
+          <th>Action</th>
+          <th>By</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Actions}}
+        <tr>
+          <td class="break-any">
+            <span class="mono">{{.Action}}</span>
+            {{if .Result}}<div class="text-xs muted break-any">{{.Result}}</div>{{end}}
+            {{if .Error}}<div class="text-xs text-err break-any">{{.Error}}</div>{{end}}
+          </td>
+          <td class="mono muted nowrap">{{.TriggeredBy}}</td>
+          <td class="nowrap">{{template "status_dot" (dict "Tone" (actionTone .Status) "Word" .Status)}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
   {{else}}
-  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
-  {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
-  {{with .StateErr}}<p class="notice notice-err">{{.}}</p>{{end}}
-  {{template "stuck_results" .}}
-  <form hx-post="{{.BaseURL}}/maintenance/stuck-queue/settings" hx-target="#stuck-queue" hx-swap="outerHTML"
-    hx-disable="find button[type=submit]" class="flex flex-wrap items-end gap-4">
-    <label class="text-sm text-gray-700"><input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}} /> Enabled</label>
-    <label class="text-sm text-gray-700"><input type="checkbox" name="dry_run" {{if .Settings.DryRun}}checked{{end}} /> Dry run</label>
-    {{template "sweep_num" (dict "Label" "Every (minutes)" "Name" "interval_minutes" "Value" .Settings.IntervalMinutes "Min" .Bounds.IntervalLo "Max" .Bounds.IntervalHi "Err" (index .Errors "interval_minutes"))}}
-    {{template "sweep_num" (dict "Label" "Wait before acting (hours)" "Name" "min_age_hours" "Value" .Settings.MinAgeHours "Min" .Bounds.MinAgeLo "Max" .Bounds.MinAgeHi "Err" (index .Errors "min_age_hours"))}}
-    {{template "sweep_num" (dict "Label" "Import timeout (minutes)" "Name" "import_timeout_minutes" "Value" .Settings.ImportTimeoutMinutes "Min" .Bounds.ImportLo "Max" .Bounds.ImportHi "Default" .Defaults.ImportTimeoutMinutes "Err" (index .Errors "import_timeout_minutes"))}}
-    <button type="submit" class="btn btn-primary">Save</button>
+  <div class="pane-body">{{template "empty" "No actions."}}</div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "incident_transcript"}}
+<section id="incident-transcript" data-turns="{{.Turns}}" data-run="{{.Run}}" class="pane">
+  <div class="pane-head">
+    <h2 class="pane-title">
+      <span>Thought process</span>
+      {{if .DiagnoseOnly}}{{template "chip" (dict "Tone" "blue" "Word" "diagnose only")}}{{end}}
+    </h2>
+    <div class="cluster-sm">
+      {{if not .Full}}
+      <a
+        href="{{.BaseURL}}/incidents/{{.Incident.ID}}/transcript"
+        class="btn btn-secondary btn-xs"
+        >Full thought process →</a
+      >
+      {{end}}
+      <a
+        href="{{.BaseURL}}/incidents/{{.Incident.ID}}/export"
+        download
+        class="btn btn-secondary btn-xs"
+        >Export log</a
+      >
+    </div>
+  </div>
+  <div class="pane-body stack">
+    {{if .EarlierSteps}}
+    <div>
+      <a href="{{.BaseURL}}/incidents/{{.Incident.ID}}/transcript" class="btn btn-secondary btn-xs">{{.EarlierSteps}} earlier step{{if ne .EarlierSteps 1}}s{{end}} →</a>
+    </div>
+    {{end}}
+    {{if or .Transcript .Live}}
+    <ol class="tl">
+      {{range .Transcript}}
+      {{$turn := .}}
+      <li class="tl-item{{if .Final}} tl-final{{end}}" data-step="{{if eq .Role "assistant"}}{{.Round}}{{else}}{{.Role}}{{end}}">
+        <span class="tl-dot" aria-hidden="true">{{if eq .Role "assistant"}}{{.Round}}{{end}}</span>
+        <div class="tl-body">
+          <div class="tl-label">{{if eq .Role "assistant"}}{{if .Final}}Conclusion{{else}}Step {{.Round}}{{end}}{{else if eq .Role "user"}}Report{{else}}Instructions{{end}}</div>
+          {{if .Content}}<div class="tl-text">{{.Content}}</div>{{end}}
+          {{range $ti, $tool := .Tools}}
+          <div class="tool">
+            <div class="tool-head">
+              <code class="tool-name">{{.Name}}</code>
+              {{if .ArgsLine}}<span class="tool-args" title="{{.Arguments}}">{{.ArgsLine}}</span>{{end}}
+            </div>
+            <details data-details-key="tool-{{$turn.Round}}-{{$ti}}">
+              <summary>{{if .ResultTop}}{{.ResultTop}}{{else}}(empty result){{end}}</summary>
+              <pre>{{.Result}}</pre>
+            </details>
+          </div>
+          {{end}}
+        </div>
+      </li>
+      {{end}}
+      {{if .Live}}
+      <li class="tl-item tl-live"><span class="tl-dot" aria-hidden="true"></span><div class="tl-label">Working on step {{.NextStep}}…</div></li>
+      {{end}}
+    </ol>
+    {{else}}
+    {{template "empty" "No transcript."}}
+    {{end}}
+  </div>
+</section>
+{{end}}
+
+{{define "transcript_page"}}{{template "page_top" (dict "Title" (printf "Thought process · Incident %s · Mendarr" .Incident.ID) "BaseURL" .BaseURL "Active" "issues" "Paused" .Paused "Stream" true)}}
+      <div
+        hx-sse:connect="{{.BaseURL}}/incidents/{{.Incident.ID}}/events?full=1"
+        hx-swap="none"
+      ></div>
+
+      <div class="action-bar">
+        <div class="cluster">
+          <a href="{{.BaseURL}}/incidents/{{.Incident.ID}}" class="btn btn-secondary btn-xs">← Back to incident</a>
+          <h1 class="action-bar-title">{{.Incident.Title}}</h1>
+          <span class="mono muted text-xs">#{{shortID .Incident.ID}}</span>
+        </div>
+      </div>
+
+      {{template "incident_transcript" .}}
+{{template "page_bottom"}}{{end}}
+
+{{define "escalation_preview"}}
+<div class="stack-sm">
+  {{if .Error}}
+  {{if restarting .Error}}<p class="notice tone-yellow">{{.Error}}</p>{{else}}<p class="notice notice-err">{{.Error}}</p>{{end}}
+  {{else}}
+  <h3 class="section-title">Plan preview</h3>
+  {{if .ReadableFile}}
+  <div class="alert alert-warn stack-sm">
+    <strong>Target file is readable</strong>
+    <span class="mono text-xs break-any">{{.ReadableFile}}</span>
+    <span class="text-xs">Reason: <strong>{{.Reason}}</strong></span>
+  </div>
+  {{else if and .ReadabilityUnknown .StuckRead}}
+  <div class="alert alert-info text-xs">Not probed: reading a stuck file would hang.</div>
+  {{else if .ReadabilityUnknown}}
+  <div class="alert alert-warn text-xs">Readability unknown: mendarr-agent not configured.</div>
+  {{end}}
+  <pre class="code-block">{{json .Plan}}</pre>
+  <form
+    hx-post="{{.BaseURL}}/incidents/{{.IncidentID}}/approve-escalation"
+    hx-swap="outerHTML"
+    hx-target="body"
+    data-confirm="Deletes current file(s), blocklists release, and starts a fresh search."
+    hx-disable="find button[type=submit]"
+    class="arm-form"
+  >
+    <input type="hidden" name="plan_fp" value="{{.PlanFP}}" />
+    <input type="hidden" name="v" value="v{{.Version}}" />
+    <button type="submit" class="btn btn-danger">Approve &amp; Run</button>
   </form>
   {{end}}
 </div>
 {{end}}
 
-{{define "timers_card"}}
-<div id="incident-timers" class="card space-y-6">
-  <h2 class="card-title">Incident timers {{template "info" "How long the incident pipeline waits, retries and tracks. A saved value applies the next time it is used."}}</h2>
-  {{template "notice" (dict "Ok" .Notice)}}
-  {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
-  {{with .StateErr}}<p class="notice notice-err">{{.}}</p>{{end}}
-  <form hx-post="{{.BaseURL}}/maintenance/incident-timers/settings" hx-target="#incident-timers" hx-swap="outerHTML"
-    hx-disable="find button[type=submit]" class="space-y-6">
-    <div class="grid gap-x-10 gap-y-5 lg:grid-cols-2">
-      {{range .Groups}}
-      <section>
-        <h3 class="section-title">{{.Name}}</h3>
-        <div class="timer-grid">
-          {{range .Fields}}{{template "timer_row" .}}{{end}}
+{{define "selftest"}}{{template "page_top" (dict "Title" "Live tool check · Mendarr" "BaseURL" .BaseURL "Active" "selftest" "Paused" .Paused)}}
+      <section class="pane">
+        <div class="pane-head">
+          <h1 class="pane-title">Live tool check {{template "info" "Drives every agent tool against the real configured services and reports whether each one works."}}</h1>
+          <div class="cluster">
+            {{with discordConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+            {{with jellyfinConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+          </div>
+        </div>
+        <div class="pane-body stack">
+          {{if not .Configured}}
+          <p class="notice notice-err">Live checks not configured.</p>
+          {{else}}
+          <form
+            hx-post="{{.BaseURL}}/selftest/run"
+            hx-target="#selftest-results"
+            hx-swap="innerHTML"
+            hx-disable="find button[type=submit]"
+            hx-indicator="this, #progress"
+            class="cluster"
+          >
+            <label class="check">
+              <input type="checkbox" name="write" />
+              Include safe writes
+            </label>
+            <button type="submit" class="btn btn-primary">Run checks</button>
+          </form>
+
+          <div id="selftest-results">
+            {{if .Running}}<p class="cluster-sm">{{template "status_dot" (dict "Tone" "blue" "Word" "Running…")}}</p>{{end}}
+            {{if .Report}} {{template "selftest_table" .Report}} {{else if not .Running}}
+            {{template "empty" "No checks run yet."}}
+            {{end}}
+          </div>
+          {{end}}
         </div>
       </section>
-      {{end}}
-    </div>
-    {{if not .StateErr}}
-    <button type="submit" class="btn btn-primary">Save</button>
-    {{end}}
-  </form>
+{{template "page_bottom"}}{{end}}
+
+{{define "selftest_error"}}
+<p class="notice notice-err">{{.}}</p>
+{{end}}
+
+{{define "selftest_table"}}
+<div class="stack-sm">
+  <div class="kv mono">
+    <span>{{template "ts" .StartedAt}}</span>
+    <span>write={{.Options.AllowWrite}}</span>
+    <span>disruptive={{.Options.AllowDisruptive}}</span>
+  </div>
+
+  {{if or .Fixtures.SeriesTitle .Fixtures.MovieTitle .Fixtures.TorrentName .Fixtures.SamplePath}}
+  <div class="text-xs mono muted break-any">
+    fixtures: {{if .Fixtures.SeriesTitle}}sonarr="{{.Fixtures.SeriesTitle}}" {{end}}{{if .Fixtures.MovieTitle}}radarr="{{.Fixtures.MovieTitle}}" {{end}}{{if .Fixtures.TorrentName}}torrent="{{.Fixtures.TorrentName}}" {{end}}{{if .Fixtures.ReaddTorrentName}}readd="{{.Fixtures.ReaddTorrentName}}" {{end}}{{if .Fixtures.SamplePath}}file={{.Fixtures.SamplePath}}{{end}}
+  </div>
+  {{end}}
+  {{range .Fixtures.Notes}}
+  <div class="alert alert-warn text-xs">{{.}}</div>
+  {{end}}
+
+  <div class="overflow-x-auto">
+    <table class="tbl tbl-compact">
+      <thead>
+        <tr>
+          <th>Tool</th>
+          <th>Risk</th>
+          <th>Status</th>
+          <th class="num">Latency</th>
+          <th>Detail</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Results}}
+        <tr>
+          <td class="mono nowrap">{{.Tool}}</td>
+          <td class="mono muted nowrap">{{.Risk}}</td>
+          <td class="nowrap">{{template "status_dot" (dict "Tone" (checkTone .Status) "Word" .Status)}}</td>
+          <td class="num muted">{{if .LatencyMS}}{{.LatencyMS}}ms{{else}}-{{end}}</td>
+          <td class="muted break-any">{{if .Error}}{{.Error}}{{else}}{{.Detail}}{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  {{if .Env}}
+  <h3 class="section-title">Environment</h3>
+  <div class="overflow-x-auto">
+    <table class="tbl tbl-compact">
+      <tbody>
+        {{range .Env}}
+        <tr>
+          <td class="mono nowrap">{{.Tool}}</td>
+          <td class="nowrap">{{template "status_dot" (dict "Tone" (checkTone .Status) "Word" .Status)}}</td>
+          <td class="muted break-any">{{if .Error}}{{.Error}}{{else}}{{.Detail}}{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
 </div>
 {{end}}
 
+{{define "maintenance"}}{{template "page_top" (dict "Title" "Maintenance · Mendarr" "BaseURL" .BaseURL "Active" "maintenance" "Paused" .Paused)}}
+      <div class="stack-lg">
+        {{with .Card}}{{template "sweep_card" .}}{{else}}
+        <section class="pane">
+          <div class="pane-head"><h2 class="pane-title">Pack sweep</h2></div>
+          <div class="pane-body"><p class="notice notice-err">sweep unavailable (Sonarr not configured)</p></div>
+        </section>
+        {{end}}
+        {{template "stuck_card" .Stuck}}
+        {{template "timers_card" .Timers}}
+      </div>
+{{template "page_bottom"}}{{end}}
+
+{{define "stuck_card"}}
+<section id="stuck-queue" class="pane">
+  <div class="pane-head">
+    <h2 class="pane-title">Stuck queue {{template "info" "Finished Sonarr/Radarr downloads that won't import. Leftovers for episodes you already have are removed from the queue; the rest wait here for you."}}</h2>
+  </div>
+  <div class="pane-body stack">
+    {{if .Unavailable}}
+    <p class="notice notice-err">{{.Unavailable}}</p>
+    {{else}}
+    {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+    {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
+    {{with .StateErr}}<p class="notice notice-err">{{.}}</p>{{end}}
+    {{template "stuck_results" .}}
+    <form hx-post="{{.BaseURL}}/maintenance/stuck-queue/settings" hx-target="#stuck-queue" hx-swap="outerHTML"
+      hx-disable="find button[type=submit]" class="cluster">
+      <label class="check"><input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}} /> Enabled</label>
+      <label class="check"><input type="checkbox" name="dry_run" {{if .Settings.DryRun}}checked{{end}} /> Dry run</label>
+      {{template "sweep_num" (dict "Label" "Every (minutes)" "Name" "interval_minutes" "Value" .Settings.IntervalMinutes "Min" .Bounds.IntervalLo "Max" .Bounds.IntervalHi "Err" (index .Errors "interval_minutes"))}}
+      {{template "sweep_num" (dict "Label" "Wait before acting (hours)" "Name" "min_age_hours" "Value" .Settings.MinAgeHours "Min" .Bounds.MinAgeLo "Max" .Bounds.MinAgeHi "Err" (index .Errors "min_age_hours"))}}
+      {{template "sweep_num" (dict "Label" "Import timeout (minutes)" "Name" "import_timeout_minutes" "Value" .Settings.ImportTimeoutMinutes "Min" .Bounds.ImportLo "Max" .Bounds.ImportHi "Default" .Defaults.ImportTimeoutMinutes "Err" (index .Errors "import_timeout_minutes"))}}
+      <button type="submit" class="btn btn-primary">Save</button>
+    </form>
+    {{end}}
+  </div>
+</section>
+{{end}}
+
+{{define "timers_card"}}
+<section id="incident-timers" class="pane">
+  <div class="pane-head">
+    <h2 class="pane-title">Incident timers {{template "info" "How long the incident pipeline waits, retries and tracks. A saved value applies the next time it is used."}}</h2>
+  </div>
+  <div class="pane-body stack">
+    {{template "notice" (dict "Ok" .Notice)}}
+    {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
+    {{with .StateErr}}<p class="notice notice-err">{{.}}</p>{{end}}
+    <form hx-post="{{.BaseURL}}/maintenance/incident-timers/settings" hx-target="#incident-timers" hx-swap="outerHTML"
+      hx-disable="find button[type=submit]" class="stack">
+      <div class="maint-grid">
+        {{range .Groups}}
+        <section>
+          <h3 class="section-title">{{.Name}}</h3>
+          <div class="timer-grid">
+            {{range .Fields}}{{template "timer_row" .}}{{end}}
+          </div>
+        </section>
+        {{end}}
+      </div>
+      {{if not .StateErr}}
+      <div><button type="submit" class="btn btn-primary">Save</button></div>
+      {{end}}
+    </form>
+  </div>
+</section>
+{{end}}
+
 {{define "stuck_results"}}
-<div id="stuck-results" class="space-y-6"
+<div id="stuck-results" class="stack"
   {{if .Running}}hx-get="{{.BaseURL}}/maintenance/stuck-queue/results" hx-trigger="every 3s" hx-swap="outerHTML"{{end}}>
-  <div class="flex items-center gap-4 text-sm text-gray-700">
-    {{if .Running}}<span>{{template "badge" (dict "Tone" "blue" "Word" "Running…")}} {{if .StartedAt.IsZero}}starting…{{else}}started {{template "ts" .StartedAt}}{{end}} · checking the Sonarr and Radarr queues</span>{{end}}
-    {{with .LastRun}}<span class="kv"><span>Last run <span class="v">{{template "ts" .}}</span></span>{{if $.DryRun}}<span>dry run</span>{{end}}{{if $.Paused}}<span>paused</span>{{end}}{{if $.CapHit}}<span>stopped at the clear limit</span>{{end}}</span>
-    {{else}}<span class="kv">No run yet.</span>{{end}}
+  <div class="spread">
+    <div class="cluster">
+      {{if .Running}}
+      {{template "status_dot" (dict "Tone" "blue" "Word" "Running…")}}
+      <span class="text-xs muted">{{if .StartedAt.IsZero}} starting…{{else}} started {{template "ts" .StartedAt}}{{end}}</span>
+      {{end}}
+      {{with .LastRun}}<span class="kv"><span>Last run <span class="v">{{template "ts" .}}</span></span>{{if $.DryRun}}<span>dry run</span>{{end}}{{if $.Paused}}<span>paused</span>{{end}}{{if $.CapHit}}<span>clear limit reached</span>{{end}}</span>
+      {{else}}<span class="kv">No run yet</span>{{end}}
+    </div>
     <form hx-post="{{.BaseURL}}/maintenance/stuck-queue/run" hx-target="#stuck-queue" hx-swap="outerHTML"
-      hx-disable="find button" hx-indicator="this, #progress">
-      <button type="submit" class="btn btn-primary">Run now</button>
+      hx-disable="find button[type=submit]" hx-indicator="this, #progress">
+      <button type="submit" class="btn btn-primary btn-xs">Run now</button>
     </form>
   </div>
   {{range .Apps}}
-  <div>
-    <h3 class="font-semibold text-gray-900">{{.Name}}{{with .Summary}} <span class="text-sm font-normal text-gray-500">{{.}}</span>{{end}}</h3>
-    {{if .Counted}}<div class="stats mt-1">{{template "stat" (dict "N" .Cleared "Label" "cleared")}}{{template "stat" (dict "N" .WouldClear "Label" "would clear")}}{{template "stat" (dict "N" .Listed "Label" "listed")}}{{template "stat" (dict "N" .Waiting "Label" "waiting")}}{{if .Waiting}}{{template "info" (printf "waiting out the %d h delay" .MinAge)}}{{end}}</div>{{end}}
-    {{with .Error}}<p class="text-sm text-red-600">{{.}}</p>{{end}}
+  <div class="stack-sm">
+    <div class="cluster">
+      <h3 class="pane-title">{{.Name}}</h3>
+      {{with .Summary}}<span class="text-xs muted">{{.}}</span>{{end}}
+      {{if .Counted}}<div class="stats">{{template "stat" (dict "N" .Cleared "Label" "cleared")}}{{template "stat" (dict "N" .WouldClear "Label" "would clear")}}{{template "stat" (dict "N" .Listed "Label" "listed")}}{{template "stat" (dict "N" .Waiting "Label" "waiting")}}{{if .Waiting}}{{template "info" (printf "waiting out the %d h delay" .MinAge)}}{{end}}</div>{{end}}
+    </div>
+    {{with .Error}}<p class="notice notice-err">{{.}}</p>{{end}}
     {{range .Items}}
     {{$item := .}}
-    <div class="mt-3 border border-gray-200 rounded-sm p-3 text-sm">
-      <div class="flex flex-wrap justify-between gap-x-4">
-        <span class="font-medium text-gray-900 break-all">{{.Title}}</span>
-        <span class="text-gray-500">{{with .Badge}}{{template "badge" (dict "Tone" $item.BadgeTone "Word" .)}}{{template "info" $item.BadgeInfo}} {{end}}{{template "badge" (dict "Tone" "gray" "Word" .Verdict)}} {{.Targets}} · {{.Age}}{{if not .Due.IsZero}} · due {{template "ts" .Due}}{{end}}</span>
+    <div class="item-box stack-sm">
+      <div class="spread">
+        <span class="mono break-any">{{.Title}}</span>
+        <span class="cluster-sm text-xs muted">
+          {{with .Badge}}{{template "chip" (dict "Tone" $item.BadgeTone "Word" .)}}{{template "info" $item.BadgeInfo}}{{end}}
+          {{template "chip" (dict "Tone" "gray" "Word" .Verdict)}}
+          <span class="mono">{{.Targets}}</span>
+          <span>·</span>
+          <span class="mono">{{.Age}}</span>
+          {{if not .Due.IsZero}}<span>· due {{template "ts" .Due}}</span>{{end}}
+        </span>
       </div>
-      {{range .Messages}}<p class="text-gray-600">{{.}}</p>{{end}}
-      {{with .Rejections}}<p class="text-gray-600">Import check: {{range $i, $r := .}}{{if $i}}; {{end}}{{$r}}{{end}}</p>{{end}}
-      {{with .ImportRefusal}}<p class="text-amber-700">No import: {{.}}</p>{{end}}
-      <div class="mt-2 flex gap-2">
+      {{range .Messages}}<p class="text-xs muted break-any">{{.}}</p>{{end}}
+      {{with .Rejections}}<p class="text-xs muted break-any">Import check: {{range $i, $r := .}}{{if $i}}; {{end}}{{$r}}{{end}}</p>{{end}}
+      {{with .ImportRefusal}}<p class="text-xs text-warn break-any">No import: {{.}}</p>{{end}}
+      <div class="cluster-sm">
         {{range .Buttons}}
         <form hx-post="{{$.BaseURL}}/maintenance/stuck-queue/{{.Action}}" hx-target="#stuck-queue" hx-swap="outerHTML"
-          hx-confirm="{{.Confirm}}" hx-disable="find button">
+          data-confirm="{{.Confirm}}" hx-disable="find button[type=submit]" class="arm-form">
           <input type="hidden" name="app" value="{{$item.App}}" />
           <input type="hidden" name="download_id" value="{{$item.DownloadID}}" />
           <input type="hidden" name="targets_fp" value="{{$item.TargetsFP}}" />
-          <button type="submit" class="btn btn-secondary">{{.Label}}</button>
+          <button type="submit" class="btn btn-secondary btn-xs">{{.Label}}</button>
         </form>
         {{end}}
       </div>
@@ -977,18 +884,18 @@
   </div>
   {{end}}
   {{range .Failed}}
-  <div class="border border-gray-200 rounded-sm p-3 text-sm">
-    <div class="flex flex-wrap justify-between gap-x-4">
-      <span class="font-medium text-gray-900 break-all">{{.Title}}</span>
-      <span>{{template "badge" (dict "Tone" "orange" "Word" "Unfinished")}} {{template "info" .Line}}</span>
+  <div class="item-box stack-sm">
+    <div class="spread">
+      <span class="mono break-any">{{.Title}}</span>
+      <span class="cluster-sm">{{template "chip" (dict "Tone" "orange" "Word" "Unfinished")}}{{template "info" .Line}}</span>
     </div>
     <form hx-post="{{$.BaseURL}}/maintenance/stuck-queue/resume" hx-target="#stuck-queue" hx-swap="outerHTML"
-      hx-disable="find button" class="mt-2">
+      hx-disable="find button[type=submit]">
       <input type="hidden" name="app" value="{{.App}}" />
       <input type="hidden" name="id" value="{{.DownloadID}}" />
       <input type="hidden" name="op" value="{{.Op}}" />
       <input type="hidden" name="v" value="{{.Version}}" />
-      <button type="submit" class="btn btn-secondary">Resume</button>
+      <button type="submit" class="btn btn-secondary btn-xs">Resume</button>
     </form>
   </div>
   {{end}}
@@ -996,170 +903,158 @@
 {{end}}
 
 {{define "timer_row"}}
-<div class="timer-label flex items-center gap-1.5">
-  <label for="timer-{{.Name}}" class="text-sm text-gray-700">{{.Label}}</label>
+<div class="timer-label">
+  <label for="timer-{{.Name}}">{{.Label}}</label>
   {{with .Info}}{{template "info" .}}{{end}}
 </div>
 <input type="number" id="timer-{{.Name}}" name="{{.Name}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}"
-  class="tabular w-24 text-right bg-white border border-gray-200 rounded-sm px-2 py-1 text-gray-900" />
-<span class="text-sm text-gray-500">{{with .Used}}{{.}} used{{else}}{{.Unit}}{{end}}</span>
-<button type="button" class="btn btn-secondary btn-sm" data-reset="{{.Name}}" data-default="{{.Default}}"
+  class="input input-num tabular" />
+<span class="timer-unit">{{with .Used}}{{.}} used{{else}}{{.Unit}}{{end}}</span>
+<button type="button" class="btn btn-secondary btn-xs" data-reset="{{.Name}}" data-default="{{.Default}}"
   title="Reset to {{.Default}} {{.Unit}}" {{if eq .Value .Default}}disabled{{end}}>Reset</button>
-{{with .Err}}<p class="timer-err text-xs text-red-600">{{.}}</p>{{end}}
+{{with .Err}}<p class="timer-err">{{.}}</p>{{end}}
 {{end}}
 
 {{define "sweep_num"}}
-<label class="block text-sm text-gray-700">
-  {{.Label}}
-  <span class="mt-1 flex items-center gap-2">
-    <input type="number" name="{{.Name}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}"
-      class="block w-28 bg-white border border-gray-200 rounded-sm px-2 py-1 text-gray-900"
-    />
-    {{if .Default}}<button type="button" class="btn btn-secondary btn-sm" data-reset="{{.Name}}" data-default="{{.Default}}"
+<label class="field">
+  <span>{{.Label}}</span>
+  <span class="field-ctl">
+    <input type="number" name="{{.Name}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" class="input input-num tabular" />
+    {{if .Default}}<button type="button" class="btn btn-secondary btn-xs" data-reset="{{.Name}}" data-default="{{.Default}}"
       title="Reset to {{.Default}}" {{if eq .Value .Default}}disabled{{end}}>Reset</button>{{end}}
   </span>
-  {{with .Err}}<span class="block text-xs text-red-600 mt-0.5">{{.}}</span>{{end}}
+  {{with .Err}}<span class="field-err">{{.}}</span>{{end}}
 </label>
 {{end}}
 
 {{define "sweep_card"}}
-<div id="pack-sweep" class="card space-y-6">
-  <h2 class="card-title">Pack sweep {{template "info" "Grabs season packs for Sonarr seasons with missing episodes, then searches the episodes still missing."}}</h2>
-
-  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
-  {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
-
-  <div class="flex flex-wrap items-start justify-between gap-4">
-    {{template "sweep_status" .Status}}
-    <div class="flex gap-2">
+<section id="pack-sweep" class="pane">
+  <div class="pane-head">
+    <h2 class="pane-title">Pack sweep {{template "info" "Grabs season packs for Sonarr seasons with missing episodes, then searches the episodes still missing."}}</h2>
+    <div class="cluster-sm">
       <form
         hx-post="{{.BaseURL}}/maintenance/pack-sweep/run"
         hx-target="#pack-sweep"
         hx-swap="outerHTML"
-        hx-confirm="Start a live pack sweep now? It grabs up to {{if .UsageError}}{{.Settings.MaxGrabs}} releases{{else}}{{.Left.MaxGrabs}} releases (left today){{end}}."
-        hx-disable="find button"
+        data-confirm="Start a live pack sweep now? It grabs up to {{if .UsageError}}{{.Settings.MaxGrabs}} releases{{else}}{{.Left.MaxGrabs}} releases (left today){{end}}."
+        hx-disable="find button[type=submit]"
         hx-indicator="this, #progress"
+        class="arm-form"
       >
-        <button
-          type="submit"
-          class="btn btn-primary"
-        >
-          Run now
-        </button>
+        <button type="submit" class="btn btn-primary btn-xs">Run now</button>
       </form>
       <form
         hx-post="{{.BaseURL}}/maintenance/pack-sweep/run"
         hx-target="#pack-sweep"
         hx-swap="outerHTML"
-        hx-disable="find button"
+        hx-disable="find button[type=submit]"
         hx-indicator="this, #progress"
       >
         <input type="hidden" name="dry" value="1" />
-        <button
-          type="submit"
-          class="btn btn-secondary"
-        >
-          Dry run
-        </button>
+        <button type="submit" class="btn btn-secondary btn-xs">Dry run</button>
       </form>
     </div>
   </div>
 
-  {{with .FlagsError}}<p class="notice notice-err">Couldn't read Sonarr's redownload flags: {{.}}</p>{{end}}
-  {{if .BothRedownload}}
-  <p class="notice notice-err">
-    Both Sonarr redownload flags are on, so the sweep refuses to run. Turn off "Redownload failed from interactive search" in Sonarr.
-  </p>
-  {{end}}
+  <div class="pane-body stack">
+    {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+    {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
 
-  <form
-    hx-post="{{.BaseURL}}/maintenance/pack-sweep/settings"
-    hx-target="#pack-sweep"
-    hx-swap="outerHTML"
-    hx-disable="find button[type=submit]"
-    class="space-y-5"
-  >
-    <div class="flex gap-x-6 text-sm text-gray-700">
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}} />
-        Enabled
-      </label>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="anime" {{if .Settings.Anime}}checked{{end}} />
-        Include anime series
-      </label>
-    </div>
-    {{$ug := ""}}{{$ul := ""}}{{$us := ""}}
-    {{with .Usage}}
-    {{$ug = print .Grabs}}
-    {{$ul = print .Lookups}}
-    {{$us = print .Searches}}
+    {{template "sweep_status" .Status}}
+
+    {{with .FlagsError}}<p class="notice notice-err">Couldn't read Sonarr's redownload flags: {{.}}</p>{{end}}
+    {{if .BothRedownload}}
+    <p class="notice notice-err">
+      Both Sonarr redownload flags are on, so the sweep refuses to run. Turn off "Redownload failed from interactive search" in Sonarr.
+    </p>
     {{end}}
-    {{$s := .Settings}}{{$d := .Defaults}}{{$e := .Errors}}
-    <div class="grid gap-x-10 gap-y-5 lg:grid-cols-2">
-      <section>
-        <h3 class="section-title">Schedule</h3>
-        <div class="timer-grid">
-          {{template "timer_row" (dict "Label" "Run every" "Name" "interval_hours" "Value" $s.IntervalHours "Min" 1 "Max" 168 "Unit" "hours" "Default" $d.IntervalHours "Err" (index $e "interval_hours"))}}
-          {{template "timer_row" (dict "Label" "Only seasons missing at least" "Name" "min_missing" "Value" $s.MinMissing "Min" 1 "Max" 100 "Unit" "episodes" "Default" $d.MinMissing "Err" (index $e "min_missing"))}}
-          {{template "timer_row" (dict "Label" "Daily Discord digest at" "Name" "digest_hour_utc" "Value" $s.DigestHourUTC "Min" 0 "Max" 23 "Unit" "UTC" "Default" $d.DigestHourUTC "Err" (index $e "digest_hour_utc"))}}
-        </div>
-      </section>
-      <section>
-        <h3 class="section-title">Limits per 24 h</h3>
-        <div class="timer-grid">
-          {{template "timer_row" (dict "Label" "Max grabs" "Name" "max_grabs" "Value" $s.MaxGrabs "Min" 0 "Max" 100 "Unit" "per 24 h" "Used" $ug "Default" $d.MaxGrabs "Err" (index $e "max_grabs"))}}
-          {{template "timer_row" (dict "Label" "Max lookups" "Name" "max_lookups" "Value" $s.MaxLookups "Min" 0 "Max" 500 "Unit" "per 24 h" "Used" $ul "Default" $d.MaxLookups "Err" (index $e "max_lookups"))}}
-          {{template "timer_row" (dict "Label" "Max searched episodes" "Name" "max_searches" "Value" $s.MaxSearches "Min" 0 "Max" 2000 "Unit" "per 24 h" "Used" $us "Default" $d.MaxSearches "Info" "Sonarr episode searches; Sonarr may grab from these, and they don't count as grabs." "Err" (index $e "max_searches"))}}
-        </div>
-      </section>
-      <section>
-        <h3 class="section-title">Retries</h3>
-        <div class="timer-grid">
-          {{template "timer_row" (dict "Label" "Retry wait starts at" "Name" "backoff_base_hours" "Value" $s.BackoffBaseHours "Min" 1 "Max" 168 "Unit" "hours" "Default" $d.BackoffBaseHours "Err" (index $e "backoff_base_hours"))}}
-          {{template "timer_row" (dict "Label" "Retry wait caps at" "Name" "backoff_max_days" "Value" $s.BackoffMaxDays "Min" 1 "Max" 90 "Unit" "days" "Default" $d.BackoffMaxDays "Err" (index $e "backoff_max_days"))}}
-          {{template "timer_row" (dict "Label" "Retry now after failed downloads" "Name" "burst_failures" "Value" $s.BurstFailures "Min" 2 "Max" 100 "Unit" "downloads" "Default" $d.BurstFailures "Err" (index $e "burst_failures"))}}
-          {{template "timer_row" (dict "Label" "List as stuck after" "Name" "stuck_after" "Value" $s.StuckAfter "Min" 1 "Max" 20 "Unit" "attempts" "Default" $d.StuckAfter "Err" (index $e "stuck_after"))}}
-        </div>
-      </section>
-    </div>
-    <div class="stats gap-x-3 text-sm">
-      {{template "stat" (dict "N" .ExcludedCount "Label" "shows excluded" "One" "show excluded")}}
-      <a href="{{.BaseURL}}/monitoring" class="text-blue-600 hover:underline">Manage on Monitoring →</a>
-    </div>
-    <button
-      type="submit"
-      class="btn btn-primary"
-    >
-      Save settings
-    </button>
-  </form>
 
-  <div>
+    <form
+      hx-post="{{.BaseURL}}/maintenance/pack-sweep/settings"
+      hx-target="#pack-sweep"
+      hx-swap="outerHTML"
+      hx-disable="find button[type=submit]"
+      class="stack"
+    >
+      <div class="cluster">
+        <label class="check">
+          <input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}} />
+          Enabled
+        </label>
+        <label class="check">
+          <input type="checkbox" name="anime" {{if .Settings.Anime}}checked{{end}} />
+          Include anime series
+        </label>
+      </div>
+      {{$ug := ""}}{{$ul := ""}}{{$us := ""}}
+      {{with .Usage}}
+      {{$ug = print .Grabs}}
+      {{$ul = print .Lookups}}
+      {{$us = print .Searches}}
+      {{end}}
+      {{$s := .Settings}}{{$d := .Defaults}}{{$e := .Errors}}
+      <div class="maint-grid">
+        <section>
+          <h3 class="section-title">Schedule</h3>
+          <div class="timer-grid">
+            {{template "timer_row" (dict "Label" "Run every" "Name" "interval_hours" "Value" $s.IntervalHours "Min" 1 "Max" 168 "Unit" "hours" "Default" $d.IntervalHours "Err" (index $e "interval_hours"))}}
+            {{template "timer_row" (dict "Label" "Only seasons missing at least" "Name" "min_missing" "Value" $s.MinMissing "Min" 1 "Max" 100 "Unit" "episodes" "Default" $d.MinMissing "Err" (index $e "min_missing"))}}
+            {{template "timer_row" (dict "Label" "Daily Discord digest at" "Name" "digest_hour_utc" "Value" $s.DigestHourUTC "Min" 0 "Max" 23 "Unit" "UTC" "Default" $d.DigestHourUTC "Err" (index $e "digest_hour_utc"))}}
+          </div>
+        </section>
+        <section>
+          <h3 class="section-title">Limits per 24 h</h3>
+          <div class="timer-grid">
+            {{template "timer_row" (dict "Label" "Max grabs" "Name" "max_grabs" "Value" $s.MaxGrabs "Min" 0 "Max" 100 "Unit" "per 24 h" "Used" $ug "Default" $d.MaxGrabs "Err" (index $e "max_grabs"))}}
+            {{template "timer_row" (dict "Label" "Max lookups" "Name" "max_lookups" "Value" $s.MaxLookups "Min" 0 "Max" 500 "Unit" "per 24 h" "Used" $ul "Default" $d.MaxLookups "Err" (index $e "max_lookups"))}}
+            {{template "timer_row" (dict "Label" "Max searched episodes" "Name" "max_searches" "Value" $s.MaxSearches "Min" 0 "Max" 2000 "Unit" "per 24 h" "Used" $us "Default" $d.MaxSearches "Info" "Sonarr episode searches; Sonarr may grab from these, and they don't count as grabs." "Err" (index $e "max_searches"))}}
+          </div>
+        </section>
+        <section>
+          <h3 class="section-title">Retries</h3>
+          <div class="timer-grid">
+            {{template "timer_row" (dict "Label" "Retry wait starts at" "Name" "backoff_base_hours" "Value" $s.BackoffBaseHours "Min" 1 "Max" 168 "Unit" "hours" "Default" $d.BackoffBaseHours "Err" (index $e "backoff_base_hours"))}}
+            {{template "timer_row" (dict "Label" "Retry wait caps at" "Name" "backoff_max_days" "Value" $s.BackoffMaxDays "Min" 1 "Max" 90 "Unit" "days" "Default" $d.BackoffMaxDays "Err" (index $e "backoff_max_days"))}}
+            {{template "timer_row" (dict "Label" "Retry now after failed downloads" "Name" "burst_failures" "Value" $s.BurstFailures "Min" 2 "Max" 100 "Unit" "downloads" "Default" $d.BurstFailures "Err" (index $e "burst_failures"))}}
+            {{template "timer_row" (dict "Label" "List as stuck after" "Name" "stuck_after" "Value" $s.StuckAfter "Min" 1 "Max" 20 "Unit" "attempts" "Default" $d.StuckAfter "Err" (index $e "stuck_after"))}}
+          </div>
+        </section>
+      </div>
+      <div class="spread">
+        <div class="cluster">
+          {{template "stat" (dict "N" .ExcludedCount "Label" "shows excluded" "One" "show excluded")}}
+          <a href="{{.BaseURL}}/monitoring" class="btn btn-secondary btn-xs">Manage on Monitoring →</a>
+        </div>
+        <button type="submit" class="btn btn-primary">Save settings</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="pane-sub">
     <h3 class="section-title">Stuck seasons</h3>
-    {{with .StuckSeasonsError}}<p class="text-sm text-red-600">{{.}}</p>{{end}}
+    {{with .StuckSeasonsError}}<p class="notice notice-err">{{.}}</p>{{end}}
     {{if .StuckSeasons}}
     <div class="overflow-x-auto">
-      <table class="tbl text-xs">
+      <table class="tbl tbl-compact">
         <thead>
           <tr>
-            <th class="py-1 pr-3">Series</th>
-            <th class="py-1 pr-3">Season</th>
-            <th class="py-1 pr-3 num">Missing</th>
-            <th class="py-1 pr-3 num">Attempts</th>
-            <th class="py-1 pr-3">Last attempt</th>
-            <th class="py-1">Next eligible</th>
+            <th>Series</th>
+            <th>Season</th>
+            <th class="num">Missing</th>
+            <th class="num">Attempts</th>
+            <th>Last attempt</th>
+            <th>Next eligible</th>
           </tr>
         </thead>
         <tbody>
           {{range .StuckSeasons}}
-          <tr class="border-b border-gray-100 text-gray-700">
-            <td class="py-1 pr-3">{{.SeriesTitle}}</td>
-            <td class="py-1 pr-3">{{printf "S%02d" .Season}}</td>
-            <td class="py-1 pr-3 num">{{.Missing}}</td>
-            <td class="py-1 pr-3 num">{{.Attempts}}</td>
-            <td class="py-1 pr-3">{{template "ts" .LastAttempt}}</td>
-            <td class="py-1">{{template "ts" .NextEligible}}</td>
+          <tr>
+            <td class="break-any">{{.SeriesTitle}}</td>
+            <td class="mono nowrap">{{printf "S%02d" .Season}}</td>
+            <td class="num">{{.Missing}}</td>
+            <td class="num">{{.Attempts}}</td>
+            <td class="mono muted nowrap">{{template "ts" .LastAttempt}}</td>
+            <td class="mono muted nowrap">{{template "ts" .NextEligible}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -1170,44 +1065,42 @@
     {{end}}
   </div>
 
-  <div>
+  <div class="pane-sub">
     <h3 class="section-title">Last runs</h3>
-    {{with .RunsError}}<p class="text-sm text-red-600">{{.}}</p>{{end}}
+    {{with .RunsError}}<p class="notice notice-err">{{.}}</p>{{end}}
     {{range .Runs}}
-    <details class="border-b border-gray-100 py-2">
-      <summary class="run-sum text-sm text-gray-800 cursor-pointer">
-        <span class="font-semibold">#{{.ID}}</span>
+    <details class="run-details" data-details-key="sweep-run-{{.ID}}">
+      <summary class="run-sum">
+        <span class="mono">#{{.ID}}</span>
         <span>{{trigger .Trigger}}</span>
-        <span class="text-gray-500">{{template "ts" .StartedAt}}</span>
-        {{with sweepMeta .Status}}{{template "badge" (dict "Tone" .Tone "Word" .Label)}}{{with .Info}}{{template "info" .}}{{end}}{{end}}
-        {{if .Dry}}{{template "badge" (dict "Tone" "gray" "Word" "dry run")}}{{end}}
-        {{with .Reason}}<span class="text-gray-500">({{.}})</span>{{end}}
+        <span class="mono muted">{{template "ts" .StartedAt}}</span>
+        {{with sweepMeta .Status}}{{template "status_dot" (dict "Tone" .Tone "Word" .Label)}}{{with .Info}}{{template "info" .}}{{end}}{{end}}
+        {{if .Dry}}{{template "chip" (dict "Tone" "gray" "Word" "dry run")}}{{end}}
+        {{with .Reason}}<span class="muted">({{.}})</span>{{end}}
         {{template "counts" .Counts}}
       </summary>
       {{if .Items}}
       <div class="overflow-x-auto">
-        <table class="tbl mt-2 text-xs">
+        <table class="tbl tbl-compact">
           <thead>
             <tr>
-              <th class="py-1 pr-3">Series</th>
-              <th class="py-1 pr-3">Episodes</th>
-              <th class="py-1 pr-3">Release</th>
-              <th class="py-1 pr-3">Indexer</th>
-              <th class="py-1 pr-3">Result</th>
-              <th class="py-1">Lookup</th>
+              <th>Series</th>
+              <th>Episodes</th>
+              <th>Release</th>
+              <th>Indexer</th>
+              <th>Result</th>
+              <th class="num">Lookup</th>
             </tr>
           </thead>
           <tbody>
             {{range .Items}}
-            <tr class="border-b border-gray-100 text-gray-700">
-              <td class="py-1 pr-3">{{.SeriesTitle}}</td>
-              <td class="py-1 pr-3">{{season .Season}} {{.Episodes}}</td>
-              <td class="py-1 pr-3 break-all">{{.ReleaseTitle}}</td>
-              <td class="py-1 pr-3">{{.Indexer}}</td>
-              <td class="py-1 pr-3">{{.Result}}</td>
-              <td class="py-1 whitespace-nowrap">
-                {{with .LookupResults}}{{.}} results{{end}} {{ms .LookupMS}}
-              </td>
+            <tr>
+              <td class="break-any">{{.SeriesTitle}}</td>
+              <td class="mono nowrap">{{season .Season}} {{.Episodes}}</td>
+              <td class="mono break-any">{{.ReleaseTitle}}</td>
+              <td class="muted nowrap">{{.Indexer}}</td>
+              <td class="mono nowrap">{{.Result}}</td>
+              <td class="num muted nowrap">{{with .LookupResults}}{{.}} results{{end}} {{ms .LookupMS}}</td>
             </tr>
             {{end}}
           </tbody>
@@ -1218,26 +1111,23 @@
       {{end}}
     </details>
     {{else}}
-    {{template "empty" "No runs yet."}}
+    {{template "empty" "No runs."}}
     {{end}}
   </div>
 
-  <div>
+  <div class="pane-sub">
     <h3 class="section-title">Refused releases</h3>
-    {{with .RefusedError}}<p class="text-sm text-red-600">{{.}}</p>{{end}}
-    <ul class="space-y-1">
+    {{with .RefusedError}}<p class="notice notice-err">{{.}}</p>{{end}}
+    <ul class="plain-list">
       {{range .Refused}}
-      <li class="flex items-start justify-between gap-4 text-sm text-gray-700">
-        <span class="break-all"
-          >{{.ReleaseTitle}} <span class="text-gray-500">· {{.Indexer}} · {{.Reason}} ·
-            {{template "ts" .RefusedAt}}</span></span
-        >
+      <li class="spread">
+        <span class="mono text-xs break-any">{{.ReleaseTitle}} <span class="muted">· {{.Indexer}} · {{.Reason}} · {{template "ts" .RefusedAt}}</span></span>
         <button
           hx-post="{{$.BaseURL}}/maintenance/pack-sweep/refused/{{.ID}}/forget"
           hx-target="#pack-sweep"
           hx-swap="outerHTML"
           hx-disable="this"
-          class="btn btn-secondary shrink-0"
+          class="btn btn-secondary btn-xs"
         >
           Forget
         </button>
@@ -1247,7 +1137,7 @@
       {{end}}
     </ul>
   </div>
-</div>
+</section>
 {{end}}
 
 {{define "counts"}}<span class="stats">{{template "stat" (dict "N" .Grabs "Max" .MaxGrabs "Label" "grabs" "One" "grab")}}{{template "stat" (dict "N" .Lookups "Max" .MaxLookups "Label" "lookups" "One" "lookup")}}{{template "stat" (dict "N" .Searched "Max" .MaxSearches "Label" "searches" "One" "search")}}</span>{{end}}
@@ -1255,282 +1145,372 @@
 {{define "sweep_status"}}
 <div
   id="sweep-status"
-  class="text-sm text-gray-700"
+  class="stack-sm"
   {{if .Active}}hx-get="{{.BaseURL}}/maintenance/pack-sweep/status" hx-trigger="every 10s" hx-swap="outerHTML"{{end}}
 >
   {{if .Active}}
-  {{template "badge" (dict "Tone" "blue" "Word" "Running…")}}
-  {{if .Progress.Started.IsZero}}starting…{{else}}started {{template "ts" .Progress.Started}}{{end}}
-  {{with .Progress.Phase}} · {{.}}{{end}}{{with .Progress.Current}} · {{.}}{{end}}
-  <div class="mt-1">{{template "counts" .Progress.Counts}}</div>
+  <div class="cluster-sm text-sm">
+    {{template "status_dot" (dict "Tone" "blue" "Word" "Running…")}}
+    <span class="muted">{{if .Progress.Started.IsZero}} starting…{{else}} started {{template "ts" .Progress.Started}}{{end}}{{with .Progress.Phase}} · {{.}}{{end}}{{with .Progress.Current}} · {{.}}{{end}}</span>
+  </div>
+  <div>{{template "counts" .Progress.Counts}}</div>
   {{else}}
-  {{template "badge" (dict "Tone" "gray" "Word" "Idle")}}
-  <span class="kv"><span>Next run: <span class="v">{{if .Unknown}}unknown{{else}}{{with .Next}}{{template "ts" .}}{{if $.Due}} (due){{end}}{{else}}not scheduled (disabled){{end}}{{end}}</span></span></span>
+  <div class="cluster text-sm">
+    {{template "status_dot" (dict "Tone" "gray" "Word" "Idle")}}
+    <span class="kv"><span>Next run: <span class="v">{{if .Unknown}}unknown{{else}}{{with .Next}}{{template "ts" .}}{{if $.Due}} (due){{end}}{{else}}not scheduled (disabled){{end}}{{end}}</span></span></span>
+  </div>
   {{end}}
 </div>
 {{end}}
 
 {{define "monitor"}}{{template "page_top" (dict "Title" "Monitoring · Mendarr" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
       {{if .Unavailable}}
-      <div class="card">
-        <h2 class="card-title mb-1">Monitoring</h2>
-        <p class="notice notice-err">{{.Unavailable}}</p>
-      </div>
+      <section class="pane">
+        <div class="pane-head"><h1 class="pane-title">Monitoring</h1></div>
+        <div class="pane-body"><p class="notice notice-err">{{.Unavailable}}</p></div>
+      </section>
       {{else}}{{template "monitor_list" .}}{{end}}
 {{template "page_bottom"}}{{end}}
 
 {{define "monitor_list"}}
-<div id="monitor-list" class="card space-y-6">
-  <h2 class="card-title">Monitoring</h2>
-  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
-  {{with .List.SonarrErr}}<p class="notice notice-err">Sonarr could not be read: {{.}}</p>{{end}}
-  {{if .List.SettingsUnreadable}}<p class="notice notice-err">Stored sweep settings couldn't be read.</p>{{end}}
-  <div class="space-y-2">
-    {{range .List.Rows}}
-    <a class="row" href="{{$.BaseURL}}/monitoring/{{.SeriesID}}">
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="font-medium text-gray-900">{{.Title}}</span>
-          {{if .StuckSeasons}}{{template "badge" (dict "Tone" "red" "Word" "stuck")}}{{else if .QueueItems}}{{template "badge" (dict "Tone" "orange" "Word" "stuck download")}}{{else}}{{template "badge" (dict "Tone" "gray" "Word" "watching")}}{{end}}
-        </div>
-        <div class="stats mt-1">{{template "stat" (dict "N" .Seasons "Label" "seasons" "One" "season")}}{{template "stat" (dict "N" .Missing "Label" "missing")}}{{template "stat" (dict "N" .StuckSeasons "Label" "stuck")}}{{template "stat" (dict "N" .QueueItems "Label" "in queue")}}</div>
-        {{with .Latest}}<div class="text-xs text-gray-700 break-all">{{template "ts" .At}} · {{.Result}}{{with .ReleaseTitle}} · {{.}}{{end}}</div>{{end}}
-      </div>
-      <span class="text-xl text-gray-500" aria-hidden="true">›</span>
-    </a>
+<section id="monitor-list" class="pane">
+  <div class="pane-head">
+    <h1 class="pane-title">Monitoring</h1>
+  </div>
+  <div class="pane-body stack">
+    {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+    {{with .List.SonarrErr}}<p class="notice notice-err">Sonarr could not be read: {{.}}</p>{{end}}
+    {{if .List.SettingsUnreadable}}<p class="notice notice-err">Stored sweep settings couldn't be read.</p>{{end}}
+
+    {{if .List.Rows}}
+    <div class="overflow-x-auto">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th>Series</th>
+            <th>Status</th>
+            <th class="num">Seasons</th>
+            <th class="num">Missing</th>
+            <th class="num">Stuck</th>
+            <th class="num">Queue</th>
+            <th>Latest</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .List.Rows}}
+          <tr data-row-id="series-{{.SeriesID}}">
+            <td><a class="row-link" href="{{$.BaseURL}}/monitoring/{{.SeriesID}}">{{.Title}}</a></td>
+            <td class="nowrap">
+              {{if .StuckSeasons}}{{template "status_dot" (dict "Tone" "red" "Word" "stuck")}}
+              {{else if .QueueItems}}{{template "status_dot" (dict "Tone" "orange" "Word" "stuck download")}}
+              {{else}}{{template "status_dot" (dict "Tone" "gray" "Word" "watching")}}{{end}}
+            </td>
+            <td class="num">{{.Seasons}}</td>
+            <td class="num">{{.Missing}}</td>
+            <td class="num">{{.StuckSeasons}}</td>
+            <td class="num">{{.QueueItems}}</td>
+            <td class="text-xs muted break-any">
+              {{with .Latest}}<span class="mono">{{template "ts" .At}}</span> · {{.Result}}{{with .ReleaseTitle}} · {{.}}{{end}}{{else}}-{{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
     {{else}}
-    {{template "empty" "No shows to monitor yet. Shows appear here once the pack sweep or the stuck-queue sweep finds a problem."}}
+    {{template "empty" "No monitored shows."}}
     {{end}}
-  </div>
 
-  {{if or .List.Movies .List.RadarrErr}}
-  <div class="space-y-2">
-    <h3 class="section-title">Movies (Radarr)</h3>
-    {{with .List.RadarrErr}}<p class="notice notice-err">Radarr could not be read: {{.}}</p>{{end}}
-    {{range .List.Movies}}
-    <a class="row" href="{{$.BaseURL}}/monitoring/movies/{{.MovieID}}">
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="font-medium text-gray-900">{{.Title}}</span>
-          {{if .QueueItems}}{{template "badge" (dict "Tone" "orange" "Word" "stuck download")}}{{else}}{{template "badge" (dict "Tone" "red" "Word" "missing")}}{{end}}
-        </div>
-        <div class="stats mt-1">{{template "stat" (dict "N" .QueueItems "Label" "in queue")}}</div>
+    {{if or .List.Movies .List.RadarrErr}}
+    <div class="stack-sm">
+      <h2 class="section-title">Movies (Radarr)</h2>
+      {{with .List.RadarrErr}}<p class="notice notice-err">Radarr could not be read: {{.}}</p>{{end}}
+      {{if .List.Movies}}
+      <div class="overflow-x-auto">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>Movie</th>
+              <th>Status</th>
+              <th class="num">Queue</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .List.Movies}}
+            <tr data-row-id="movie-{{.MovieID}}">
+              <td><a class="row-link" href="{{$.BaseURL}}/monitoring/movies/{{.MovieID}}">{{.Title}}</a></td>
+              <td class="nowrap">
+                {{if .QueueItems}}{{template "status_dot" (dict "Tone" "orange" "Word" "stuck download")}}
+                {{else}}{{template "status_dot" (dict "Tone" "red" "Word" "missing")}}{{end}}
+              </td>
+              <td class="num">{{.QueueItems}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
       </div>
-      <span class="text-xl text-gray-500" aria-hidden="true">›</span>
-    </a>
-    {{end}}
-  </div>
-  {{end}}
-
-  <details{{if or .Notice .Failure}} open{{end}}>
-    <summary class="text-sm font-semibold text-gray-800 cursor-pointer">Excluded ({{len .List.Excluded}})</summary>
-    <ul class="mt-2 space-y-1">
-      {{range .List.Excluded}}
-      <li class="flex items-center justify-between gap-4 text-sm text-gray-700">
-        <span>{{.Title}}</span>
-        <form hx-post="{{$.BaseURL}}/monitoring/include" hx-target="#monitor-list" hx-swap="outerHTML"
-          hx-confirm="Include {{.Title}} in the sweep again?" hx-disable="find button">
-          <input type="hidden" name="series_id" value="{{.ID}}" />
-          <button type="submit" class="btn btn-link">Include</button>
-        </form>
-      </li>
-      {{else}}
-      <li>{{template "empty" "None."}}</li>
       {{end}}
-    </ul>
-    {{if .List.Pickable}}
-    <form hx-post="{{.BaseURL}}/monitoring/exclude" hx-target="#monitor-list" hx-swap="outerHTML"
-      hx-confirm="Exclude this series from the sweep?" hx-disable="find button" class="mt-3 flex gap-2">
-      <select name="series_id" class="text-sm border border-gray-300 rounded-sm px-2 py-1">
-        {{range .List.Pickable}}<option value="{{.ID}}">{{.Title}}</option>{{end}}
-      </select>
-      <button type="submit" class="btn btn-primary">Exclude</button>
-    </form>
+    </div>
     {{end}}
-  </details>
-</div>
+
+    <details class="details-block" data-details-key="monitor-excluded"{{if or .Notice .Failure}} open{{end}}>
+      <summary>Excluded ({{len .List.Excluded}})</summary>
+      <ul class="plain-list">
+        {{range .List.Excluded}}
+        <li class="spread">
+          <span>{{.Title}}</span>
+          <form hx-post="{{$.BaseURL}}/monitoring/include" hx-target="#monitor-list" hx-swap="outerHTML"
+            data-confirm="Include {{.Title}} in the sweep again?" hx-disable="find button[type=submit]" class="arm-form">
+            <input type="hidden" name="series_id" value="{{.ID}}" />
+            <button type="submit" class="btn btn-secondary btn-xs">Include</button>
+          </form>
+        </li>
+        {{else}}
+        <li>{{template "empty" "None."}}</li>
+        {{end}}
+      </ul>
+      {{if .List.Pickable}}
+      <form hx-post="{{.BaseURL}}/monitoring/exclude" hx-target="#monitor-list" hx-swap="outerHTML"
+        data-confirm="Exclude this series from the sweep?" hx-disable="find button[type=submit]" class="arm-form">
+        <select name="series_id" class="select">
+          {{range .List.Pickable}}<option value="{{.ID}}">{{.Title}}</option>{{end}}
+        </select>
+        <button type="submit" class="btn btn-secondary btn-xs">Exclude</button>
+      </form>
+      {{end}}
+    </details>
+  </div>
+</section>
 {{end}}
 
 {{define "monitor_show"}}{{template "page_top" (dict "Title" "Monitoring · Mendarr" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
-      <p class="text-sm mb-6"><a href="{{.BaseURL}}/monitoring" class="text-blue-600 hover:underline">All shows</a></p>
       {{template "monitor_show_card" .}}
 {{template "page_bottom"}}{{end}}
 
 {{define "monitor_show_card"}}
-<div id="monitor-show" class="card space-y-6">
-  <div class="card-head justify-start">
-    <h2 class="card-title">{{.Title}}</h2>
-    {{if .Show.Stuck}}{{template "badge" (dict "Tone" "red" "Word" "stuck")}}{{end}}
-    {{if .Show.Excluded}}{{template "badge" (dict "Tone" "gray" "Word" "excluded")}}{{end}}
+<div id="monitor-show" class="stack">
+  <div class="action-bar">
+    <div class="cluster">
+      <a href="{{.BaseURL}}/monitoring" class="btn btn-secondary btn-xs">← All shows</a>
+      <h1 class="action-bar-title">{{.Title}}</h1>
+      {{if .Show.Stuck}}{{template "status_dot" (dict "Tone" "red" "Word" "stuck")}}{{end}}
+      {{if .Show.Excluded}}{{template "chip" (dict "Tone" "gray" "Word" "excluded")}}{{end}}
+    </div>
+    <div class="cluster-sm">
+      {{if .Show.Series}}
+      <form hx-post="{{.BaseURL}}/monitoring/{{.ID}}/search/packs" hx-target="#monitor-show" hx-swap="outerHTML"
+        data-confirm="{{.ConfirmPacks}}" hx-disable="find button[type=submit]" hx-indicator="this, #progress" class="arm-form">
+        <button type="submit" class="btn btn-primary btn-xs">Search pack now</button>
+      </form>
+      <form hx-post="{{.BaseURL}}/monitoring/{{.ID}}/search/singles" hx-target="#monitor-show" hx-swap="outerHTML"
+        data-confirm="{{.ConfirmSingles}}" hx-disable="find button[type=submit]" hx-indicator="this, #progress" class="arm-form">
+        <button type="submit" class="btn btn-secondary btn-xs">Search singles now</button>
+      </form>
+      {{end}}
+      {{if .Show.SettingsUnreadable}}{{else if .Show.Excluded}}
+      <form hx-post="{{.BaseURL}}/monitoring/include" hx-target="#monitor-show" hx-swap="outerHTML"
+        data-confirm="Include {{.Title}} in the sweep again?" hx-disable="find button[type=submit]" class="arm-form">
+        <input type="hidden" name="series_id" value="{{.ID}}" />
+        <input type="hidden" name="view" value="show" />
+        <button type="submit" class="btn btn-secondary btn-xs">Include</button>
+      </form>
+      {{else}}
+      <form hx-post="{{.BaseURL}}/monitoring/exclude" hx-target="#monitor-show" hx-swap="outerHTML"
+        data-confirm="Exclude {{.Title}} from the sweep?" hx-disable="find button[type=submit]" class="arm-form">
+        <input type="hidden" name="series_id" value="{{.ID}}" />
+        <input type="hidden" name="view" value="show" />
+        <button type="submit" class="btn btn-secondary btn-xs">Exclude</button>
+      </form>
+      {{end}}
+    </div>
   </div>
-  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
-  {{with .Show.SonarrErr}}<p class="notice notice-err">Sonarr could not be read: {{.}}</p>{{end}}
-  {{if .Show.SettingsUnreadable}}<p class="notice notice-err">Stored sweep settings couldn't be read.</p>{{end}}
 
-  {{template "sweep_status" .Status}}
+  <section class="pane">
+    <div class="pane-body stack">
+      {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+      {{with .Show.SonarrErr}}<p class="notice notice-err">Sonarr could not be read: {{.}}</p>{{end}}
+      {{if .Show.SettingsUnreadable}}<p class="notice notice-err">Stored sweep settings couldn't be read.</p>{{end}}
 
-  <div class="flex flex-wrap gap-2">
-    {{if .Show.Series}}
-    <form hx-post="{{.BaseURL}}/monitoring/{{.ID}}/search/packs" hx-target="#monitor-show" hx-swap="outerHTML"
-      hx-confirm="{{.ConfirmPacks}}" hx-disable="find button" hx-indicator="this, #progress">
-      <button type="submit" class="btn btn-primary">Search pack now</button>
-    </form>
-    <form hx-post="{{.BaseURL}}/monitoring/{{.ID}}/search/singles" hx-target="#monitor-show" hx-swap="outerHTML"
-      hx-confirm="{{.ConfirmSingles}}" hx-disable="find button" hx-indicator="this, #progress">
-      <button type="submit" class="btn btn-primary">Search singles now</button>
-    </form>
+      {{template "sweep_status" .Status}}
+
+      {{if or .Show.Stuck .Explain.Text}}{{template "monitor_explain" .Explain}}{{end}}
+    </div>
+
+    {{if .Show.Seasons}}
+    <div class="pane-sub">
+      <h2 class="section-title">Seasons (Sonarr)</h2>
+      <div class="overflow-x-auto">
+        <table class="tbl tbl-compact">
+          <thead>
+            <tr>
+              <th>Season</th>
+              <th class="num">Aired</th>
+              <th class="num">On disk</th>
+              <th class="num">Missing</th>
+              <th class="num">Queued</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Show.Seasons}}
+            <tr>
+              <td class="mono nowrap">S{{printf "%02d" .Season}}</td>
+              <td class="num">{{.Aired}}</td>
+              <td class="num">{{.OnDisk}}</td>
+              <td class="num">{{.Missing}}</td>
+              <td class="num">{{.Queued}}</td>
+              <td>
+                <form hx-post="{{$.BaseURL}}/monitoring/{{$.ID}}/releases" hx-target="#releases-{{.Season}}"
+                  data-confirm="Search every indexer once for {{$.Title}} season {{.Season}}? This doesn't count against the sweep budget."
+                  hx-disable="find button[type=submit]" hx-indicator="this, #progress" class="arm-form">
+                  <input type="hidden" name="season" value="{{.Season}}" />
+                  <button type="submit" class="btn btn-secondary btn-xs">Find releases</button>
+                </form>
+              </td>
+            </tr>
+            <tr><td colspan="6" id="releases-{{.Season}}"></td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
     {{end}}
-    {{if .Show.SettingsUnreadable}}{{else if .Show.Excluded}}
-    <form hx-post="{{.BaseURL}}/monitoring/include" hx-target="#monitor-show" hx-swap="outerHTML"
-      hx-confirm="Include {{.Title}} in the sweep again?" hx-disable="find button">
-      <input type="hidden" name="series_id" value="{{.ID}}" />
-      <input type="hidden" name="view" value="show" />
-      <button type="submit" class="btn btn-primary">Include</button>
-    </form>
-    {{else}}
-    <form hx-post="{{.BaseURL}}/monitoring/exclude" hx-target="#monitor-show" hx-swap="outerHTML"
-      hx-confirm="Exclude {{.Title}} from the sweep?" hx-disable="find button">
-      <input type="hidden" name="series_id" value="{{.ID}}" />
-      <input type="hidden" name="view" value="show" />
-      <button type="submit" class="btn btn-primary">Exclude</button>
-    </form>
-    {{end}}
-  </div>
 
-  {{if or .Show.Stuck .Explain.Text}}{{template "monitor_explain" .Explain}}{{end}}
-
-  {{if .Show.Seasons}}
-  <div>
-    <h3 class="section-title">Seasons (Sonarr)</h3>
-    <div class="overflow-x-auto">
-      <table class="tbl text-xs">
-        <thead><tr>
-          <th class="py-1 pr-3">Season</th><th class="py-1 pr-3 num">Aired</th><th class="py-1 pr-3 num">On disk</th>
-          <th class="py-1 pr-3 num">Missing</th><th class="py-1 pr-3 num">Queued</th><th class="py-1"></th>
-        </tr></thead>
-        <tbody>
-          {{range .Show.Seasons}}
-          <tr class="border-b border-gray-100">
-            <td class="py-1 pr-3">S{{printf "%02d" .Season}}</td><td class="py-1 pr-3 num">{{.Aired}}</td>
-            <td class="py-1 pr-3 num">{{.OnDisk}}</td><td class="py-1 pr-3 num">{{.Missing}}</td><td class="py-1 pr-3 num">{{.Queued}}</td>
-            <td class="py-1">
-              <form hx-post="{{$.BaseURL}}/monitoring/{{$.ID}}/releases" hx-target="#releases-{{.Season}}"
-                hx-confirm="Search every indexer once for {{$.Title}} season {{.Season}}? This doesn't count against the sweep budget."
-                hx-disable="find button" hx-indicator="this, #progress">
-                <input type="hidden" name="season" value="{{.Season}}">
-                <button type="submit" class="btn btn-secondary">Find releases</button>
-              </form>
-            </td>
-          </tr>
-          <tr><td colspan="6" id="releases-{{.Season}}" class="pb-2"></td></tr>
-          {{end}}
-        </tbody>
-      </table>
+    <div class="pane-sub">
+      <h2 class="section-title">Sweep targets</h2>
+      {{if .Show.Targets}}
+      <div class="overflow-x-auto">
+        <table class="tbl tbl-compact">
+          <thead>
+            <tr>
+              <th>Season</th>
+              <th class="num">Missing</th>
+              <th>Streak</th>
+              <th class="num">Attempts</th>
+              <th>Last attempt</th>
+              <th>Next eligible</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Show.Targets}}
+            <tr>
+              <td class="mono nowrap">S{{printf "%02d" .Season}}</td>
+              <td class="num">{{.Missing}}</td>
+              <td class="nowrap">
+                <span class="mono">{{.Streak}}</span>
+                {{if .Stuck $.StuckAfter}} {{template "status_dot" (dict "Tone" "red" "Word" "stuck")}}{{end}}
+              </td>
+              <td class="num">{{.Attempts}}</td>
+              <td class="mono muted nowrap">{{template "ts" .LastAttempt}}</td>
+              <td class="mono muted nowrap">{{template "ts" .NextEligible}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}
+      {{template "empty" "None."}}
+      {{end}}
     </div>
-  </div>
-  {{end}}
 
-  <div>
-    <h3 class="section-title">Sweep targets</h3>
-    <div class="overflow-x-auto">
-      <table class="tbl text-xs">
-        <tbody>
-          {{range .Show.Targets}}
-          <tr class="border-b border-gray-100">
-            <td class="py-1 pr-3">S{{printf "%02d" .Season}}</td>
-            <td class="py-1 pr-3">{{template "stat" (dict "N" .Missing "Label" "missing")}}</td>
-            <td class="py-1 pr-3">{{template "stat" (dict "N" .Streak "Label" "streak")}}{{if .Stuck $.StuckAfter}} {{template "badge" (dict "Tone" "red" "Word" "stuck")}}{{end}}</td>
-            <td class="py-1 pr-3">{{template "stat" (dict "N" .Attempts "Label" "attempts" "One" "attempt")}}</td>
-            <td class="py-1 pr-3">last {{template "ts" .LastAttempt}}</td>
-            <td class="py-1">next {{template "ts" .NextEligible}}</td>
-          </tr>
-          {{else}}
-          <tr><td>{{template "empty" "None."}}</td></tr>
-          {{end}}
-        </tbody>
-      </table>
+    <div class="pane-sub">
+      <h2 class="section-title">Recent sweep items</h2>
+      {{if .Show.Items}}
+      <div class="overflow-x-auto">
+        <table class="tbl tbl-compact">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Season</th>
+              <th>Result</th>
+              <th>Release</th>
+              <th>Indexer</th>
+              <th class="num">Lookups</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Show.Items}}
+            <tr>
+              <td class="mono muted nowrap">{{template "ts" .At}}</td>
+              <td class="mono nowrap">{{season .Season}}</td>
+              <td class="mono nowrap">{{.Result}}</td>
+              <td class="mono break-any">{{.ReleaseTitle}}</td>
+              <td class="muted nowrap">{{.Indexer}}</td>
+              <td class="num muted nowrap">{{with .LookupResults}}{{.}} results{{end}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}
+      {{template "empty" "None."}}
+      {{end}}
     </div>
-  </div>
 
-  <div>
-    <h3 class="section-title">Recent sweep items</h3>
-    <div class="overflow-x-auto">
-      <table class="tbl text-xs">
-        <tbody>
-          {{range .Show.Items}}
-          <tr class="border-b border-gray-100 align-top">
-            <td class="py-1 pr-3 whitespace-nowrap">{{template "ts" .At}}</td>
-            <td class="py-1 pr-3">{{season .Season}}</td>
-            <td class="py-1 pr-3">{{.Result}}</td>
-            <td class="py-1 pr-3 break-all">{{.ReleaseTitle}}</td>
-            <td class="py-1 pr-3">{{.Indexer}}</td>
-            <td class="py-1">{{with .LookupResults}}{{.}} results{{end}}</td>
-          </tr>
-          {{else}}
-          <tr><td>{{template "empty" "None."}}</td></tr>
-          {{end}}
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <div>
-    <h3 class="section-title">Stuck downloads</h3>
-    <ul class="space-y-2">
+    <div class="pane-sub stack-sm">
+      <h2 class="section-title">Stuck downloads</h2>
       {{range $i, $l := .Live}}
-      <li class="text-sm text-gray-700">
-        <span class="break-all">{{.Title}}</span>
-        {{if .Verdict}}{{template "badge" (dict "Tone" "gray" "Word" .Verdict)}} <span class="text-gray-500">{{.Age}}</span>{{end}}
-        {{range .Messages}}<div class="text-xs text-gray-500 break-all">{{.}}</div>{{end}}
-        <form hx-post="{{$.BaseURL}}/monitoring/{{$.ID}}/import/propose" hx-target="#import-{{$i}}" hx-swap="innerHTML" hx-disable="find button" hx-indicator="this, #progress" class="mt-1">
-          <input type="hidden" name="download_id" value="{{.DownloadID}}">
-          <button type="submit" class="btn btn-secondary">Propose mapping</button>
+      <div class="item-box stack-sm">
+        <div class="spread">
+          <span class="mono break-any">{{.Title}}</span>
+          {{if .Verdict}}<span class="cluster-sm">{{template "chip" (dict "Tone" "gray" "Word" .Verdict)}}<span class="mono text-xs muted">{{.Age}}</span></span>{{end}}
+        </div>
+        {{range .Messages}}<div class="text-xs muted break-any">{{.}}</div>{{end}}
+        <form hx-post="{{$.BaseURL}}/monitoring/{{$.ID}}/import/propose" hx-target="#import-{{$i}}" hx-swap="innerHTML"
+          hx-disable="find button[type=submit]" hx-indicator="this, #progress">
+          <input type="hidden" name="download_id" value="{{.DownloadID}}" />
+          <button type="submit" class="btn btn-secondary btn-xs">Propose mapping</button>
         </form>
         <div id="import-{{$i}}"></div>
-      </li>
+      </div>
       {{else}}{{if not .Show.SonarrErr}}
-      <li>{{template "empty" "Nothing stuck in Sonarr's queue for this show."}}</li>
+      {{template "empty" "No stuck downloads."}}
       {{end}}{{end}}
-    </ul>
-  </div>
+    </div>
+  </section>
 </div>
 {{end}}
 
 {{define "monitor_proposal"}}
 {{if .Err}}<p class="notice notice-err">{{.Err}}</p>{{else}}
 <form hx-post="{{.BaseURL}}/monitoring/{{.ID}}/import" hx-target="#monitor-show" hx-swap="outerHTML"
-  hx-confirm="Import the selected files of {{.P.Title}} into {{.Show}}? Sonarr moves them into the library."
-  hx-disable="find button" class="mt-2 space-y-2">
-  <input type="hidden" name="download_id" value="{{.P.DownloadID}}">
-  <input type="hidden" name="targets_fp" value="{{.P.TargetsFP}}">
-  <p class="text-xs text-gray-500">Mapping proposed by {{.P.Source}}. Nothing is imported until you confirm.</p>
-  {{with .P.Notice}}<p class="text-xs text-gray-600">{{.}}</p>{{end}}
+  data-confirm="Import the selected files of {{.P.Title}} into {{.Show}}? Sonarr moves them into the library."
+  hx-disable="find button" class="stack-sm">
+  <input type="hidden" name="download_id" value="{{.P.DownloadID}}" />
+  <input type="hidden" name="targets_fp" value="{{.P.TargetsFP}}" />
+  <p class="text-xs muted">Mapping proposed by {{.P.Source}}. Nothing is imported until you confirm.</p>
+  {{with .P.Notice}}<p class="text-xs muted">{{.}}</p>{{end}}
   <div class="overflow-x-auto">
-    <table class="tbl text-xs">
+    <table class="tbl tbl-compact">
       <thead>
         <tr>
-          <th class="py-1 pr-2">Import</th><th class="py-1 pr-3">File</th><th class="py-1 pr-3 num">Size</th>
-          <th class="py-1 pr-3">Sonarr</th><th class="py-1 pr-3">Proposed</th><th class="py-1 pr-3">Rejections</th>
-          <th class="py-1">Note</th>
+          <th>Import</th>
+          <th>File</th>
+          <th class="num">Size</th>
+          <th>Sonarr</th>
+          <th>Proposed</th>
+          <th>Rejections</th>
+          <th>Note</th>
         </tr>
       </thead>
       <tbody>
         {{range .P.Rows}}
-        <tr class="border-t border-gray-100 align-top">
-          <td class="py-1 pr-2">{{if .Episodes}}<input type="checkbox" name="row" value="{{range $i, $e := .Episodes}}{{if $i}},{{end}}{{$e.ID}}{{end}}|{{.Path}}"{{if .Ticked}} checked{{end}}>{{end}}</td>
-          <td class="py-1 pr-3 break-all">{{.Rel}}</td>
-          <td class="py-1 pr-3 num whitespace-nowrap">{{size .Size}}</td>
-          <td class="py-1 pr-3">{{.SonarrParse}}</td>
-          <td class="py-1 pr-3">{{range .Episodes}}<div>{{printf "S%02dE%02d" .SeasonNumber .EpisodeNumber}}{{with .Title}} {{.}}{{end}}</div>{{end}}</td>
-          <td class="py-1 pr-3">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
-          <td class="py-1">{{if .Skip}}{{.Skip}}{{else if .Differs}}differs from Sonarr{{end}}</td>
+        <tr>
+          <td>{{if .Episodes}}<input type="checkbox" name="row" value="{{range $i, $e := .Episodes}}{{if $i}},{{end}}{{$e.ID}}{{end}}|{{.Path}}"{{if .Ticked}} checked{{end}} />{{end}}</td>
+          <td class="mono break-any">{{.Rel}}</td>
+          <td class="num nowrap">{{size .Size}}</td>
+          <td class="mono">{{.SonarrParse}}</td>
+          <td>{{range .Episodes}}<div class="mono">{{printf "S%02dE%02d" .SeasonNumber .EpisodeNumber}}{{with .Title}} {{.}}{{end}}</div>{{end}}</td>
+          <td class="text-xs muted">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
+          <td class="text-xs muted">{{if .Skip}}{{.Skip}}{{else if .Differs}}differs from Sonarr{{end}}</td>
         </tr>
         {{end}}
       </tbody>
     </table>
   </div>
-  {{if .P.Importable}}<button type="submit" class="btn btn-danger">Import selected files</button>
-  {{else}}<p class="text-sm text-gray-600">None of these files could be matched to an episode, so there is nothing to import. Use Sonarr's manual import for them.</p>{{end}}
+  {{if .P.Importable}}
+  <div class="arm-form"><button type="submit" class="btn btn-danger btn-xs">Import selected files</button></div>
+  {{else}}<p class="empty">None of these files could be matched to an episode.</p>{{end}}
 </form>
 {{end}}
 {{end}}
@@ -1538,40 +1518,45 @@
 {{define "monitor_releases"}}
 {{if .Err}}<p class="notice notice-err">{{.Err}}</p>{{else if not .F.Releases}}<p class="empty">No releases found for season {{.F.Season}}.</p>{{else}}
 <div class="overflow-x-auto">
-  <table class="tbl text-xs">
+  <table class="tbl tbl-compact">
     <thead>
       <tr>
-        <th class="py-1 pr-3">Title</th><th class="py-1 pr-3">Indexer</th><th class="py-1 pr-3 num">Size</th>
-        <th class="py-1 pr-3">Quality</th><th class="py-1 pr-3">Full season</th><th class="py-1 pr-3">Episodes</th>
-        <th class="py-1 pr-3">Rejections</th><th class="py-1"></th>
+        <th>Title</th>
+        <th>Indexer</th>
+        <th class="num">Size</th>
+        <th>Quality</th>
+        <th>Full season</th>
+        <th class="num">Episodes</th>
+        <th>Rejections</th>
+        <th></th>
       </tr>
     </thead>
     <tbody>
       {{range .F.Releases}}
       {{$mapped := len .MappedEpisodeInfo}}
-      <tr class="border-t border-gray-100 align-top">
-        <td class="py-1 pr-3 break-all">{{.Title}}</td>
-        <td class="py-1 pr-3">{{.Indexer}}</td>
-        <td class="py-1 pr-3 num whitespace-nowrap">{{size .Size}}</td>
-        <td class="py-1 pr-3">{{.Quality.Quality.Name}}</td>
-        <td class="py-1 pr-3">{{if .FullSeason}}yes{{end}}</td>
-        <td class="py-1 pr-3">{{if $mapped}}{{$mapped}}{{end}}</td>
-        <td class="py-1 pr-3">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
-        <td class="py-1">
-          {{if and (eq $mapped 0) (not $.F.Missing)}}nothing missing in season {{$.F.Season}} to grab it for{{else}}
+      <tr>
+        <td class="mono break-any">{{.Title}}</td>
+        <td class="muted nowrap">{{.Indexer}}</td>
+        <td class="num nowrap">{{size .Size}}</td>
+        <td class="mono nowrap">{{.Quality.Quality.Name}}</td>
+        <td class="mono">{{if .FullSeason}}yes{{end}}</td>
+        <td class="num">{{if $mapped}}{{$mapped}}{{end}}</td>
+        <td class="text-xs muted">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
+        <td>
+          {{if and (eq $mapped 0) (not $.F.Missing)}}<span class="text-xs muted">nothing missing</span>{{else}}
           <form hx-post="{{$.BaseURL}}/monitoring/{{$.ID}}/grab" hx-target="#monitor-show" hx-swap="outerHTML"
-            hx-confirm="Grab {{.Title}} ({{size .Size}}) for {{$.Show}} season {{$.F.Season}}?{{with .Rejections}} Sonarr rejects it: {{index . 0}}.{{end}}{{if eq $mapped 0}} Sonarr can't match it to episodes, so it will be queued for the {{len $.F.Missing}} missing aired episodes of season {{$.F.Season}}.{{end}}"
-            hx-disable="find button">
-            <input type="hidden" name="season" value="{{$.F.Season}}">
-            <input type="hidden" name="guid" value="{{.GUID}}">
-            <input type="hidden" name="indexer_id" value="{{.IndexerID}}">
-            <input type="hidden" name="title" value="{{.Title}}">
+            data-confirm="Grab {{.Title}} ({{size .Size}}) for {{$.Show}} season {{$.F.Season}}?{{with .Rejections}} Sonarr rejects it: {{index . 0}}.{{end}}{{if eq $mapped 0}} Sonarr can't match it to episodes, so it will be queued for the {{len $.F.Missing}} missing aired episodes of season {{$.F.Season}}.{{end}}"
+            hx-disable="find button" class="arm-form">
+            <input type="hidden" name="season" value="{{$.F.Season}}" />
+            <input type="hidden" name="guid" value="{{.GUID}}" />
+            <input type="hidden" name="indexer_id" value="{{.IndexerID}}" />
+            <input type="hidden" name="title" value="{{.Title}}" />
             {{if eq $mapped 0}}
-            <input type="hidden" name="override" value="1">
-            <input type="hidden" name="quality" value="{{printf "%s" .QualityJSON}}">
-            <input type="hidden" name="languages" value="{{printf "%s" .Languages}}">
+            <input type="hidden" name="override" value="1" />
+            <input type="hidden" name="quality" value="{{printf "%s" .QualityJSON}}" />
+            <input type="hidden" name="languages" value="{{printf "%s" .Languages}}" />
             {{end}}
-            <button type="submit" class="btn btn-danger">Grab</button>
+            <button type="submit" class="btn btn-danger btn-xs">Grab</button>
           </form>
           {{end}}
         </td>
@@ -1584,133 +1569,148 @@
 {{end}}
 
 {{define "monitor_explain"}}
-<div id="monitor-explain" class="space-y-2">
-  <h3 class="section-title">Explain</h3>
+<div id="monitor-explain" class="stack-sm">
+  <h2 class="section-title">Explain</h2>
   {{template "notice" (dict "Err" .Err)}}
   {{if .Text}}
-  <p class="text-xs text-gray-500">Explained {{template "ts" .At}}{{if .Stale}} · history changed since{{end}}</p>
-  <div class="whitespace-pre-wrap text-sm {{if .Stale}}text-gray-500{{else}}text-gray-800{{end}}">{{.Text}}</div>
+  <p class="text-xs muted mono">Explained {{template "ts" .At}}{{if .Stale}} · history changed since{{end}}</p>
+  <div class="external-block">
+    <p class="external-text{{if .Stale}} muted{{end}}">{{.Text}}</p>
+  </div>
   {{end}}
   {{if .Can}}
   <form hx-post="{{.BaseURL}}/monitoring/{{.ID}}/explain" hx-target="#monitor-explain" hx-swap="outerHTML"
-    hx-confirm="Explain makes one AI call over this show's history. Continue?" hx-disable="find button"
-    hx-indicator="this, #progress">
-    <button type="submit" class="btn btn-primary">Explain</button>
+    data-confirm="Makes one AI call over this show's history." hx-disable="find button[type=submit]"
+    hx-indicator="this, #progress" class="arm-form">
+    <button type="submit" class="btn btn-primary btn-xs">Explain</button>
   </form>
   {{end}}
 </div>
 {{end}}
 
 {{define "monitor_movie"}}{{template "page_top" (dict "Title" "Monitoring · Mendarr" "BaseURL" .BaseURL "Active" "monitor" "Paused" .Paused)}}
-      <p class="text-sm mb-6"><a href="{{.BaseURL}}/monitoring" class="text-blue-600 hover:underline">All shows &amp; movies</a></p>
       {{template "monitor_movie_card" .}}
 {{template "page_bottom"}}{{end}}
 
 {{define "monitor_movie_card"}}
-<div id="monitor-movie" class="card space-y-6">
-  <div class="card-head justify-start">
-    <h2 class="card-title">{{.Title}}</h2>
-    {{if .Show.Stuck}}{{template "badge" (dict "Tone" "orange" "Word" "stuck")}}{{end}}
-    {{if and .Show.Movie (not .Show.Movie.HasFile)}}{{template "badge" (dict "Tone" "red" "Word" "missing")}}{{end}}
-  </div>
-  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
-  {{with .Show.RadarrErr}}<p class="notice notice-err">Radarr could not be read: {{.}}</p>{{end}}
-
-  <div>
+<div id="monitor-movie" class="stack">
+  <div class="action-bar">
+    <div class="cluster">
+      <a href="{{.BaseURL}}/monitoring" class="btn btn-secondary btn-xs">← All shows &amp; movies</a>
+      <h1 class="action-bar-title">{{.Title}}</h1>
+      {{if .Show.Stuck}}{{template "status_dot" (dict "Tone" "orange" "Word" "stuck")}}{{end}}
+      {{if and .Show.Movie (not .Show.Movie.HasFile)}}{{template "status_dot" (dict "Tone" "red" "Word" "missing")}}{{end}}
+    </div>
     <form hx-post="{{.BaseURL}}/monitoring/movies/{{.ID}}/releases" hx-target="#movie-releases" hx-swap="innerHTML"
-      hx-disable="find button" hx-indicator="this, #progress">
-      <button type="submit" class="btn btn-secondary">Find releases</button>
+      hx-disable="find button[type=submit]" hx-indicator="this, #progress">
+      <button type="submit" class="btn btn-secondary btn-xs">Find releases</button>
     </form>
-    <div id="movie-releases" class="mt-2"></div>
   </div>
 
-  <div>
-    <h3 class="section-title">Stuck downloads</h3>
-    <ul class="space-y-2">
+  <section class="pane">
+    <div class="pane-body stack">
+      {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+      {{with .Show.RadarrErr}}<p class="notice notice-err">Radarr could not be read: {{.}}</p>{{end}}
+      <div id="movie-releases"></div>
+    </div>
+
+    <div class="pane-sub stack-sm">
+      <h2 class="section-title">Stuck downloads</h2>
       {{range $i, $l := .Live}}
-      <li class="text-sm text-gray-700">
-        <span class="break-all">{{.Title}}</span>
-        {{if .Verdict}}{{template "badge" (dict "Tone" "gray" "Word" .Verdict)}} <span class="text-gray-500">{{.Age}}</span>{{end}}
-        {{range .Messages}}<div class="text-xs text-gray-500 break-all">{{.}}</div>{{end}}
-        <form hx-post="{{$.BaseURL}}/monitoring/movies/{{$.ID}}/import/propose" hx-target="#movie-import-{{$i}}" hx-swap="innerHTML" hx-disable="find button" hx-indicator="this, #progress" class="mt-1">
-          <input type="hidden" name="download_id" value="{{.DownloadID}}">
-          <button type="submit" class="btn btn-secondary">Propose import</button>
+      <div class="item-box stack-sm">
+        <div class="spread">
+          <span class="mono break-any">{{.Title}}</span>
+          {{if .Verdict}}<span class="cluster-sm">{{template "chip" (dict "Tone" "gray" "Word" .Verdict)}}<span class="mono text-xs muted">{{.Age}}</span></span>{{end}}
+        </div>
+        {{range .Messages}}<div class="text-xs muted break-any">{{.}}</div>{{end}}
+        <form hx-post="{{$.BaseURL}}/monitoring/movies/{{$.ID}}/import/propose" hx-target="#movie-import-{{$i}}" hx-swap="innerHTML"
+          hx-disable="find button[type=submit]" hx-indicator="this, #progress">
+          <input type="hidden" name="download_id" value="{{.DownloadID}}" />
+          <button type="submit" class="btn btn-secondary btn-xs">Propose import</button>
         </form>
         <div id="movie-import-{{$i}}"></div>
-      </li>
+      </div>
       {{else}}{{if not .Show.RadarrErr}}
-      <li>{{template "empty" "Nothing stuck in Radarr's queue for this movie."}}</li>
+      {{template "empty" "No stuck downloads."}}
       {{end}}{{end}}
-    </ul>
-  </div>
+    </div>
+  </section>
 </div>
 {{end}}
 
 {{define "monitor_movie_proposal"}}
 {{if .Err}}<p class="notice notice-err">{{.Err}}</p>{{else}}
 <form hx-post="{{.BaseURL}}/monitoring/movies/{{.ID}}/import" hx-target="#monitor-movie" hx-swap="outerHTML"
-  hx-confirm="Import the selected file(s) of {{.P.Title}} into {{.Movie}}? Radarr moves them into the library."
-  hx-disable="find button" class="mt-2 space-y-2">
-  <input type="hidden" name="download_id" value="{{.P.DownloadID}}">
-  <input type="hidden" name="targets_fp" value="{{.P.TargetsFP}}">
+  data-confirm="Import selected file(s) of {{.P.Title}} into {{.Movie}}? Radarr moves them into the library."
+  hx-disable="find button[type=submit]" class="stack-sm">
+  <input type="hidden" name="download_id" value="{{.P.DownloadID}}" />
+  <input type="hidden" name="targets_fp" value="{{.P.TargetsFP}}" />
   <div class="overflow-x-auto">
-    <table class="tbl text-xs">
+    <table class="tbl tbl-compact">
       <thead>
         <tr>
-          <th class="py-1 pr-2">Import</th><th class="py-1 pr-3">File</th><th class="py-1 pr-3 num">Size</th>
-          <th class="py-1 pr-3">Rejections</th><th class="py-1">Note</th>
+          <th>Import</th>
+          <th>File</th>
+          <th class="num">Size</th>
+          <th>Rejections</th>
+          <th>Note</th>
         </tr>
       </thead>
       <tbody>
         {{range .P.Rows}}
-        <tr class="border-t border-gray-100 align-top">
-          <td class="py-1 pr-2"><input type="checkbox" name="path" value="{{.Path}}"{{if .Ticked}} checked{{end}}></td>
-          <td class="py-1 pr-3 break-all">{{.Rel}}</td>
-          <td class="py-1 pr-3 num whitespace-nowrap">{{size .Size}}</td>
-          <td class="py-1 pr-3">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
-          <td class="py-1">{{.Skip}}</td>
+        <tr>
+          <td><input type="checkbox" name="path" value="{{.Path}}"{{if .Ticked}} checked{{end}} /></td>
+          <td class="mono break-any">{{.Rel}}</td>
+          <td class="num nowrap">{{size .Size}}</td>
+          <td class="text-xs muted">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
+          <td class="text-xs muted">{{.Skip}}</td>
         </tr>
         {{end}}
       </tbody>
     </table>
   </div>
-  {{if .P.Importable}}<button type="submit" class="btn btn-danger">Import selected files</button>
-  {{else}}<p class="text-sm text-gray-600">No importable video files found.</p>{{end}}
+  {{if .P.Importable}}
+  <div class="arm-form"><button type="submit" class="btn btn-danger btn-xs">Import selected files</button></div>
+  {{else}}<p class="empty">No importable video files.</p>{{end}}
 </form>
 {{end}}
 {{end}}
 
 {{define "monitor_movie_releases"}}
-{{if .Err}}<p class="notice notice-err">{{.Err}}</p>{{else if not .F.Releases}}<p class="empty">No releases found for this movie.</p>{{else}}
+{{if .Err}}<p class="notice notice-err">{{.Err}}</p>{{else if not .F.Releases}}{{template "empty" "No releases found."}}{{else}}
 <div class="overflow-x-auto">
-  <table class="tbl text-xs">
+  <table class="tbl tbl-compact">
     <thead>
       <tr>
-        <th class="py-1 pr-3">Title</th><th class="py-1 pr-3">Indexer</th><th class="py-1 pr-3 num">Size</th>
-        <th class="py-1 pr-3">Quality</th><th class="py-1 pr-3">Rejections</th><th class="py-1"></th>
+        <th>Title</th>
+        <th>Indexer</th>
+        <th class="num">Size</th>
+        <th>Quality</th>
+        <th>Rejections</th>
+        <th></th>
       </tr>
     </thead>
     <tbody>
       {{range .F.Releases}}
-      <tr class="border-t border-gray-100 align-top">
-        <td class="py-1 pr-3 break-all">{{.Title}}</td>
-        <td class="py-1 pr-3">{{.Indexer}}</td>
-        <td class="py-1 pr-3 num whitespace-nowrap">{{size .Size}}</td>
-        <td class="py-1 pr-3">{{.Quality.Quality.Name}}</td>
-        <td class="py-1 pr-3">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
-        <td class="py-1">
+      <tr>
+        <td class="mono break-any">{{.Title}}</td>
+        <td class="muted nowrap">{{.Indexer}}</td>
+        <td class="num nowrap">{{size .Size}}</td>
+        <td class="mono nowrap">{{.Quality.Quality.Name}}</td>
+        <td class="text-xs muted">{{range .Rejections}}<div>{{.}}</div>{{end}}</td>
+        <td>
           <form hx-post="{{$.BaseURL}}/monitoring/movies/{{$.ID}}/grab" hx-target="#monitor-movie" hx-swap="outerHTML"
-            hx-confirm="Grab {{.Title}} ({{size .Size}}) for {{$.Movie}}?{{with .Rejections}} Radarr rejects it: {{index . 0}}.{{end}}"
-            hx-disable="find button">
-            <input type="hidden" name="guid" value="{{.GUID}}">
-            <input type="hidden" name="indexer_id" value="{{.IndexerID}}">
-            <input type="hidden" name="title" value="{{.Title}}">
+            data-confirm="Grab {{.Title}} ({{size .Size}}) for {{$.Movie}}?{{with .Rejections}} Rejected: {{index . 0}}.{{end}}"
+            hx-disable="find button[type=submit]" class="arm-form">
+            <input type="hidden" name="guid" value="{{.GUID}}" />
+            <input type="hidden" name="indexer_id" value="{{.IndexerID}}" />
+            <input type="hidden" name="title" value="{{.Title}}" />
             {{if .Rejections}}
-            <input type="hidden" name="override" value="1">
-            <input type="hidden" name="quality" value="{{printf "%s" .QualityJSON}}">
-            <input type="hidden" name="languages" value="{{printf "%s" .Languages}}">
+            <input type="hidden" name="override" value="1" />
+            <input type="hidden" name="quality" value="{{printf "%s" .QualityJSON}}" />
+            <input type="hidden" name="languages" value="{{printf "%s" .Languages}}" />
             {{end}}
-            <button type="submit" class="btn btn-danger">Grab</button>
+            <button type="submit" class="btn btn-danger btn-xs">Grab</button>
           </form>
         </td>
       </tr>

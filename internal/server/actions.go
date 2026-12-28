@@ -11,11 +11,12 @@ import (
 )
 
 type actionView struct {
-	Label string
-	Path  string
-	Op    int64
-	OpV   int64
-	Next  string
+	Label   string
+	Path    string
+	Op      int64
+	OpV     int64
+	Next    string
+	Primary bool
 }
 
 type ownerView struct {
@@ -37,15 +38,16 @@ func actionViewOf(snap lifecycle.Snapshot, k lifecycle.ActionKind) (actionView, 
 	case lifecycle.ActResolve:
 		return actionView{Label: "Mark resolved", Path: "resolve"}, true
 	case lifecycle.ActUnlock:
-		return actionView{Label: "🔓 Unlock", Path: "unlock"}, true
+		return actionView{Label: "Unlock", Path: "unlock", Primary: true}, true
 	case lifecycle.ActResume:
 		if snap.Op != nil {
 			return actionView{
-				Label: "Resume",
-				Path:  "resume",
-				Op:    snap.Op.ID,
-				OpV:   snap.Op.Version,
-				Next:  operation.NextLine(*snap.Op),
+				Label:   "Resume",
+				Path:    "resume",
+				Op:      snap.Op.ID,
+				OpV:     snap.Op.Version,
+				Next:    operation.NextLine(*snap.Op),
+				Primary: true,
 			}, true
 		}
 	case lifecycle.ActKeepSearching, lifecycle.ActPreview, lifecycle.ActApprove, lifecycle.ActRefresh:

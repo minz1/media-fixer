@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -157,11 +159,18 @@ func New(
 	r.Post("/ingest/bazarr", s.handleBazarrWebhook)
 
 	r.Route(baseURL, func(r chi.Router) {
+		r.Use(securityHeaders)
 		// Every mutating route below is an unauthenticated-from-this-service's
 		// point of view form POST; auth lives in Caddy's Authentik
 		// forward_auth, which is cookie-based. See requireSameOrigin.
 		r.Use(requireSameOrigin)
 		r.Use(s.refuseWhileClosing)
+
+		staticSub, subErr := fs.Sub(templateFS, "static")
+		if subErr == nil {
+			prefix := strings.TrimRight(baseURL, "/") + "/static/"
+			r.Handle("/static/*", staticCache(http.StripPrefix(prefix, http.FileServer(http.FS(staticSub)))))
+		}
 
 		r.Get("/", s.dashboardIndex)
 		r.Get("/events", s.dashboardEvents)

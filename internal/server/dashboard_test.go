@@ -74,12 +74,17 @@ func TestDashboardIndex_RendersWithHtmx4AndTailwind4(t *testing.T) {
 	for _, want := range []string{
 		"<title>Mendarr</title>",
 		"htmx.org@4.0.0/dist/htmx.min.js",
-		"@tailwindcss/browser@4.3.3",
-		"No incidents",
+		"htmx.org@4.0.0/dist/ext/hx-sse.js",
+		"/media/static/app.css",
+		"/media/static/app.js",
+		"No incidents.",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index page missing %q; body:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "@tailwindcss/browser") {
+		t.Error("index page still loads CDN Tailwind runtime")
 	}
 }
 
@@ -104,12 +109,16 @@ func TestDashboardIncident_RendersWithHtmx4AndTailwind4(t *testing.T) {
 	for _, want := range []string{
 		"<title>Incident " + inc.ID + " · Mendarr</title>",
 		"htmx.org@4.0.0/dist/htmx.min.js",
-		"@tailwindcss/browser@4.3.3",
+		"/media/static/app.css",
+		"/media/static/app.js",
 		"The Wire",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("incident page missing %q; body:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "@tailwindcss/browser") {
+		t.Error("incident page still loads CDN Tailwind runtime")
 	}
 }
 
@@ -480,15 +489,11 @@ func TestEmptyStates(t *testing.T) {
 	t.Parallel()
 	srv, _ := newDashboardTestServer(t)
 	mustContain(t, do(t, srv, http.MethodGet, "/media/", nil).Body.String(),
-		`<p class="empty">No incidents yet.</p>`)
+		`<p class="empty">No incidents.</p>`)
 
 	e := newMonitorTestServer(t)
 	body := do(t, e.srv, http.MethodGet, "/media/monitoring", nil).Body.String()
-	mustContain(
-		t,
-		body,
-		`<p class="empty">No shows to monitor yet. Shows appear here once the pack sweep or the stuck-queue sweep finds a problem.</p>`,
-	)
+	mustContain(t, body, `<p class="empty">No monitored shows.</p>`)
 	if strings.Contains(body, "Nothing to babysit") || strings.Contains(body, "Nothing to monitor") {
 		t.Error("old empty copy still rendered")
 	}
