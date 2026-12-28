@@ -3,10 +3,13 @@ package server
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/minz1/mendarr/internal/card"
+	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/incident"
 )
 
@@ -20,9 +23,78 @@ type seerrPayload struct {
 	IssueType        string `json:"issue_type"`   // VIDEO | AUDIO | SUBTITLES | OTHER
 	IssueStatus      string `json:"issue_status"` // OPEN | RESOLVED
 	MediaType        string `json:"media_type"`   // movie | tv
-	MediaTmdbID      string `json:"media_tmdbid"`
+	MediaTmdbID      any    `json:"media_tmdbid"`
 	MediaJellyfinID  string `json:"media_jellyfinMediaId"`
 	ReportedBy       string `json:"reported_by"`
+	Extra            any    `json:"extra"`
+}
+
+const (
+	seerrAffectedSeason  = "Affected Season"
+	seerrAffectedEpisode = "Affected Episode"
+)
+
+func seerrNumber(v any) (int, bool) {
+	var n int
+	var err error
+	switch t := v.(type) {
+	case float64:
+		n = int(t)
+		if float64(n) != t {
+			return 0, false
+		}
+	case string:
+		n, err = strconv.Atoi(strings.TrimSpace(t))
+	default:
+		return 0, false
+	}
+	return n, err == nil && n > 0
+}
+
+func seerrExtraNumber(extra any, name string) *int {
+	items, _ := extra.([]any)
+	for _, item := range items {
+		entry, ok := item.(map[string]any)
+		if !ok || entry["name"] != name {
+			continue
+		}
+		if n, valid := seerrNumber(entry["value"]); valid {
+			return &n
+		}
+	}
+	return nil
+}
+
+func seerrMedia(p *seerrPayload) *db.MediaInfo {
+	if p.MediaType != db.MediaMovie && p.MediaType != db.MediaTV {
+		return nil
+	}
+	m := &db.MediaInfo{MediaType: p.MediaType}
+	if id, ok := seerrNumber(p.MediaTmdbID); ok {
+		m.TmdbID = id
+	}
+	if p.MediaType == db.MediaTV {
+		m.Season = seerrExtraNumber(p.Extra, seerrAffectedSeason)
+	}
+	if m.Season != nil {
+		m.Episode = seerrExtraNumber(p.Extra, seerrAffectedEpisode)
+	}
+	return m
+}
+
+func seerrDetails(p *seerrPayload, media *db.MediaInfo) string {
+	var parts []string
+	if p.MediaType != "" {
+		parts = append(parts, "[media_type:"+p.MediaType+"]")
+	}
+	switch {
+	case media == nil || media.Season == nil:
+	case media.Episode == nil:
+		parts = append(parts, fmt.Sprintf("Season %d", *media.Season))
+	default:
+		parts = append(parts, fmt.Sprintf("S%02dE%02d", *media.Season, *media.Episode))
+	}
+	return strings.Join(append(parts, p.Message), " ")
 }
 
 // maxSeerrBodyBytes bounds the webhook body. The endpoint is reachable by
@@ -59,10 +131,7 @@ func (s *Server) handleSeerrWebhook(w http.ResponseWriter, r *http.Request) {
 		title = payload.Message
 	}
 
-	details := payload.Message
-	if payload.MediaType != "" {
-		details = "[media_type:" + payload.MediaType + "] " + details
-	}
+	media := seerrMedia(&payload)
 
 	issueID := payload.IssueID
 	if _, err := strconv.ParseUint(issueID, 10, 64); err != nil {
@@ -75,11 +144,16 @@ func (s *Server) handleSeerrWebhook(w http.ResponseWriter, r *http.Request) {
 		What:           what,
 		Title:          title,
 		JellyfinItemID: payload.MediaJellyfinID,
-		Details:        details,
+		Details:        seerrDetails(&payload, media),
 		SeerrIssueID:   issueID,
+		Media:          media,
 	}
 
-	inc, err := s.svc.Handle(r.Context(), rep)
+	handle := s.svc.Handle
+	if payload.NotificationType == "ISSUE_REOPENED" {
+		handle = s.svc.HandleSeerrReopen
+	}
+	inc, err := handle(r.Context(), rep)
 	if err != nil && s.closing() {
 		s.log.InfoContext(r.Context(), "seerr webhook: report not stored, shutting down", "error", err)
 		http.Error(w, card.RestartingNotice, http.StatusServiceUnavailable)
@@ -103,7 +177,9 @@ func seerrIssueTypeToWhat(issueType string) string {
 	switch issueType {
 	case "SUBTITLES":
 		return "subtitles"
-	case "VIDEO", "AUDIO":
+	case "AUDIO":
+		return "audio"
+	case "VIDEO":
 		return "cant_play"
 	default:
 		return "other"

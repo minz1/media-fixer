@@ -13,6 +13,8 @@ import (
 	"github.com/minz1/mendarr/internal/card"
 	"github.com/minz1/mendarr/internal/db"
 	"github.com/minz1/mendarr/internal/incident"
+	"github.com/minz1/mendarr/internal/incident/lifecycle"
+	"github.com/minz1/mendarr/internal/incident/lifecycletest"
 	"github.com/minz1/mendarr/internal/journal"
 	"github.com/minz1/mendarr/internal/server"
 )
@@ -222,7 +224,7 @@ func TestSeerrIssueTypeMapping(t *testing.T) {
 		want string
 	}{
 		{"VIDEO", "cant_play"},
-		{"AUDIO", "cant_play"},
+		{"AUDIO", "audio"},
 		{"SUBTITLES", "subtitles"},
 		{"OTHER", "other"},
 		{"UNKNOWN", "other"},
@@ -327,5 +329,144 @@ func TestSeerrWebhook_IgnoresNonNumericIssueID(t *testing.T) {
 	}
 	if len(ids) != 0 {
 		t.Errorf("seerr issue ids = %v, want none", ids)
+	}
+}
+
+func ingestSeerr(t *testing.T, ts *httptest.Server, database *db.DB, payload map[string]any) *db.Incident {
+	t.Helper()
+	resp := postSeerr(t, ts, payload)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status: got %d want 201", resp.StatusCode)
+	}
+	var result map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	inc, err := database.GetIncident(context.Background(), result["incident_id"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inc
+}
+
+func affected(season, episode any) []map[string]any {
+	return []map[string]any{
+		{"name": "Affected Season", "value": season},
+		{"name": "Affected Episode", "value": episode},
+	}
+}
+
+func intOf(p *int) int {
+	if p == nil {
+		return -1
+	}
+	return *p
+}
+
+func TestSeerrWebhook_PersistsMediaAndEpisode(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name            string
+		mediaType       string
+		tmdb, extra     any
+		wantTmdb        int
+		season, episode int
+		details         string
+	}{
+		{"string values", "tv", "1396", affected("4", "2"), 1396, 4, 2, "[media_type:tv] S04E02 broken"},
+		{"numeric values", "tv", 1396, affected(4, 2), 1396, 4, 2, "[media_type:tv] S04E02 broken"},
+		{"season only", "tv", "1396", affected("4", "0")[:1], 1396, 4, -1, "[media_type:tv] Season 4 broken"},
+		{"whole show", "tv", "1396", []any{}, 1396, -1, -1, "[media_type:tv] broken"},
+		{"movie ignores extra", "movie", "603", affected("4", "2"), 603, -1, -1, "[media_type:movie] broken"},
+		{"unsubstituted template", "tv", "{{media_tmdbid}}", "{{extra}}", 0, -1, -1, "[media_type:tv] broken"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, database := newTestServer(t)
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			inc := ingestSeerr(t, ts, database, map[string]any{
+				"notification_type": "ISSUE_CREATED", "subject": "Breaking Bad", "message": "broken",
+				"issue_type": "AUDIO", "media_type": tc.mediaType, "media_tmdbid": tc.tmdb, "extra": tc.extra,
+			})
+			if inc.What != "audio" || inc.Details != tc.details {
+				t.Errorf("what %q details %q, want audio and %q", inc.What, inc.Details, tc.details)
+			}
+			m := inc.Media
+			if m == nil || m.MediaType != tc.mediaType || m.TmdbID != tc.wantTmdb ||
+				intOf(m.Season) != tc.season || intOf(m.Episode) != tc.episode {
+				t.Errorf("media = %+v, want %s %d s%d e%d", m, tc.mediaType, tc.wantTmdb, tc.season, tc.episode)
+			}
+		})
+	}
+}
+
+func TestSeerrWebhook_NoMediaTypeStoresNoMedia(t *testing.T) {
+	t.Parallel()
+	srv, database := newTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	inc := ingestSeerr(t, ts, database, map[string]any{
+		"notification_type": "ISSUE_CREATED", "subject": "Andor", "message": "broken", "media_tmdbid": "83867",
+	})
+	if inc.Media != nil || inc.Details != "broken" {
+		t.Errorf("media = %+v details %q, want none", inc.Media, inc.Details)
+	}
+}
+
+func TestSeerrWebhook_ReopenedReopensSettledIncidentInPlace(t *testing.T) {
+	t.Parallel()
+	for _, state := range []lifecycle.State{lifecycle.Resolved, lifecycle.AgentFixed} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			srv, database := newTestServer(t)
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			payload := map[string]any{
+				"notification_type": "ISSUE_CREATED", "subject": "Andor", "message": "broken",
+				"issue_id": "42", "issue_type": "VIDEO", "reported_by": "alice",
+			}
+			first := ingestSeerr(t, ts, database, payload)
+			lifecycletest.MoveTo(t, database, first.ID, state)
+			before, err := database.GetIncidentSnapshot(context.Background(), first.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			payload["notification_type"], payload["message"] = "ISSUE_REOPENED", "still broken"
+			again := ingestSeerr(t, ts, database, payload)
+
+			if again.ID != first.ID || again.Status != lifecycle.Reopened || again.Generation <= before.Generation {
+				t.Fatalf("got %s %s gen %d, want %s reopened past gen %d",
+					again.ID, again.Status, again.Generation, first.ID, before.Generation)
+			}
+			folded, err := database.ListFoldedReports(context.Background(), first.ID)
+			if err != nil || len(folded) != 1 || folded[0].Details != "still broken" {
+				t.Fatalf("folded = %+v (err %v)", folded, err)
+			}
+			all, err := database.ListIncidents(context.Background(), "", 10, 0)
+			if err != nil || len(all) != 1 {
+				t.Fatalf("incidents = %d (err %v), want 1", len(all), err)
+			}
+		})
+	}
+}
+
+func TestSeerrWebhook_CreatedAfterResolveOpensNewIncident(t *testing.T) {
+	t.Parallel()
+	srv, database := newTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	payload := map[string]any{"notification_type": "ISSUE_CREATED", "subject": "Andor", "issue_id": "42"}
+	first := ingestSeerr(t, ts, database, payload)
+	lifecycletest.MoveTo(t, database, first.ID, lifecycle.Resolved)
+	if second := ingestSeerr(t, ts, database, payload); second.ID == first.ID {
+		t.Fatal("ISSUE_CREATED revived a resolved incident")
 	}
 }

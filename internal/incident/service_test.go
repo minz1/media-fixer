@@ -1967,3 +1967,119 @@ func TestRunAgent_ControlReviewReceivesCompactBundleWithoutSystemPrompt(t *testi
 		}
 	}
 }
+
+func linkedReopenReport() *incident.Report {
+	r := seerrReport("31")
+	r.Details = "still broken"
+	return r
+}
+
+func seedLinked(t *testing.T, env *lcEnv, state lifecycle.State) lifecycle.Snapshot {
+	t.Helper()
+	s := lifecycletest.SeedReport(t, env.db, lcReport("Breaking Bad"), lifecycletest.Spec{State: state})
+	if _, err := env.db.AddSeerrIssue(t.Context(), s.ID, "31"); err != nil {
+		t.Fatal(err)
+	}
+	return env.snap(t, s.ID)
+}
+
+func incidentCount(t *testing.T, d *db.DB) int {
+	t.Helper()
+	all, err := d.ListIncidents(t.Context(), "", 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(all)
+}
+
+func TestHandleSeerrReopen_ResolvedIncidentRunsAgain(t *testing.T) {
+	t.Parallel()
+	ag := newGateAgent(blockOnCtx)
+	env := newRoutingEnv(t, ag, nil, nil)
+	s := seedLinked(t, env, lifecycle.Resolved)
+
+	inc, err := env.svc.HandleSeerrReopen(t.Context(), linkedReopenReport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inc.ID != s.ID || inc.Generation <= s.Generation {
+		t.Fatalf("got %s gen %d, want %s past gen %d", inc.ID, inc.Generation, s.ID, s.Generation)
+	}
+	waitGateStart(t, ag)
+	if got := env.snap(t, s.ID); got.Status != lifecycle.Investigating {
+		t.Fatalf("status = %s, want investigating", got.Status)
+	}
+	folded, err := env.db.ListFoldedReports(t.Context(), s.ID)
+	if err != nil || len(folded) != 1 || folded[0].Details != "still broken" {
+		t.Fatalf("folded = %+v (err %v)", folded, err)
+	}
+	if n := incidentCount(t, env.db); n != 1 {
+		t.Fatalf("incidents = %d, want 1", n)
+	}
+}
+
+func TestHandleSeerrReopen_UnfinishedIncidentAbsorbsReport(t *testing.T) {
+	t.Parallel()
+	for _, state := range []lifecycle.State{lifecycle.ManualTestNeeded, lifecycle.Blocked, lifecycle.Open} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			env := newLifecycleEnv(t, nil)
+			s := seedLinked(t, env, state)
+
+			inc, err := env.svc.HandleSeerrReopen(t.Context(), linkedReopenReport())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inc.ID != s.ID || inc.Status != state || incidentCount(t, env.db) != 1 {
+				t.Fatalf("got %s %s, want %s still %s", inc.ID, inc.Status, s.ID, state)
+			}
+		})
+	}
+}
+
+func TestHandleSeerrReopen_PausedParksTheReopenedIncident(t *testing.T) {
+	t.Parallel()
+	env := newLifecycleEnv(t, nil)
+	s := seedLinked(t, env, lifecycle.Resolved)
+	if err := env.svc.SetAutonomousPaused(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.HandleSeerrReopen(t.Context(), linkedReopenReport()); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.snap(t, s.ID); got.Status != lifecycle.Reopened || !got.Parked {
+		t.Fatalf("status = %s parked = %v, want parked reopened", got.Status, got.Parked)
+	}
+}
+
+func TestHandleSeerrReopen_SystemicFailureAsksOwnerInstead(t *testing.T) {
+	t.Parallel()
+	env := newLifecycleEnv(t, nil)
+	s := seedLinked(t, env, lifecycle.Resolved)
+	for i := range incident.SystematicIncidentThreshold {
+		env.seed(t, fmt.Sprintf("Busy %d", i))
+	}
+	if _, err := env.svc.HandleSeerrReopen(t.Context(), linkedReopenReport()); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.snap(t, s.ID); got.Status != lifecycle.Resolved {
+		t.Fatalf("status = %s, want resolved while the systemic guard holds", got.Status)
+	}
+	env.svc.Outbox().Flush(t.Context(), time.Now())
+	if len(env.notif.ownerCards()) != 1 {
+		t.Fatalf("owner cards = %d, want 1", len(env.notif.ownerCards()))
+	}
+}
+
+func TestHandleSeerrReopen_UnknownIssueOpensIncident(t *testing.T) {
+	t.Parallel()
+	env := newLifecycleEnv(t, nil)
+	inc, err := env.svc.HandleSeerrReopen(t.Context(), linkedReopenReport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := env.db.ListSeerrIssueIDs(t.Context(), inc.ID)
+	if err != nil || len(ids) != 1 || ids[0] != "31" || incidentCount(t, env.db) != 1 {
+		t.Fatalf("issues = %v (err %v)", ids, err)
+	}
+}

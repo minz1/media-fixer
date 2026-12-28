@@ -193,10 +193,11 @@ type Report struct {
 	ReportedBy        string
 	ReporterDiscordID string // empty for non-Discord sources
 	SeerrIssueID      string
-	What              string // "cant_play" | "buffering" | "subtitles" | "login_failed" | "missing_media" | "other"
+	What              string // "cant_play" | "buffering" | "subtitles" | "audio" | "login_failed" | "missing_media" | "other"
 	Title             string
 	JellyfinItemID    string
 	Details           string
+	Media             *db.MediaInfo
 }
 
 // Handle processes a new report: deduplicates, creates/updates the incident,
@@ -206,9 +207,9 @@ func (s *Service) Handle(ctx context.Context, r *Report) (*db.Incident, error) {
 	return inc, err
 }
 
-func (s *Service) HandleReport(ctx context.Context, r *Report) (*db.Incident, bool, error) {
-	nr := &db.NewIncident{
-		ID:                uuid.New().String(),
+func newIncident(id string, r *Report) *db.NewIncident {
+	return &db.NewIncident{
+		ID:                id,
 		Source:            r.Source,
 		ReportedBy:        r.ReportedBy,
 		ReporterDiscordID: r.ReporterDiscordID,
@@ -217,7 +218,68 @@ func (s *Service) HandleReport(ctx context.Context, r *Report) (*db.Incident, bo
 		Title:             r.Title,
 		JellyfinItemID:    r.JellyfinItemID,
 		Details:           r.Details,
+		Media:             r.Media,
 	}
+}
+
+func (s *Service) HandleSeerrReopen(ctx context.Context, r *Report) (*db.Incident, error) {
+	id, err := s.db.FindIncidentIDBySeerrIssue(ctx, r.SeerrIssueID)
+	if errors.Is(err, db.ErrNotFound) {
+		return s.Handle(ctx, r)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find incident for seerr issue: %w", err)
+	}
+	a, err := s.foldIntoLinked(ctx, id, r)
+	if err != nil {
+		return nil, fmt.Errorf("record reopened report: %w", err)
+	}
+	inc, err := s.db.GetIncident(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if status := a.Snap.Status; status == lifecycle.Resolved || status == lifecycle.AgentFixed {
+		s.reopenLinked(ctx, inc, a.Snap.Version, r)
+	} else if status == lifecycle.ManualTestNeeded {
+		s.onMergedIntoWaiting(ctx, inc, a, r)
+	}
+	return s.db.GetIncident(ctx, id)
+}
+
+func (s *Service) foldIntoLinked(ctx context.Context, id string, r *Report) (db.Applied, error) {
+	release := s.runs.reserve(id)
+	defer release()
+	nr := newIncident(id, r)
+	render, unclaim := s.render(s.timers(ctx), r.SeerrIssueID, false)
+	nr.Render = render
+	a, err := s.db.MergeReport(ctx, id, nr)
+	if err != nil {
+		unclaim()
+		return db.Applied{}, err
+	}
+	_ = s.db.SetIncidentSilent(ctx, id, false)
+	s.afterCommit(ctx, a)
+	return a, nil
+}
+
+func (s *Service) reopenLinked(ctx context.Context, inc *db.Incident, version int64, r *Report) {
+	open, err := s.db.CountOpenIncidents(ctx)
+	if err == nil && open < SystematicIncidentThreshold {
+		ev := lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: version, HasVersion: true}
+		if _, err = s.apply(ctx, inc.ID, ev, nil); err == nil {
+			s.log.InfoContext(ctx, "reopened incident for reopened seerr issue",
+				"incident", inc.ID, "issue", r.SeerrIssueID)
+			return
+		}
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "reopen incident for seerr issue", "incident", inc.ID, "error", err)
+	}
+	s.notifyFoldedReport(ctx, inc, r)
+}
+
+func (s *Service) HandleReport(ctx context.Context, r *Report) (*db.Incident, bool, error) {
+	nr := newIncident(uuid.New().String(), r)
 	release := s.runs.reserve(nr.ID)
 	defer release()
 	t := s.timers(ctx)
