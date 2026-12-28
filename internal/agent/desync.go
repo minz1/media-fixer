@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/minz1/mendarr/internal/client"
+	"github.com/minz1/mendarr/internal/db"
 )
 
 const desyncReason = "Subtitles reported out of sync; not fixed by Bazarr. "
@@ -28,8 +29,19 @@ func escalateDesync(result *DiagnosticResult, streams *Alignment) {
 	result.Outcome = DiagnosisOutcome{Kind: DiagnosisManual, Reason: result.PrimaryReason}
 }
 
+func matchesReportedEpisode(inc *db.Incident, info *client.ItemInfo) bool {
+	m := inc.Media
+	if m != nil && m.Season != nil && m.Episode != nil {
+		return info.Season == *m.Season && info.Episode == *m.Episode
+	}
+	if season, episode, ok := db.ParseEpisodeRef(inc.Title, inc.Details); ok {
+		return info.Season == season && info.Episode == episode
+	}
+	return m == nil || m.Season == nil || info.Season == *m.Season
+}
+
 func (a *Agent) ladderSucceeded(
-	ctx context.Context, incidentID string, result *DiagnosticResult, search *BazarrSearchResult,
+	ctx context.Context, inc *db.Incident, result *DiagnosticResult, search *BazarrSearchResult,
 	resync *BazarrResyncResult,
 ) bool {
 	want, _, ok := langCodes(result.VerifySubtitleLanguage)
@@ -41,13 +53,16 @@ func (a *Agent) ladderSucceeded(
 		return false
 	}
 	movie := info.Type == itemMovie
+	if !movie && result.SubtitleItemID != inc.JellyfinItemID && !matchesReportedEpisode(inc, info) {
+		return false
+	}
 	if resync != nil && (resync.Synced || resync.Submitted) && sameLanguage(resync.Language, want) &&
 		(movie && resync.coversMovie(info) || !movie && resync.coversEpisode(info)) {
 		return true
 	}
 	return search != nil && search.Found && sameLanguage(search.Language, want) &&
 		(movie && search.coversMovie(info) || !movie && search.coversEpisode(info)) &&
-		!a.searchedElsewhereOrUnknown(ctx, incidentID, search)
+		!a.searchedElsewhereOrUnknown(ctx, inc.ID, search)
 }
 
 func sameLanguage(lang, iso1 string) bool {

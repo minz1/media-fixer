@@ -998,7 +998,7 @@ func (a *Agent) handleCompleteDiagnosis(
 		)
 	}
 	if inc.What == WhatSubtitles && IsDesyncReport(inc.Details) &&
-		(result.RequiresApproval || !a.ladderSucceeded(ctx, inc.ID, &result, obs.BazarrSearch, obs.BazarrResync)) {
+		(result.RequiresApproval || !a.ladderSucceeded(ctx, inc, &result, obs.BazarrSearch, obs.BazarrResync)) {
 		escalateDesync(&result, obs.Alignment)
 	}
 	promoteSubmittedResync(inc.What, &result, obs.BazarrResync)

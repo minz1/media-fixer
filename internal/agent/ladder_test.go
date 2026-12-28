@@ -214,6 +214,46 @@ func TestRS5_FixNowWithoutRungEscalates(t *testing.T) {
 	}
 }
 
+func TestRS5_DesyncRungMustBeTheReportedEpisode(t *testing.T) {
+	t.Parallel()
+	season, reported, other := 1, 2, 5
+	for _, c := range []struct {
+		name      string
+		itemID    string
+		details   string
+		media     *db.MediaInfo
+		escalated bool
+	}{
+		{name: "report names the episode", details: "S01E02 " + desyncDetails},
+		{name: "report names another episode", details: "S01E05 " + desyncDetails, escalated: true},
+		{name: "report names another season", details: "S02E02 " + desyncDetails, escalated: true},
+		{name: "series report names another episode", itemID: "s1", details: "1x05 " + desyncDetails, escalated: true},
+		{name: "media is the episode", media: &db.MediaInfo{MediaType: "tv", Season: &season, Episode: &reported}},
+		{name: "media is another episode", media: &db.MediaInfo{MediaType: "tv", Season: &season, Episode: &other},
+			escalated: true},
+		{name: "media is another season", media: &db.MediaInfo{MediaType: "tv", Season: &other}, escalated: true},
+		{name: "the reported item outranks the text", itemID: "ep1", details: "S01E05 " + desyncDetails},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ag := newLadderAgent(t, &fakeAttempts{})
+			inc := desyncIncident()
+			inc.JellyfinItemID, inc.Media = c.itemID, c.media
+			if c.details != "" {
+				inc.Details = c.details
+			}
+			obs, applied := ladderObs(missedSearch(), syncedResync())
+			res := concludeLadder(t, ag, inc, obs, applied, map[string]any{"verify_after_seconds": 0})
+			if res.SubtitleItemID != "ep1" {
+				t.Fatalf("SubtitleItemID = %q, want ep1", res.SubtitleItemID)
+			}
+			if res.SubtitleDesync != c.escalated {
+				t.Fatalf("SubtitleDesync = %v, want %v", res.SubtitleDesync, c.escalated)
+			}
+		})
+	}
+}
+
 func TestRS5_ReReportSkipsSearch(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
