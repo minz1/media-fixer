@@ -8,11 +8,11 @@ import (
 	"github.com/minz1/mendarr/internal/livecheck"
 )
 
-// selftestIndex renders the health page, also served at /selftest: the cached
+// healthPage renders the health page, also served at /selftest: the cached
 // health reading, the last cached report (if any) and the run form. Nothing is
 // executed on a plain page load, so opening the page never itself hits the
 // live services.
-func (s *Server) selftestIndex(w http.ResponseWriter, r *http.Request) {
+func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 	s.reportMu.Lock()
 	report := s.lastReport
 	s.reportMu.Unlock()
@@ -28,7 +28,7 @@ func (s *Server) selftestIndex(w http.ResponseWriter, r *http.Request) {
 		data["HealthSnapshot"] = m.Snapshot()
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.t.ExecuteTemplate(w, "selftest", data)
+	_ = s.tmpl.t.ExecuteTemplate(w, "health", data)
 }
 
 // selftestRun executes the live-check suite and returns the results table

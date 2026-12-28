@@ -92,3 +92,5 @@ type SonarrEventForTest struct {
 }
 
 func SonarrConsumersForTest(kind string) []string { return sonarrConsumers(sonarrKind(kind)) }
+
+func ShowName(title string) string { return showName(title) }

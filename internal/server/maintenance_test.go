@@ -157,7 +157,7 @@ func TestMaintenance_RendersTabsAndCard(t *testing.T) {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 	mustContain(t, rec.Body.String(),
-		`href="/media/"`, `href="/media/maintenance"`, `href="/media/selftest"`,
+		`href="/media/"`, `href="/media/maintenance"`, `href="/media/health"`,
 		`name="max_grabs" value="10"`, `name="max_lookups" value="40"`, `name="interval_hours" value="6"`,
 		`name="max_searches" value="200"`,
 		"shows excluded", `Manage on Monitoring →`, "Run now", "Dry run")
@@ -187,7 +187,7 @@ func TestDashboardIndex_HasTabBar(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
-	mustContain(t, rec.Body.String(), `href="/media/"`, `href="/media/maintenance"`, `href="/media/selftest"`)
+	mustContain(t, rec.Body.String(), `href="/media/"`, `href="/media/maintenance"`, `href="/media/health"`)
 }
 
 func TestSweepSave_NewFields(t *testing.T) {
@@ -826,7 +826,7 @@ func TestSweepForm_Layout(t *testing.T) {
 	} {
 		mustContain(t, form, `data-reset="`+name+`" data-default="`+strconv.Itoa(def)+`"`, `for="timer-`+name+`"`)
 	}
-	mustContain(t, form, `class="timer-grid`, "used", `name="enabled"`, `name="anime"`, "Save settings")
+	mustContain(t, form, `class="timer-grid`, "used", `name="enabled"`, `name="anime"`, "Save changes")
 }
 
 func TestSweepCard_FlagsUnreadableNotice(t *testing.T) {

@@ -80,9 +80,9 @@
     >Monitoring</a
   >
   <a
-    href="{{.BaseURL}}/selftest"{{if eq .Active "selftest"}} aria-current="page"{{end}}
+    href="{{.BaseURL}}/health"{{if eq .Active "health"}} aria-current="page"{{end}}
     class="tab"
-    >Live tool check</a
+    >Health</a
   >
 </nav>
 {{end}}
@@ -148,6 +148,20 @@
         <section class="pane">
           <div class="pane-head">
             <h1 class="pane-title">Incidents <span id="incidents-visible-count" class="tab-count">{{$counts.Total}}</span></h1>
+            <div class="cluster">
+              <div class="seg" role="group" aria-label="Grouping">
+                <button type="button" class="seg-item" data-group="flat" aria-pressed="true">Flat</button>
+                <button type="button" class="seg-item" data-group="show" aria-pressed="false">By show</button>
+              </div>
+              <label class="select-label">
+                <span class="muted">Sort</span>
+                <select id="incident-sort" class="select" autocomplete="off">
+                  <option value="newest">Newest</option>
+                  <option value="action">Needs action</option>
+                  <option value="title">Title</option>
+                </select>
+              </label>
+            </div>
           </div>
           <div class="filter-bar">
             <input
@@ -162,6 +176,7 @@
               <button type="button" class="filter-chip" data-filter-bucket="active" aria-pressed="false">Active</button>
               <button type="button" class="filter-chip" data-filter-bucket="needs_action" aria-pressed="false">Needs action</button>
               <button type="button" class="filter-chip" data-filter-bucket="settled" aria-pressed="false">Settled</button>
+              <button type="button" class="filter-chip" data-filter-what="audio" aria-pressed="false">Audio</button>
             </div>
           </div>
           {{template "incidents_list" .}}
@@ -182,12 +197,27 @@
             </div>
           </section>
 
-          <section class="pane">
+          <section class="pane" id="health-card">
             <div class="pane-head">
-              <h2 class="pane-title">Services</h2>
+              <h2 class="pane-title">Health</h2>
+              <a href="{{.BaseURL}}/health" class="btn btn-secondary btn-xs">Open</a>
             </div>
             <div class="pane-body">
               <ul class="sidebar-list">
+                {{with .Health}}
+                <li>
+                  <span class="muted">Services</span>
+                  {{if .CheckedAt.IsZero}}{{template "status_dot" (dict "Tone" "gray" "Word" "not checked yet")}}
+                  {{else}}{{template "status_dot" (dict "Tone" (or (and .Degraded "yellow") "green") "Word" (printf "%d/%d healthy" .Healthy .Total))}}{{end}}
+                </li>
+                {{if .Degraded}}
+                <li>
+                  <span class="cluster-sm">
+                    {{range .Degraded}}{{template "chip" (dict "Tone" (healthTone .Status) "Word" (printf "%s %s" .Label .Status))}}{{end}}
+                  </span>
+                </li>
+                {{end}}
+                {{end}}
                 <li>
                   <span class="muted">Autonomous</span>
                   {{if .Paused}}
@@ -209,17 +239,6 @@
                 </li>
                 {{end}}{{end}}
               </ul>
-            </div>
-          </section>
-
-          <section class="pane">
-            <div class="pane-head">
-              <h2 class="pane-title">Console</h2>
-            </div>
-            <div class="pane-body cluster">
-              <a href="{{.BaseURL}}/maintenance" class="btn btn-secondary btn-xs">Maintenance</a>
-              <a href="{{.BaseURL}}/monitoring" class="btn btn-secondary btn-xs">Monitoring</a>
-              <a href="{{.BaseURL}}/selftest" class="btn btn-secondary btn-xs">Live tool check</a>
             </div>
           </section>
         </aside>
@@ -245,9 +264,13 @@
         <tr
           data-row-id="{{.ID}}"
           data-bucket="{{statusBucket .Status}}"
-          data-search="{{.Title}} {{.ID}} {{.What}} {{(statusMeta .Status).Label}} {{.Source}}"
+          data-what="{{.What}}"
+          data-title="{{.Title}}"
+          data-show="{{showName .Title}}"
+          data-created="{{.CreatedAt.Unix}}"
+          data-search="{{.Title}} {{.ID}} {{.What}} {{whatLabel .What}} {{(statusMeta .Status).Label}} {{.Source}}"
         >
-          <td>
+          <td class="cell-title">
             <a class="row-link" href="{{$.BaseURL}}/incidents/{{.ID}}">{{.Title}}</a>
             <div class="row-sub">
               #{{shortID .ID}}{{if .AutonomousLocked}} · locked{{end}}
@@ -653,45 +676,109 @@
 </div>
 {{end}}
 
-{{define "selftest"}}{{template "page_top" (dict "Title" "Live tool check · Mendarr" "BaseURL" .BaseURL "Active" "selftest" "Paused" .Paused)}}
-      <section class="pane">
-        <div class="pane-head">
-          <h1 class="pane-title">Live tool check {{template "info" "Drives every agent tool against the real configured services and reports whether each one works."}}</h1>
-          <div class="cluster">
-            {{with discordConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
-            {{with jellyfinConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
-          </div>
-        </div>
-        <div class="pane-body stack">
-          {{with .HealthSnapshot}}{{template "health_status" .}}{{end}}
-          {{if not .Configured}}
-          <p class="notice notice-err">Live checks not configured.</p>
-          {{else}}
-          <form
-            hx-post="{{.BaseURL}}/selftest/run"
-            hx-target="#selftest-results"
-            hx-swap="innerHTML"
-            hx-disable="find button[type=submit]"
+{{define "health"}}{{template "page_top" (dict "Title" "Health · Mendarr" "BaseURL" .BaseURL "Active" "health" "Paused" .Paused)}}
+      <div class="page-head">
+        <h1 class="page-title">Health</h1>
+        <div class="cluster">
+          {{with discordConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+          {{with jellyfinConn}}{{if .Word}}<span class="cluster-sm">{{template "status_dot" .}}{{with .Info}}{{template "info" .}}{{end}}</span>{{end}}{{end}}
+          {{if .HealthSnapshot}}
+          <button
+            hx-post="{{.BaseURL}}/health/refresh"
+            hx-target="#health-status"
+            hx-swap="outerHTML"
+            hx-disable="this"
             hx-indicator="this, #progress"
-            class="cluster"
+            class="btn btn-primary btn-xs"
           >
-            <label class="check">
-              <input type="checkbox" name="write" />
-              Include safe writes
-            </label>
-            <button type="submit" class="btn btn-primary">Run checks</button>
-          </form>
-
-          <div id="selftest-results">
-            {{if .Running}}<p class="cluster-sm">{{template "status_dot" (dict "Tone" "blue" "Word" "Running…")}}</p>{{end}}
-            {{if .Report}} {{template "selftest_table" .Report}} {{else if not .Running}}
-            {{template "empty" "No checks run yet."}}
-            {{end}}
-          </div>
+            Refresh
+          </button>
           {{end}}
         </div>
-      </section>
+      </div>
+      <div class="stack">
+        {{with .HealthSnapshot}}{{template "health_status" .}}{{else}}
+        <p class="notice notice-err">Health monitor not configured.</p>
+        {{end}}
+        <details class="pane fold" data-details-key="deep-check"{{if .Running}} data-default-open="1" open{{end}}>
+          <summary>Deep tool check {{template "info" "Drives every agent tool against the real configured services and reports whether each one works."}}</summary>
+          <div class="stack">
+            {{if not .Configured}}
+            <p class="notice notice-err">Live checks not configured.</p>
+            {{else}}
+            <form
+              hx-post="{{.BaseURL}}/selftest/run"
+              hx-target="#selftest-results"
+              hx-swap="innerHTML"
+              hx-disable="find button[type=submit]"
+              hx-indicator="this, #progress"
+              class="cluster"
+            >
+              <label class="switch-label"><span>Include safe writes</span><input type="checkbox" role="switch" class="switch" name="write" /></label>
+              <button type="submit" class="btn btn-primary">Run checks</button>
+            </form>
+
+            <div id="selftest-results">
+              {{if .Running}}<p class="cluster-sm">{{template "status_dot" (dict "Tone" "blue" "Word" "Running…")}}</p>{{end}}
+              {{if .Report}} {{template "selftest_table" .Report}} {{else if not .Running}}
+              {{template "empty" "No checks run yet."}}
+              {{end}}
+            </div>
+            {{end}}
+          </div>
+        </details>
+      </div>
 {{template "page_bottom"}}{{end}}
+
+{{define "health_status"}}
+<div id="health-status" class="stack">
+  {{if .CheckedAt.IsZero}}
+  <section class="pane"><div class="pane-body">{{template "empty" "Not checked yet."}}</div></section>
+  {{else}}
+  <section class="pane">
+    <div class="pane-head">
+      <h2 class="pane-title">Capabilities</h2>
+      <span class="mono text-xs muted">checked {{template "ts" .CheckedAt}}</span>
+    </div>
+    <ul class="cap-grid">
+      {{range .Capabilities}}
+      <li class="cap">
+        <span class="status status-{{healthTone .Status}} cap-name"><span class="status-dot" aria-hidden="true"></span>{{.Label}}<span class="sr-only"> {{.Status}}</span></span>
+        <span class="cap-sum">{{.Summary}}</span>
+      </li>
+      {{end}}
+    </ul>
+  </section>
+  <section class="pane">
+    <div class="pane-head"><h2 class="pane-title">Services</h2></div>
+    <div class="overflow-x-auto">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>Status</th>
+            <th class="num">Latency</th>
+            <th>Agent restart</th>
+            <th>Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Services}}
+          <tr>
+            <td class="nowrap">{{.Label}}</td>
+            <td class="nowrap">{{template "status_dot" (dict "Tone" (healthTone .Status) "Word" .Status)}}</td>
+            <td class="num muted">{{if eq .Status "unconfigured"}}—{{else}}{{.LatencyMS}} ms{{end}}</td>
+            <td class="muted nowrap">{{if .Restartable}}yes{{else}}—{{end}}</td>
+            <td class="muted break-any">{{with .Detail}}{{.}}{{else}}—{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {{end}}
+</div>
+{{end}}
 
 {{define "selftest_error"}}
 <p class="notice notice-err">{{.}}</p>
@@ -759,57 +846,119 @@
 {{end}}
 
 {{define "maintenance"}}{{template "page_top" (dict "Title" "Maintenance · Mendarr" "BaseURL" .BaseURL "Active" "maintenance" "Paused" .Paused)}}
-      <div class="stack-lg">
-        {{with .Card}}{{template "sweep_card" .}}{{else}}
-        <section class="pane">
-          <div class="pane-head"><h2 class="pane-title">Pack sweep</h2></div>
-          <div class="pane-body"><p class="notice notice-err">sweep unavailable (Sonarr not configured)</p></div>
-        </section>
-        {{end}}
-        {{template "stuck_card" .Stuck}}
-        {{template "timers_card" .Timers}}
+      <div id="maint" class="maint" data-view="overview" data-section="sweep">
+        <div class="page-head">
+          <h1 class="page-title">Maintenance</h1>
+          <nav class="seg" aria-label="Maintenance view">
+            <a class="seg-item" href="#overview" data-maint-view="overview" aria-current="true">Overview</a>
+            <a class="seg-item" href="#settings" data-maint-view="settings">Settings</a>
+          </nav>
+        </div>
+        <div id="maint-guard" class="alert alert-warn spread" role="alert" hidden>
+          <span>Unsaved changes in <strong data-guard-name></strong></span>
+          <span class="cluster-sm">
+            <button type="button" class="btn btn-secondary btn-xs" data-guard="stay">Keep editing</button>
+            <button type="button" class="btn btn-danger btn-xs" data-guard="discard">Discard</button>
+          </span>
+        </div>
+        <div class="maint-body">
+          <nav class="rail" aria-label="Settings section">
+            <a class="rail-item" href="#settings-sweep" data-maint-section="sweep" aria-current="true">Pack sweep</a>
+            <a class="rail-item" href="#settings-stuck" data-maint-section="stuck">Stuck queue</a>
+            <a class="rail-item" href="#settings-timers" data-maint-section="timers">Incident timers</a>
+          </nav>
+          <div class="maint-cards">
+            {{with .Card}}{{template "sweep_card" .}}{{else}}
+            <section id="pack-sweep" class="pane maint-card" data-maint-card="sweep">
+              <div class="pane-head"><h2 class="pane-title">Pack sweep</h2></div>
+              <div class="pane-body"><p class="notice notice-err">sweep unavailable (Sonarr not configured)</p></div>
+            </section>
+            {{end}}
+            {{template "stuck_card" .Stuck}}
+            {{template "timers_card" .Timers}}
+          </div>
+        </div>
       </div>
 {{template "page_bottom"}}{{end}}
 
+{{define "proxy_switch"}}<label class="switch-label"><span>{{.Label}}</span><input type="checkbox" role="switch" class="switch" data-proxy="{{.Name}}" autocomplete="off"{{if .On}} checked{{end}}{{if .Locked}} disabled{{end}} /></label>{{end}}
+
+{{define "switch_row"}}<label class="switch-row"><span>{{.Label}}</span><input type="checkbox" role="switch" class="switch" name="{{.Name}}"{{if .On}} checked{{end}} /></label>{{end}}
+
+{{define "save_bar"}}
+<div class="save-bar" data-save-bar{{if not .Show}} hidden{{end}}>
+  <span class="save-note">Unsaved changes</span>
+  <button type="button" class="btn btn-secondary" data-discard="1">Discard</button>
+  <button type="submit" class="btn btn-primary">Save changes</button>
+</div>
+{{end}}
+
 {{define "stuck_card"}}
-<section id="stuck-queue" class="pane">
-  <div class="pane-head">
-    <h2 class="pane-title">Stuck queue {{template "info" "Finished Sonarr/Radarr downloads that won't import. Leftovers for episodes you already have are removed from the queue; the rest wait here for you."}}</h2>
-  </div>
-  <div class="pane-body stack">
-    {{if .Unavailable}}
-    <p class="notice notice-err">{{.Unavailable}}</p>
-    {{else}}
-    {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+<section id="stuck-queue" class="pane maint-card" data-maint-card="stuck">
+  {{if .Unavailable}}
+  <div class="pane-head"><h2 class="pane-title">Stuck queue</h2></div>
+  <div class="pane-body"><p class="notice notice-err">{{.Unavailable}}</p></div>
+  {{else}}
+  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+  {{if or .Unreadable .StateErr}}
+  <div class="pane-body stack-sm">
     {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
     {{with .StateErr}}<p class="notice notice-err">{{.}}</p>{{end}}
-    {{template "stuck_results" .}}
-    <form hx-post="{{.BaseURL}}/maintenance/stuck-queue/settings" hx-target="#stuck-queue" hx-swap="outerHTML"
-      hx-disable="find button[type=submit]" class="form-row">
-      <label class="check"><input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}} /> Enabled</label>
-      <label class="check"><input type="checkbox" name="dry_run" {{if .Settings.DryRun}}checked{{end}} /> Dry run</label>
-      {{template "sweep_num" (dict "Label" "Every (minutes)" "Name" "interval_minutes" "Value" .Settings.IntervalMinutes "Min" .Bounds.IntervalLo "Max" .Bounds.IntervalHi "Err" (index .Errors "interval_minutes"))}}
-      {{template "sweep_num" (dict "Label" "Wait before acting (hours)" "Name" "min_age_hours" "Value" .Settings.MinAgeHours "Min" .Bounds.MinAgeLo "Max" .Bounds.MinAgeHi "Err" (index .Errors "min_age_hours"))}}
-      {{template "sweep_num" (dict "Label" "Import timeout (minutes)" "Name" "import_timeout_minutes" "Value" .Settings.ImportTimeoutMinutes "Min" .Bounds.ImportLo "Max" .Bounds.ImportHi "Default" .Defaults.ImportTimeoutMinutes "Err" (index .Errors "import_timeout_minutes"))}}
-      <button type="submit" class="btn btn-primary">Save</button>
-    </form>
-    {{end}}
   </div>
+  {{end}}
+  {{$locked := or .Unreadable .StateErr}}
+  <div class="view-overview">
+    <div class="pane-head">
+      <h2 class="pane-title">Stuck queue {{template "info" "Finished Sonarr/Radarr downloads that won't import. Leftovers for episodes you already have are removed from the queue; the rest wait here for you."}}</h2>
+      <div class="cluster">
+        {{template "proxy_switch" (dict "Label" "Dry run" "Name" "dry_run" "On" .Settings.DryRun "Locked" $locked)}}
+        {{template "proxy_switch" (dict "Label" "Enabled" "Name" "enabled" "On" .Settings.Enabled "Locked" $locked)}}
+      </div>
+    </div>
+    <div class="pane-body">{{template "stuck_results" .}}</div>
+  </div>
+  <div class="view-settings">
+    <form hx-post="{{.BaseURL}}/maintenance/stuck-queue/settings" hx-target="#stuck-queue" hx-swap="outerHTML"
+      hx-disable="find button[type=submit]" class="settings-form" autocomplete="off"
+      data-dirty-form="Stuck queue"{{if .Errors}} data-unsaved="1"{{end}}{{if .Unreadable}} data-needs-save="1"{{end}}>
+      <h2 class="settings-title">Stuck queue</h2>
+      <div class="settings-groups">
+        <section>
+          <h3 class="section-title">Mode</h3>
+          {{template "switch_row" (dict "Label" "Enabled" "Name" "enabled" "On" .Settings.Enabled)}}
+          {{template "switch_row" (dict "Label" "Dry run" "Name" "dry_run" "On" .Settings.DryRun)}}
+        </section>
+        <section>
+          <h3 class="section-title">Schedule</h3>
+          <div class="timer-grid">
+            {{template "timer_row" (dict "Label" "Run every" "Name" "interval_minutes" "Value" .Settings.IntervalMinutes "Min" .Bounds.IntervalLo "Max" .Bounds.IntervalHi "Unit" "minutes" "Default" .Defaults.IntervalMinutes "Err" (index .Errors "interval_minutes"))}}
+            {{template "timer_row" (dict "Label" "Wait before acting" "Name" "min_age_hours" "Value" .Settings.MinAgeHours "Min" .Bounds.MinAgeLo "Max" .Bounds.MinAgeHi "Unit" "hours" "Default" .Defaults.MinAgeHours "Err" (index .Errors "min_age_hours"))}}
+            {{template "timer_row" (dict "Label" "Import timeout" "Name" "import_timeout_minutes" "Value" .Settings.ImportTimeoutMinutes "Min" .Bounds.ImportLo "Max" .Bounds.ImportHi "Unit" "minutes" "Default" .Defaults.ImportTimeoutMinutes "Err" (index .Errors "import_timeout_minutes"))}}
+          </div>
+        </section>
+      </div>
+      {{template "save_bar" (dict "Show" (or .Errors .Unreadable))}}
+    </form>
+  </div>
+  {{end}}
 </section>
 {{end}}
 
 {{define "timers_card"}}
-<section id="incident-timers" class="pane">
-  <div class="pane-head">
-    <h2 class="pane-title">Incident timers {{template "info" "How long the incident pipeline waits, retries and tracks. A saved value applies the next time it is used."}}</h2>
-  </div>
-  <div class="pane-body stack">
-    {{template "notice" (dict "Ok" .Notice)}}
+<section id="incident-timers" class="pane maint-card" data-maint-card="timers">
+  {{template "notice" (dict "Ok" .Notice)}}
+  {{if or .Unreadable .StateErr}}
+  <div class="pane-body stack-sm">
     {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
     {{with .StateErr}}<p class="notice notice-err">{{.}}</p>{{end}}
+  </div>
+  {{end}}
+  <div class="view-settings">
     <form hx-post="{{.BaseURL}}/maintenance/incident-timers/settings" hx-target="#incident-timers" hx-swap="outerHTML"
-      hx-disable="find button[type=submit]" class="stack">
-      <div class="maint-grid">
+      hx-disable="find button[type=submit]" class="settings-form" autocomplete="off"
+      data-dirty-form="Incident timers"{{if .Errors}} data-unsaved="1"{{end}}{{if .Unreadable}} data-needs-save="1"{{end}}>
+      <h2 class="settings-title">Incident timers {{template "info" "How long the incident pipeline waits, retries and tracks. A saved value applies the next time it is used."}}</h2>
+      <div class="settings-groups">
         {{range .Groups}}
         <section>
           <h3 class="section-title">{{.Name}}</h3>
@@ -819,9 +968,7 @@
         </section>
         {{end}}
       </div>
-      {{if not .StateErr}}
-      <div><button type="submit" class="btn btn-primary">Save</button></div>
-      {{end}}
+      {{if not .StateErr}}{{template "save_bar" (dict "Show" (or .Errors .Unreadable))}}{{end}}
     </form>
   </div>
 </section>
@@ -904,89 +1051,211 @@
 {{end}}
 
 {{define "timer_row"}}
-<div class="timer-label">
-  <label for="timer-{{.Name}}">{{.Label}}</label>
-  {{with .Info}}{{template "info" .}}{{end}}
+<div class="timer-row">
+  <div class="timer-label">
+    <label for="timer-{{.Name}}">{{.Label}}</label>
+    {{with .Info}}{{template "info" .}}{{end}}
+  </div>
+  <input type="number" id="timer-{{.Name}}" name="{{.Name}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}"
+    class="input input-num" />
+  <span class="timer-unit">{{with .Used}}{{.}} used{{else}}{{.Unit}}{{end}}</span>
+  <button type="button" class="btn btn-secondary btn-xs" data-reset="{{.Name}}" data-default="{{.Default}}"
+    title="Reset to {{.Default}} {{.Unit}}" {{if eq .Value .Default}}hidden{{end}}>Reset</button>
+  {{with .Err}}<p class="timer-err">{{.}}</p>{{end}}
 </div>
-<input type="number" id="timer-{{.Name}}" name="{{.Name}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}"
-  class="input input-num tabular" />
-<span class="timer-unit">{{with .Used}}{{.}} used{{else}}{{.Unit}}{{end}}</span>
-<button type="button" class="btn btn-secondary btn-xs" data-reset="{{.Name}}" data-default="{{.Default}}"
-  title="Reset to {{.Default}} {{.Unit}}" {{if eq .Value .Default}}disabled{{end}}>Reset</button>
-{{with .Err}}<p class="timer-err">{{.}}</p>{{end}}
 {{end}}
 
-{{define "sweep_num"}}
-<label class="field">
-  <span>{{.Label}}</span>
-  <span class="field-ctl">
-    <input type="number" name="{{.Name}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" class="input input-num tabular" />
-    {{if .Default}}<button type="button" class="btn btn-secondary btn-xs" data-reset="{{.Name}}" data-default="{{.Default}}"
-      title="Reset to {{.Default}}" {{if eq .Value .Default}}disabled{{end}}>Reset</button>{{end}}
-  </span>
-  {{with .Err}}<span class="field-err">{{.}}</span>{{end}}
-</label>
+{{define "budget"}}
+<div class="budget-item">
+  <span class="budget-label">{{.Label}}{{with .Info}} {{template "info" .}}{{end}}</span>
+  <span class="budget-value"><b>{{.N}}</b> / {{.Max}}</span>
+  <progress class="meter" value="{{.N}}" max="{{.Max}}" aria-label="{{.Label}} used in 24 h"></progress>
+</div>
 {{end}}
 
 {{define "sweep_card"}}
-<section id="pack-sweep" class="pane">
-  <div class="pane-head">
-    <h2 class="pane-title">Pack sweep {{template "info" "Grabs season packs for Sonarr seasons with missing episodes, then searches the episodes still missing."}}</h2>
-    <div class="cluster-sm">
-      <form
-        hx-post="{{.BaseURL}}/maintenance/pack-sweep/run"
-        hx-target="#pack-sweep"
-        hx-swap="outerHTML"
-        data-confirm="Start a live pack sweep now? It grabs up to {{if .UsageError}}{{.Settings.MaxGrabs}} releases{{else}}{{.Left.MaxGrabs}} releases (left today){{end}}."
-        hx-disable="find button[type=submit]"
-        hx-indicator="this, #progress"
-        class="arm-form"
-      >
-        <button type="submit" class="btn btn-primary btn-xs">Run now</button>
-      </form>
-      <form
-        hx-post="{{.BaseURL}}/maintenance/pack-sweep/run"
-        hx-target="#pack-sweep"
-        hx-swap="outerHTML"
-        hx-disable="find button[type=submit]"
-        hx-indicator="this, #progress"
-      >
-        <input type="hidden" name="dry" value="1" />
-        <button type="submit" class="btn btn-secondary btn-xs">Dry run</button>
-      </form>
-    </div>
-  </div>
-
-  <div class="pane-body stack">
-    {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+<section id="pack-sweep" class="pane maint-card" data-maint-card="sweep">
+  {{template "notice" (dict "Ok" .Notice "Err" .Failure)}}
+  {{if or .Unreadable .FlagsError .BothRedownload}}
+  <div class="pane-body stack-sm">
     {{with .Unreadable}}<p class="notice notice-err">{{.}}</p>{{end}}
-
-    {{template "sweep_status" .Status}}
-
     {{with .FlagsError}}<p class="notice notice-err">Couldn't read Sonarr's redownload flags: {{.}}</p>{{end}}
     {{if .BothRedownload}}
     <p class="notice notice-err">
       Both Sonarr redownload flags are on, so the sweep refuses to run. Turn off "Redownload failed from interactive search" in Sonarr.
     </p>
     {{end}}
+  </div>
+  {{end}}
 
+  <div class="view-overview">
+    <div class="pane-head">
+      <h2 class="pane-title">Pack sweep {{template "info" "Grabs season packs for Sonarr seasons with missing episodes, then searches the episodes still missing."}}</h2>
+      {{template "proxy_switch" (dict "Label" "Enabled" "Name" "enabled" "On" .Settings.Enabled "Locked" .Unreadable)}}
+    </div>
+    <div class="pane-body stack">
+      <div class="spread">
+        {{template "sweep_status" .Status}}
+        <div class="cluster-sm">
+          <form
+            hx-post="{{.BaseURL}}/maintenance/pack-sweep/run"
+            hx-target="#pack-sweep"
+            hx-swap="outerHTML"
+            hx-disable="find button[type=submit]"
+            hx-indicator="this, #progress"
+          >
+            <input type="hidden" name="dry" value="1" />
+            <button type="submit" class="btn btn-secondary btn-xs">Dry run</button>
+          </form>
+          <form
+            hx-post="{{.BaseURL}}/maintenance/pack-sweep/run"
+            hx-target="#pack-sweep"
+            hx-swap="outerHTML"
+            data-confirm="Start a live pack sweep now? It grabs up to {{if .UsageError}}{{.Settings.MaxGrabs}} releases{{else}}{{.Left.MaxGrabs}} releases (left today){{end}}."
+            hx-disable="find button[type=submit]"
+            hx-indicator="this, #progress"
+            class="arm-form"
+          >
+            <button type="submit" class="btn btn-primary btn-xs">Run now</button>
+          </form>
+        </div>
+      </div>
+
+      {{with .UsageError}}<p class="notice notice-err">Couldn't read the 24 h budget: {{.}}</p>{{end}}
+      {{with .Usage}}
+      <div class="budget" role="group" aria-label="24 h budget">
+        {{template "budget" (dict "Label" "Grabs / 24 h" "N" .Grabs "Max" $.Settings.MaxGrabs)}}
+        {{template "budget" (dict "Label" "Lookups / 24 h" "N" .Lookups "Max" $.Settings.MaxLookups)}}
+        {{template "budget" (dict "Label" "Searches / 24 h" "N" .Searches "Max" $.Settings.MaxSearches)}}
+      </div>
+      {{end}}
+
+      <div class="cluster">
+        {{template "stat" (dict "N" .ExcludedCount "Label" "shows excluded" "One" "show excluded")}}
+        <a href="{{.BaseURL}}/monitoring" class="btn btn-secondary btn-xs">Manage on Monitoring →</a>
+      </div>
+    </div>
+
+    <details class="fold" data-details-key="sweep-stuck"{{if or .StuckSeasons .StuckSeasonsError}} data-default-open="1" open{{end}}>
+      <summary>Stuck seasons <span class="tab-count">{{with .StuckSeasons}}{{len .}}{{else}}0{{end}}</span></summary>
+      {{with .StuckSeasonsError}}<p class="notice notice-err">{{.}}</p>{{end}}
+      {{if .StuckSeasons}}
+      <div class="overflow-x-auto">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>Series</th>
+              <th>Season</th>
+              <th class="num">Missing</th>
+              <th class="num">Attempts</th>
+              <th>Last attempt</th>
+              <th>Next eligible</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .StuckSeasons}}
+            <tr>
+              <td class="break-any">{{.SeriesTitle}}</td>
+              <td class="mono nowrap">{{printf "S%02d" .Season}}</td>
+              <td class="num">{{.Missing}}</td>
+              <td class="num">{{.Attempts}}</td>
+              <td class="mono muted nowrap">{{template "ts" .LastAttempt}}</td>
+              <td class="mono muted nowrap">{{template "ts" .NextEligible}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else if not .StuckSeasonsError}}
+      {{template "empty" "No seasons are stuck now."}}
+      {{end}}
+    </details>
+
+    <details class="fold" data-details-key="sweep-runs"{{if .RunsError}} data-default-open="1" open{{end}}>
+      <summary>Last runs <span class="tab-count">{{with .Runs}}{{len .}}{{else}}0{{end}}</span></summary>
+      {{with .RunsError}}<p class="notice notice-err">{{.}}</p>{{end}}
+      {{range .Runs}}
+      <details class="run-details" data-details-key="sweep-run-{{.ID}}">
+        <summary class="run-sum">
+          <span class="mono">#{{.ID}}</span>
+          <span>{{trigger .Trigger}}</span>
+          <span class="mono muted">{{template "ts" .StartedAt}}</span>
+          {{with sweepMeta .Status}}{{template "status_dot" (dict "Tone" .Tone "Word" .Label)}}{{with .Info}}{{template "info" .}}{{end}}{{end}}
+          {{if .Dry}}{{template "chip" (dict "Tone" "gray" "Word" "dry run")}}{{end}}
+          {{with .Reason}}<span class="muted">({{.}})</span>{{end}}
+          {{template "counts" .Counts}}
+        </summary>
+        {{if .Items}}
+        <div class="overflow-x-auto">
+          <table class="tbl tbl-compact">
+            <thead>
+              <tr>
+                <th>Series</th>
+                <th>Episodes</th>
+                <th>Release</th>
+                <th>Indexer</th>
+                <th>Result</th>
+                <th class="num">Lookup</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Items}}
+              <tr>
+                <td class="break-any">{{.SeriesTitle}}</td>
+                <td class="mono nowrap">{{season .Season}} {{.Episodes}}</td>
+                <td class="mono break-any">{{.ReleaseTitle}}</td>
+                <td class="muted nowrap">{{.Indexer}}</td>
+                <td class="mono nowrap">{{.Result}}</td>
+                <td class="num muted nowrap">{{with .LookupResults}}{{.}} results{{end}} {{ms .LookupMS}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        {{else}}
+        {{template "empty" "No items."}}
+        {{end}}
+      </details>
+      {{else}}
+      {{template "empty" "No runs."}}
+      {{end}}
+    </details>
+
+    <details class="fold" data-details-key="sweep-refused"{{if .RefusedError}} data-default-open="1" open{{end}}>
+      <summary>Refused <span class="tab-count">{{with .Refused}}{{len .}}{{else}}0{{end}}</span></summary>
+      {{with .RefusedError}}<p class="notice notice-err">{{.}}</p>{{end}}
+      <ul class="plain-list">
+        {{range .Refused}}
+        <li class="spread">
+          <span class="mono text-xs break-any">{{.ReleaseTitle}} <span class="muted">· {{.Indexer}} · {{.Reason}} · {{template "ts" .RefusedAt}}</span></span>
+          <button
+            hx-post="{{$.BaseURL}}/maintenance/pack-sweep/refused/{{.ID}}/forget"
+            hx-target="#pack-sweep"
+            hx-swap="outerHTML"
+            hx-disable="this"
+            class="btn btn-secondary btn-xs"
+          >
+            Forget
+          </button>
+        </li>
+        {{else}}
+        <li>{{template "empty" "None."}}</li>
+        {{end}}
+      </ul>
+    </details>
+  </div>
+
+  <div class="view-settings">
     <form
       hx-post="{{.BaseURL}}/maintenance/pack-sweep/settings"
       hx-target="#pack-sweep"
       hx-swap="outerHTML"
       hx-disable="find button[type=submit]"
-      class="stack"
+      class="settings-form"
+      autocomplete="off"
+      data-dirty-form="Pack sweep"{{if .Errors}} data-unsaved="1"{{end}}{{if .Unreadable}} data-needs-save="1"{{end}}
     >
-      <div class="cluster">
-        <label class="check">
-          <input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}} />
-          Enabled
-        </label>
-        <label class="check">
-          <input type="checkbox" name="anime" {{if .Settings.Anime}}checked{{end}} />
-          Include anime series
-        </label>
-      </div>
+      <h2 class="settings-title">Pack sweep</h2>
       {{$ug := ""}}{{$ul := ""}}{{$us := ""}}
       {{with .Usage}}
       {{$ug = print .Grabs}}
@@ -994,13 +1263,18 @@
       {{$us = print .Searches}}
       {{end}}
       {{$s := .Settings}}{{$d := .Defaults}}{{$e := .Errors}}
-      <div class="maint-grid">
+      <div class="settings-groups">
+        <section>
+          <h3 class="section-title">Mode</h3>
+          {{template "switch_row" (dict "Label" "Enabled" "Name" "enabled" "On" $s.Enabled)}}
+          {{template "switch_row" (dict "Label" "Include anime series" "Name" "anime" "On" $s.Anime)}}
+        </section>
         <section>
           <h3 class="section-title">Schedule</h3>
           <div class="timer-grid">
             {{template "timer_row" (dict "Label" "Run every" "Name" "interval_hours" "Value" $s.IntervalHours "Min" 1 "Max" 168 "Unit" "hours" "Default" $d.IntervalHours "Err" (index $e "interval_hours"))}}
-            {{template "timer_row" (dict "Label" "Only seasons missing at least" "Name" "min_missing" "Value" $s.MinMissing "Min" 1 "Max" 100 "Unit" "episodes" "Default" $d.MinMissing "Err" (index $e "min_missing"))}}
-            {{template "timer_row" (dict "Label" "Daily Discord digest at" "Name" "digest_hour_utc" "Value" $s.DigestHourUTC "Min" 0 "Max" 23 "Unit" "UTC" "Default" $d.DigestHourUTC "Err" (index $e "digest_hour_utc"))}}
+            {{template "timer_row" (dict "Label" "Season missing at least" "Name" "min_missing" "Value" $s.MinMissing "Min" 1 "Max" 100 "Unit" "episodes" "Default" $d.MinMissing "Err" (index $e "min_missing"))}}
+            {{template "timer_row" (dict "Label" "Daily Discord digest" "Name" "digest_hour_utc" "Value" $s.DigestHourUTC "Min" 0 "Max" 23 "Unit" "UTC" "Default" $d.DigestHourUTC "Err" (index $e "digest_hour_utc"))}}
           </div>
         </section>
         <section>
@@ -1008,7 +1282,7 @@
           <div class="timer-grid">
             {{template "timer_row" (dict "Label" "Max grabs" "Name" "max_grabs" "Value" $s.MaxGrabs "Min" 0 "Max" 100 "Unit" "per 24 h" "Used" $ug "Default" $d.MaxGrabs "Err" (index $e "max_grabs"))}}
             {{template "timer_row" (dict "Label" "Max lookups" "Name" "max_lookups" "Value" $s.MaxLookups "Min" 0 "Max" 500 "Unit" "per 24 h" "Used" $ul "Default" $d.MaxLookups "Err" (index $e "max_lookups"))}}
-            {{template "timer_row" (dict "Label" "Max searched episodes" "Name" "max_searches" "Value" $s.MaxSearches "Min" 0 "Max" 2000 "Unit" "per 24 h" "Used" $us "Default" $d.MaxSearches "Info" "Sonarr episode searches; Sonarr may grab from these, and they don't count as grabs." "Err" (index $e "max_searches"))}}
+            {{template "timer_row" (dict "Label" "Max searches" "Name" "max_searches" "Value" $s.MaxSearches "Min" 0 "Max" 2000 "Unit" "per 24 h" "Used" $us "Default" $d.MaxSearches "Info" "Sonarr episode searches; Sonarr may grab from these, and they don't count as grabs." "Err" (index $e "max_searches"))}}
           </div>
         </section>
         <section>
@@ -1016,127 +1290,13 @@
           <div class="timer-grid">
             {{template "timer_row" (dict "Label" "Retry wait starts at" "Name" "backoff_base_hours" "Value" $s.BackoffBaseHours "Min" 1 "Max" 168 "Unit" "hours" "Default" $d.BackoffBaseHours "Err" (index $e "backoff_base_hours"))}}
             {{template "timer_row" (dict "Label" "Retry wait caps at" "Name" "backoff_max_days" "Value" $s.BackoffMaxDays "Min" 1 "Max" 90 "Unit" "days" "Default" $d.BackoffMaxDays "Err" (index $e "backoff_max_days"))}}
-            {{template "timer_row" (dict "Label" "Retry now after failed downloads" "Name" "burst_failures" "Value" $s.BurstFailures "Min" 2 "Max" 100 "Unit" "downloads" "Default" $d.BurstFailures "Err" (index $e "burst_failures"))}}
+            {{template "timer_row" (dict "Label" "Retry now after" "Name" "burst_failures" "Value" $s.BurstFailures "Min" 2 "Max" 100 "Unit" "failures" "Default" $d.BurstFailures "Info" "Failed downloads that trigger an immediate retry." "Err" (index $e "burst_failures"))}}
             {{template "timer_row" (dict "Label" "List as stuck after" "Name" "stuck_after" "Value" $s.StuckAfter "Min" 1 "Max" 20 "Unit" "attempts" "Default" $d.StuckAfter "Err" (index $e "stuck_after"))}}
           </div>
         </section>
       </div>
-      <div class="spread">
-        <div class="cluster">
-          {{template "stat" (dict "N" .ExcludedCount "Label" "shows excluded" "One" "show excluded")}}
-          <a href="{{.BaseURL}}/monitoring" class="btn btn-secondary btn-xs">Manage on Monitoring →</a>
-        </div>
-        <button type="submit" class="btn btn-primary">Save settings</button>
-      </div>
+      {{template "save_bar" (dict "Show" (or .Errors .Unreadable))}}
     </form>
-  </div>
-
-  <div class="pane-sub">
-    <h3 class="section-title">Stuck seasons</h3>
-    {{with .StuckSeasonsError}}<p class="notice notice-err">{{.}}</p>{{end}}
-    {{if .StuckSeasons}}
-    <div class="overflow-x-auto">
-      <table class="tbl tbl-compact">
-        <thead>
-          <tr>
-            <th>Series</th>
-            <th>Season</th>
-            <th class="num">Missing</th>
-            <th class="num">Attempts</th>
-            <th>Last attempt</th>
-            <th>Next eligible</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{range .StuckSeasons}}
-          <tr>
-            <td class="break-any">{{.SeriesTitle}}</td>
-            <td class="mono nowrap">{{printf "S%02d" .Season}}</td>
-            <td class="num">{{.Missing}}</td>
-            <td class="num">{{.Attempts}}</td>
-            <td class="mono muted nowrap">{{template "ts" .LastAttempt}}</td>
-            <td class="mono muted nowrap">{{template "ts" .NextEligible}}</td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
-    </div>
-    {{else if not .StuckSeasonsError}}
-    {{template "empty" "No seasons are stuck now."}}
-    {{end}}
-  </div>
-
-  <div class="pane-sub">
-    <h3 class="section-title">Last runs</h3>
-    {{with .RunsError}}<p class="notice notice-err">{{.}}</p>{{end}}
-    {{range .Runs}}
-    <details class="run-details" data-details-key="sweep-run-{{.ID}}">
-      <summary class="run-sum">
-        <span class="mono">#{{.ID}}</span>
-        <span>{{trigger .Trigger}}</span>
-        <span class="mono muted">{{template "ts" .StartedAt}}</span>
-        {{with sweepMeta .Status}}{{template "status_dot" (dict "Tone" .Tone "Word" .Label)}}{{with .Info}}{{template "info" .}}{{end}}{{end}}
-        {{if .Dry}}{{template "chip" (dict "Tone" "gray" "Word" "dry run")}}{{end}}
-        {{with .Reason}}<span class="muted">({{.}})</span>{{end}}
-        {{template "counts" .Counts}}
-      </summary>
-      {{if .Items}}
-      <div class="overflow-x-auto">
-        <table class="tbl tbl-compact">
-          <thead>
-            <tr>
-              <th>Series</th>
-              <th>Episodes</th>
-              <th>Release</th>
-              <th>Indexer</th>
-              <th>Result</th>
-              <th class="num">Lookup</th>
-            </tr>
-          </thead>
-          <tbody>
-            {{range .Items}}
-            <tr>
-              <td class="break-any">{{.SeriesTitle}}</td>
-              <td class="mono nowrap">{{season .Season}} {{.Episodes}}</td>
-              <td class="mono break-any">{{.ReleaseTitle}}</td>
-              <td class="muted nowrap">{{.Indexer}}</td>
-              <td class="mono nowrap">{{.Result}}</td>
-              <td class="num muted nowrap">{{with .LookupResults}}{{.}} results{{end}} {{ms .LookupMS}}</td>
-            </tr>
-            {{end}}
-          </tbody>
-        </table>
-      </div>
-      {{else}}
-      {{template "empty" "No items."}}
-      {{end}}
-    </details>
-    {{else}}
-    {{template "empty" "No runs."}}
-    {{end}}
-  </div>
-
-  <div class="pane-sub">
-    <h3 class="section-title">Refused releases</h3>
-    {{with .RefusedError}}<p class="notice notice-err">{{.}}</p>{{end}}
-    <ul class="plain-list">
-      {{range .Refused}}
-      <li class="spread">
-        <span class="mono text-xs break-any">{{.ReleaseTitle}} <span class="muted">· {{.Indexer}} · {{.Reason}} · {{template "ts" .RefusedAt}}</span></span>
-        <button
-          hx-post="{{$.BaseURL}}/maintenance/pack-sweep/refused/{{.ID}}/forget"
-          hx-target="#pack-sweep"
-          hx-swap="outerHTML"
-          hx-disable="this"
-          class="btn btn-secondary btn-xs"
-        >
-          Forget
-        </button>
-      </li>
-      {{else}}
-      <li>{{template "empty" "None."}}</li>
-      {{end}}
-    </ul>
   </div>
 </section>
 {{end}}

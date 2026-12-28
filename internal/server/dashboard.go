@@ -173,6 +173,8 @@ func buildDashboardTemplate(discordConn, jellyfinConn func() connView) (*dashboa
 		"shortID":        shortID,
 		"incidentCounts": countIncidents,
 		"checkTone":      checkTone,
+		"healthTone":     healthTone,
+		"showName":       showName,
 		"sweepMeta":      sweepMeta,
 		"season":         seasonLabel,
 		"ms":             lookupDuration,
@@ -264,6 +266,8 @@ func whatLabel(what string) string {
 		return "BUFFERING"
 	case agent.WhatSubtitles:
 		return "SUBTITLES"
+	case agent.WhatAudio:
+		return "AUDIO"
 	case agent.WhatMissingMedia:
 		return "MISSING"
 	case agent.WhatStuckRead:
@@ -283,7 +287,7 @@ func whatTone(what string) string {
 		return toneRed
 	case agent.WhatCantPlay, agent.WhatBuffering:
 		return toneOrange
-	case agent.WhatSubtitles:
+	case agent.WhatSubtitles, agent.WhatAudio:
 		return toneBlue
 	case agent.WhatMissingMedia:
 		return toneYellow
@@ -469,6 +473,7 @@ func (s *Server) dashboardIndex(w http.ResponseWriter, r *http.Request) {
 		"Incidents":   incidents,
 		tplKeyPaused:  s.isPaused(r.Context()),
 		tplKeyBaseURL: s.baseURL,
+		"Health":      s.healthSummary(),
 	}
 	if r.URL.Query().Get("done") == doneRestarting {
 		data["Done"] = card.RestartingNotice

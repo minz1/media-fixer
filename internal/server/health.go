@@ -3,10 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"html/template"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/minz1/mendarr/internal/discord"
 	"github.com/minz1/mendarr/internal/incident"
@@ -15,44 +14,11 @@ import (
 
 const healthFragmentName = "health_status"
 
-const healthFragment = `<div id="health-status" class="stack-sm">
-  {{if .CheckedAt.IsZero}}{{template "empty" "Not checked yet."}}{{else}}
-  <div class="kv mono"><span>{{template "ts" .CheckedAt}}</span></div>
-  <ul class="sidebar-list">
-    {{range .Services}}
-    <li>
-      <span class="muted">{{.Label}}</span>
-      <span class="cluster-sm">
-        {{template "health_dot" .Status}}{{with .Detail}}{{template "info" .}}{{end}}
-      </span>
-    </li>
-    {{end}}
-  </ul>
-  <ul class="sidebar-list">
-    {{range .Capabilities}}
-    <li>
-      <span class="muted">{{.Label}}</span>
-      <span class="cluster-sm">
-        {{template "health_dot" .Status}}{{if ne .Status "ok"}}{{template "info" .Summary}}{{end}}
-      </span>
-    </li>
-    {{end}}
-  </ul>
-  {{end}}
-</div>`
-
-const healthDot = `{{$tone := "gray"}}
-{{- if eq . "ok"}}{{$tone = "green"}}{{else if eq . "degraded"}}{{$tone = "yellow"}}
-{{- else if eq . "offline"}}{{$tone = "red"}}{{end -}}
-{{template "status_dot" (dict "Tone" $tone "Word" .)}}`
-
-func addHealthTemplates(t *template.Template) error {
-	for name, src := range map[string]string{healthFragmentName: healthFragment, "health_dot": healthDot} {
-		if _, err := t.New(name).Parse(src); err != nil {
-			return fmt.Errorf("parse %s template: %w", name, err)
-		}
-	}
-	return nil
+type healthSummary struct {
+	Healthy   int
+	Total     int
+	Degraded  []livecheck.DegradedService
+	CheckedAt time.Time
 }
 
 func (s *Server) SetHealthMonitor(m incident.HealthProvider) {
@@ -64,6 +30,38 @@ func (s *Server) healthMonitor() incident.HealthProvider {
 		return *m
 	}
 	return nil
+}
+
+func (s *Server) healthSummary() *healthSummary {
+	m := s.healthMonitor()
+	if m == nil {
+		return nil
+	}
+	snap := m.Snapshot()
+	sum := &healthSummary{Degraded: snap.Degraded, CheckedAt: snap.CheckedAt}
+	for _, svc := range snap.Services {
+		if svc.Status == livecheck.ServiceUnconfigured {
+			continue
+		}
+		sum.Total++
+		if svc.Status == livecheck.ServiceOK {
+			sum.Healthy++
+		}
+	}
+	return sum
+}
+
+func healthTone(s livecheck.ServiceStatus) string {
+	switch s {
+	case livecheck.ServiceOK:
+		return toneGreen
+	case livecheck.ServiceDegraded:
+		return toneYellow
+	case livecheck.ServiceOffline:
+		return toneRed
+	case livecheck.ServiceUnconfigured:
+	}
+	return toneGray
 }
 
 func DiscordProbe(conn func() discord.Conn) livecheck.StatusProbe {
@@ -88,7 +86,7 @@ func wantsJSON(r *http.Request) bool {
 
 func (s *Server) healthIndex(w http.ResponseWriter, r *http.Request) {
 	if !wantsJSON(r) {
-		s.selftestIndex(w, r)
+		s.healthPage(w, r)
 		return
 	}
 	m := s.healthMonitor()

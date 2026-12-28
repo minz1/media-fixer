@@ -151,9 +151,6 @@ func New(
 	if err != nil {
 		return nil, fmt.Errorf("parse dashboard template: %w", err)
 	}
-	if err = addHealthTemplates(tmpl.t); err != nil {
-		return nil, err
-	}
 	s.tmpl = tmpl
 
 	r := chi.NewRouter()
@@ -194,7 +191,7 @@ func New(
 		r.Post("/incidents/{id}/approve-escalation", s.approveEscalation)
 		r.Get("/health", s.healthIndex)
 		r.Post("/health/refresh", s.healthRefresh)
-		r.Get("/selftest", s.selftestIndex)
+		r.Get("/selftest", s.healthPage)
 		r.Post("/selftest/run", s.selftestRun)
 		r.Post("/pause", s.actionPause)
 		r.Post("/resume", s.actionResume)

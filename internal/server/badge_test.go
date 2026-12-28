@@ -89,6 +89,6 @@ func TestBadges_OneStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := strings.Count(string(css), "9999px"); n > 1 {
-		t.Errorf("app.css has %d 9999px rules; only .tab-count may use pill radius", n)
+		t.Errorf("app.css has %d 9999px literals; use --r-full", n)
 	}
 }

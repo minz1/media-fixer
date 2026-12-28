@@ -176,7 +176,7 @@ func TestTimersCard_ReadErrorHidesSave(t *testing.T) {
 	}
 	body := b.String()
 	mustContain(t, body, "Saved incident timers couldn", "context canceled")
-	if strings.Contains(body, "Save</button>") {
+	if strings.Contains(body, "Save changes</button>") {
 		t.Errorf("Save offered while the saved timers are unreadable:\n%s", body)
 	}
 }

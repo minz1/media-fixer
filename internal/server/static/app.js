@@ -49,6 +49,10 @@
     document.querySelectorAll("details[data-details-key][open]").forEach(function (d) {
       openDetails.push(d.dataset.detailsKey);
     });
+    var closedDetails = [];
+    document.querySelectorAll("details[data-default-open]:not([open])").forEach(function (d) {
+      closedDetails.push(d.dataset.detailsKey);
+    });
     var checks = {};
     document.querySelectorAll("[data-preserve-check]").forEach(function (c) {
       checks[c.dataset.preserveCheck] = !!c.checked;
@@ -58,6 +62,7 @@
       scrollX: window.scrollX,
       scrollY: window.scrollY,
       openDetails: openDetails,
+      closedDetails: closedDetails,
       checks: checks,
       selectedRowId: selected ? selected.dataset.rowId : ""
     };
@@ -69,11 +74,15 @@
       var d = document.querySelector('details[data-details-key="' + CSS.escape(k) + '"]');
       if (d) d.open = true;
     });
+    snap.closedDetails.forEach(function (k) {
+      var d = document.querySelector('details[data-details-key="' + CSS.escape(k) + '"]');
+      if (d) d.open = false;
+    });
     Object.keys(snap.checks).forEach(function (k) {
       var c = document.querySelector('[data-preserve-check="' + CSS.escape(k) + '"]');
       if (c) c.checked = snap.checks[k];
     });
-    applyIncidentFilter();
+    arrangeIncidents();
     if (snap.selectedRowId) {
       var row = document.querySelector('[data-row-id="' + CSS.escape(snap.selectedRowId) + '"]');
       if (row && !row.hidden) row.classList.add("is-selected");
@@ -104,8 +113,7 @@
     restoreUIState(snap, false);
   };
 
-  var disarmForm = function (form) {
-    if (!form || form.dataset.armed !== "1") return;
+  var clearArmed = function (form) {
     delete form.dataset.armed;
     var btn = form.querySelector('button[type="submit"], button:not([type])');
     if (btn) {
@@ -120,6 +128,11 @@
     if (note) note.remove();
     var cancel = form.querySelector("[data-arm-cancel]");
     if (cancel) cancel.remove();
+  };
+
+  var disarmForm = function (form) {
+    if (!form || form.dataset.armed !== "1") return;
+    clearArmed(form);
     flushDeferredSwaps();
   };
 
@@ -157,11 +170,7 @@
     var form = e.target;
     if (!form || !form.matches || !form.matches("form[data-confirm]")) return;
     if (form.dataset.armed === "1") {
-      delete form.dataset.armed;
-      var note = form.querySelector(".arm-note");
-      if (note) note.remove();
-      var cancel = form.querySelector("[data-arm-cancel]");
-      if (cancel) cancel.remove();
+      clearArmed(form);
       return;
     }
     e.preventDefault();
@@ -187,7 +196,25 @@
       if (input) {
         input.value = resetBtn.dataset.default;
         syncReset(input);
+        syncDirty(input.form);
+        input.focus();
       }
+      return;
+    }
+
+    if (onMaintenanceClick(e)) return;
+
+    var groupBtn = e.target.closest && e.target.closest("[data-group]");
+    if (groupBtn) {
+      setArrangement("group", groupBtn.dataset.group);
+      return;
+    }
+
+    var whatChip = e.target.closest && e.target.closest("[data-filter-what]");
+    if (whatChip) {
+      var pressed = whatChip.classList.toggle("is-active");
+      whatChip.setAttribute("aria-pressed", pressed ? "true" : "false");
+      applyIncidentFilter();
       return;
     }
 
@@ -218,7 +245,218 @@
 
   var syncReset = function (input) {
     var b = input.form && input.form.querySelector('[data-reset="' + input.name + '"]');
-    if (b) b.disabled = input.value === b.dataset.default;
+    if (b) b.hidden = input.value === b.dataset.default;
+  };
+
+  var isDirty = function (form) {
+    if (!form) return false;
+    if (form.dataset.unsaved) return true;
+    return Array.prototype.some.call(form.elements, function (el) {
+      if (!el.name) return false;
+      if (el.type === "checkbox") return el.checked !== el.defaultChecked;
+      return el.value !== el.defaultValue;
+    });
+  };
+
+  var syncDirty = function (form) {
+    var bar = form && form.querySelector("[data-save-bar]");
+    if (bar) bar.hidden = !isDirty(form) && !form.dataset.needsSave;
+    if (!isDirty(activeSettingsForm())) hideGuard();
+  };
+
+  var syncForm = function (form) {
+    form.querySelectorAll("input[type=number]").forEach(syncReset);
+    syncDirty(form);
+  };
+
+  var maintRoot = function () { return document.getElementById("maint"); };
+
+  var activeSettingsForm = function () {
+    var root = maintRoot();
+    if (!root || root.dataset.view !== "settings") return null;
+    return root.querySelector('[data-maint-card="' + root.dataset.section + '"] form[data-dirty-form]');
+  };
+
+  var guardTarget = null;
+
+  var hideGuard = function () {
+    var guard = document.getElementById("maint-guard");
+    if (guard) guard.hidden = true;
+    guardTarget = null;
+  };
+
+  var parseMaintHash = function (hash) {
+    var m = /^#settings(?:-(sweep|stuck|timers))?$/.exec(hash || "");
+    if (!m) return { view: "overview", section: maintRoot().dataset.section };
+    return { view: "settings", section: m[1] || maintRoot().dataset.section };
+  };
+
+  var maintHash = function (to) {
+    return to.view === "settings" ? "#settings-" + to.section : "#overview";
+  };
+
+  var showMaintenance = function (to) {
+    var root = maintRoot();
+    root.dataset.view = to.view;
+    root.dataset.section = to.section;
+    root.querySelectorAll("[data-maint-view], [data-maint-section]").forEach(function (a) {
+      var on = a.dataset.maintView ? a.dataset.maintView === to.view : a.dataset.maintSection === to.section;
+      if (on) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    });
+    hideGuard();
+  };
+
+  var goMaintenance = function (to) {
+    var root = maintRoot();
+    if (to.view === root.dataset.view && (to.view === "overview" || to.section === root.dataset.section)) {
+      hideGuard();
+      return true;
+    }
+    var form = activeSettingsForm();
+    if (isDirty(form)) {
+      var guard = document.getElementById("maint-guard");
+      guard.querySelector("[data-guard-name]").textContent = form.dataset.dirtyForm;
+      guard.hidden = false;
+      guard.scrollIntoView({ block: "nearest" });
+      guardTarget = to;
+      return false;
+    }
+    showMaintenance(to);
+    return true;
+  };
+
+  var discardForm = function (form) {
+    if (form.dataset.unsaved) {
+      window.location.reload();
+      return;
+    }
+    form.reset();
+    syncForm(form);
+  };
+
+  var onMaintenanceClick = function (e) {
+    if (!maintRoot() || !e.target.closest) return false;
+    var link = e.target.closest("[data-maint-view], [data-maint-section]");
+    if (link) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return true;
+      e.preventDefault();
+      var to = parseMaintHash(link.getAttribute("href"));
+      if (goMaintenance(to) && maintHash(to) !== window.location.hash) {
+        window.history.pushState(null, "", maintHash(to));
+      }
+      return true;
+    }
+    var guardBtn = e.target.closest("[data-guard]");
+    if (guardBtn) {
+      var next = guardTarget;
+      var form = activeSettingsForm();
+      if (guardBtn.dataset.guard === "discard" && next) {
+        window.history.pushState(null, "", maintHash(next));
+        discardForm(form);
+        showMaintenance(next);
+      }
+      hideGuard();
+      return true;
+    }
+    var discard = e.target.closest("[data-discard]");
+    if (discard) {
+      discardForm(discard.form);
+      return true;
+    }
+    return false;
+  };
+
+  var submitProxy = function (toggle) {
+    var card = toggle.closest("[data-maint-card]");
+    var form = card.querySelector("form[data-dirty-form]");
+    form.elements.namedItem(toggle.dataset.proxy).checked = toggle.checked;
+    card.querySelectorAll("[data-proxy]").forEach(function (p) { p.disabled = true; });
+    form.requestSubmit();
+  };
+
+  var revertProxies = function (ctx) {
+    var form = ctx && ctx.sourceElement;
+    if (!form || !form.matches || !form.matches("form[data-dirty-form]")) return;
+    var card = form.closest("[data-maint-card]");
+    if (maintRoot().dataset.view === "overview") {
+      form.reset();
+      syncForm(form);
+    }
+    card.querySelectorAll("[data-proxy]").forEach(function (p) {
+      p.checked = p.defaultChecked;
+      p.disabled = false;
+    });
+  };
+
+  var arrangement = { group: "flat", sort: "newest" };
+  var arrangementKey = "mendarr.incidents";
+
+  var loadArrangement = function () {
+    try {
+      var saved = JSON.parse(window.localStorage.getItem(arrangementKey) || "{}");
+      if (saved.group === "show") arrangement.group = "show";
+      if (saved.sort === "action" || saved.sort === "title") arrangement.sort = saved.sort;
+    } catch (_) {}
+  };
+
+  var setArrangement = function (key, value) {
+    arrangement[key] = value;
+    try {
+      window.localStorage.setItem(arrangementKey, JSON.stringify(arrangement));
+    } catch (_) {}
+    arrangeIncidents();
+  };
+
+  var bucketRank = { needs_action: 0, active: 1, settled: 2 };
+
+  var compareRows = function (a, b) {
+    var newest = Number(b.dataset.created) - Number(a.dataset.created);
+    if (arrangement.sort === "title") {
+      return a.dataset.title.localeCompare(b.dataset.title, undefined, { numeric: true, sensitivity: "base" }) || newest;
+    }
+    if (arrangement.sort === "action") {
+      return bucketRank[a.dataset.bucket] - bucketRank[b.dataset.bucket] || newest;
+    }
+    return newest;
+  };
+
+  var groupHeader = function (name) {
+    var tr = document.createElement("tr");
+    tr.className = "group-row";
+    var td = document.createElement("td");
+    td.colSpan = 5;
+    td.textContent = name;
+    var count = document.createElement("span");
+    count.className = "tab-count";
+    td.append(count);
+    tr.append(td);
+    return tr;
+  };
+
+  var arrangeIncidents = function () {
+    var body = document.querySelector("#incidents-list tbody");
+    document.querySelectorAll("[data-group]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.group === arrangement.group ? "true" : "false");
+    });
+    var sort = document.getElementById("incident-sort");
+    if (sort) sort.value = arrangement.sort;
+    if (body) {
+      var rows = Array.prototype.slice.call(body.querySelectorAll("tr[data-row-id]")).sort(compareRows);
+      if (arrangement.group === "show") {
+        var groups = new Map();
+        rows.forEach(function (tr) {
+          var key = tr.dataset.show.toLowerCase();
+          if (!groups.has(key)) groups.set(key, [groupHeader(tr.dataset.show)]);
+          groups.get(key).push(tr);
+        });
+        rows = Array.from(groups.values()).flat();
+      }
+      var current = body.children;
+      var moved = rows.length !== current.length || rows.some(function (tr, i) { return tr !== current[i]; });
+      if (moved) body.replaceChildren.apply(body, rows);
+    }
+    applyIncidentFilter();
   };
 
   var applyIncidentFilter = function () {
@@ -226,7 +464,8 @@
     var list = document.getElementById("incidents-list");
     if (!list) return;
     var query = input ? input.value.trim().toLowerCase() : "";
-    var activeChip = document.querySelector(".filter-chips .filter-chip.is-active");
+    var activeChip = document.querySelector("[data-filter-bucket].is-active");
+    var whatChip = document.querySelector("[data-filter-what].is-active");
     var bucket = activeChip ? activeChip.dataset.filterBucket : "all";
     var rows = list.querySelectorAll("tbody tr[data-row-id]");
     var visible = 0;
@@ -234,9 +473,18 @@
       var matchBucket = bucket === "all" || tr.dataset.bucket === bucket;
       var hay = (tr.dataset.search || tr.textContent || "").toLowerCase();
       var matchQuery = !query || hay.indexOf(query) >= 0;
-      var show = matchBucket && matchQuery;
+      var matchWhat = !whatChip || tr.dataset.what === whatChip.dataset.filterWhat;
+      var show = matchBucket && matchQuery && matchWhat;
       tr.hidden = !show;
       if (show) visible++;
+    });
+    list.querySelectorAll(".group-row").forEach(function (head) {
+      var shown = 0;
+      for (var tr = head.nextElementSibling; tr && tr.dataset.rowId; tr = tr.nextElementSibling) {
+        if (!tr.hidden) shown++;
+      }
+      head.hidden = shown === 0;
+      head.querySelector(".tab-count").textContent = String(shown);
     });
     var empty = list.querySelector("[data-filter-empty]");
     if (empty) empty.hidden = !(rows.length > 0 && visible === 0);
@@ -247,8 +495,46 @@
   document.addEventListener("input", function (e) {
     if (!e.target || !e.target.matches) return;
     if (e.target.matches("input[type=number]")) syncReset(e.target);
+    if (e.target.form && e.target.form.dataset.dirtyForm) syncDirty(e.target.form);
     if (e.target.id === "incident-filter") applyIncidentFilter();
   });
+
+  document.addEventListener("change", function (e) {
+    if (!e.target || !e.target.matches) return;
+    if (e.target.matches("[data-proxy]")) submitProxy(e.target);
+    if (e.target.id === "incident-sort") {
+      setArrangement("sort", e.target.value);
+      e.target.blur();
+    }
+  });
+
+  var hideTip = function () {
+    var tip = document.getElementById("tip");
+    if (tip) tip.remove();
+  };
+
+  var showTip = function (info) {
+    hideTip();
+    var tip = document.createElement("div");
+    tip.id = "tip";
+    tip.setAttribute("aria-hidden", "true");
+    tip.textContent = info.dataset.tip;
+    document.body.append(tip);
+    var at = info.getBoundingClientRect();
+    var left = at.left + at.width / 2 - tip.offsetWidth / 2;
+    var top = at.top - tip.offsetHeight - 6;
+    tip.style.left = Math.max(16, Math.min(left, document.documentElement.clientWidth - tip.offsetWidth - 16)) + "px";
+    tip.style.top = (top < 48 ? at.bottom + 6 : top) + "px";
+  };
+
+  ["mouseover", "focusin"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      var info = e.target.closest && e.target.closest(".info[data-tip]");
+      if (info) showTip(info);
+      else hideTip();
+    });
+  });
+  document.addEventListener("scroll", hideTip, { capture: true, passive: true });
 
   document.addEventListener("focusout", function () {
     setTimeout(flushDeferredSwaps, 0);
@@ -385,6 +671,7 @@
         e.preventDefault();
         var text = new DOMParser().parseFromString(ctx.text || "", "text/html").body.textContent.trim();
         var rt = restartingText();
+        revertProxies(ctx);
         showNotice(text || "Request failed (" + ctx.response.status + ")", ctx, text === rt ? "tone-yellow" : "");
         return;
       }
@@ -409,9 +696,12 @@
     var skip = skipNextScrollRestore;
     skipNextScrollRestore = false;
     restoreUIState(snap, skip);
+    hideTip();
+    if (maintRoot()) syncDirty(activeSettingsForm());
   });
 
   document.addEventListener("htmx:error", function (e) {
+    revertProxies(e.detail && e.detail.ctx);
     showNotice("Request failed: could not reach Mendarr.", e.detail && e.detail.ctx);
   });
 
@@ -449,7 +739,20 @@
       });
     }
 
-    applyIncidentFilter();
+    loadArrangement();
+    arrangeIncidents();
+
+    if (maintRoot()) {
+      showMaintenance(parseMaintHash(window.location.hash));
+      document.querySelectorAll("form[data-dirty-form]").forEach(syncForm);
+      window.addEventListener("popstate", function () {
+        var root = maintRoot();
+        var from = { view: root.dataset.view, section: root.dataset.section };
+        if (!goMaintenance(parseMaintHash(window.location.hash))) {
+          window.history.pushState(null, "", maintHash(from));
+        }
+      });
+    }
 
     var steps = function () { return document.querySelectorAll("#incident-transcript [data-step]"); };
     var ids = function () { return [].map.call(steps(), function (e) { return e.dataset.step; }); };
@@ -471,7 +774,7 @@
       var listReplaced = muts.some(function (m) {
         return [].some.call(m.addedNodes, function (n) { return n.id === "incidents-list"; });
       });
-      if (listReplaced) applyIncidentFilter();
+      if (listReplaced) arrangeIncidents();
       if (!transcriptReplaced) return;
       if (runOf() !== run) seen = [];
       run = runOf();

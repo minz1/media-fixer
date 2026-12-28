@@ -65,8 +65,19 @@ func TestHealthPage_ShowsServicesAndCapabilities(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d", path, rec.Code)
 		}
-		mustContain(t, rec.Body.String(), `id="health-status"`, "Bazarr", "status-red", "offline",
-			"connection &lt;refused&gt;", "Subtitle search", "Live tool check", `id="pause-toggle"`)
+		mustContain(
+			t,
+			rec.Body.String(),
+			`id="health-status"`,
+			"Bazarr",
+			"status-red",
+			"offline",
+			"connection &lt;refused&gt;",
+			"Subtitle search",
+			"Deep tool check",
+			`hx-post="/media/health/refresh"`,
+			`id="pause-toggle"`,
+		)
 	}
 }
 

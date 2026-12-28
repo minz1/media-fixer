@@ -29,7 +29,8 @@ func TestLayout_EveryPageHasShell(t *testing.T) {
 		{"/media/", "/media/"},
 		{"/media/incidents/" + inc.ID, "/media/"},
 		{"/media/incidents/" + inc.ID + "/transcript", "/media/"},
-		{"/media/selftest", "/media/selftest"},
+		{"/media/health", "/media/health"},
+		{"/media/selftest", "/media/health"},
 		{"/media/maintenance", "/media/maintenance"},
 		{"/media/monitoring", "/media/monitoring"},
 		{"/media/monitoring/7", "/media/monitoring"},
@@ -65,7 +66,13 @@ func TestLayout_EveryPageHasShell(t *testing.T) {
 	if cssRec.Code != http.StatusOK {
 		t.Fatalf("GET /media/static/app.css: %d", cssRec.Code)
 	}
-	mustContain(t, cssRec.Body.String(), "--bg: #111318", "@media (prefers-color-scheme: light)")
+	mustContain(
+		t,
+		cssRec.Body.String(),
+		"--md-surf: #121318",
+		"--md-surf: #f7f7fb",
+		"@media (prefers-color-scheme: light)",
+	)
 }
 
 func TestNotice_ActionEmitsOOB(t *testing.T) {
@@ -227,8 +234,16 @@ var tagRe = regexp.MustCompile(`(?s)<(?:form|button)\b[^>]*>`)
 func TestForms_DisableWhileRunning(t *testing.T) {
 	t.Parallel()
 	slowActions := []string{
-		"/selftest/run", "/pack-sweep/run", "/stuck-queue/run", "/search/packs", "/search/singles", "/explain",
-		"/escalation-preview", "/import/propose", "/releases",
+		"/selftest/run",
+		"/health/refresh",
+		"/pack-sweep/run",
+		"/stuck-queue/run",
+		"/search/packs",
+		"/search/singles",
+		"/explain",
+		"/escalation-preview",
+		"/import/propose",
+		"/releases",
 	}
 	raw, err := os.ReadFile("templates/dashboard.html")
 	if err != nil {
@@ -325,25 +340,30 @@ func TestButtons_OneSet(t *testing.T) {
 		t.Fatal("no buttons found")
 	}
 	for _, tag := range tags {
-		m := classRe.FindStringSubmatch(tag)
-		if m == nil {
-			t.Errorf("button without a class: %s", tag)
-			continue
-		}
-		class := m[1]
-		if strings.Contains(class, "filter-chip") {
-			continue
-		}
-		if !btnRe.MatchString(class) {
-			t.Errorf("no btn class: %s", tag)
-		}
-		if n := len(variantRe.FindAllString(class, -1)); n != 1 {
-			t.Errorf("%d btn variants, want 1: %s", n, tag)
-		}
-		for _, bad := range []string{"bg-", "px-", "py-", "rounded"} {
-			if strings.Contains(class, bad) {
-				t.Errorf("button carries %q: %s", bad, tag)
-			}
+		checkButton(t, tag)
+	}
+}
+
+func checkButton(t *testing.T, tag string) {
+	t.Helper()
+	m := classRe.FindStringSubmatch(tag)
+	if m == nil {
+		t.Errorf("button without a class: %s", tag)
+		return
+	}
+	class := m[1]
+	if strings.Contains(class, "filter-chip") || class == "seg-item" {
+		return
+	}
+	if !btnRe.MatchString(class) {
+		t.Errorf("no btn class: %s", tag)
+	}
+	if n := len(variantRe.FindAllString(class, -1)); n != 1 {
+		t.Errorf("%d btn variants, want 1: %s", n, tag)
+	}
+	for _, bad := range []string{"bg-", "px-", "py-", "rounded"} {
+		if strings.Contains(class, bad) {
+			t.Errorf("button carries %q: %s", bad, tag)
 		}
 	}
 }
@@ -411,7 +431,8 @@ func TestLightOverrides_AfterDarkTokens(t *testing.T) {
 		t.Fatal("light media block must follow dark-default :root tokens")
 	}
 	tokens := []string{
-		"--bg:", "--s1:", "--fg:", "--muted:", "--outline:", "--primary:", "--ok:", "--warn:", "--bad:",
+		"--md-surf:", "--md-surf-low:", "--md-on-surf:", "--md-on-surf-var:", "--md-outline:", "--md-primary:",
+		"--md-ok:", "--md-warn:", "--md-err:",
 	}
 	for _, token := range tokens {
 		if !strings.Contains(src[darkIdx:lightIdx], token) {
