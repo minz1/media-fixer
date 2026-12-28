@@ -38,6 +38,7 @@ type Service struct {
 	seerr       SeerrIssues
 	outbox      *outbox.Dispatcher
 	stuckRead   StuckReadChecker
+	health      HealthProvider
 	log         *slog.Logger
 	runs        *runManager
 	work        *workers
@@ -170,6 +171,9 @@ func (s *Service) startRun(
 ) {
 	started := s.work.goNamed("run:"+inc.ShortID(), func(context.Context) {
 		defer s.runs.end(inc.ID, tok)
+		if s.holdForDependency(ctx, inc, gen) {
+			return
+		}
 		t := s.timers(ctx)
 		s.runs.setStaleFloor(tok, t.RetryFirstMinutes+t.RetrySecondMinutes+staleMargin)
 		seedTimeout := s.seedTimeout
@@ -307,6 +311,9 @@ func (s *Service) HandleReport(ctx context.Context, r *Report) (*db.Incident, bo
 		s.log.InfoContext(ctx, "duplicate report collapsed", "incident", a.Snap.ID, "reporter", r.ReportedBy)
 	} else if a.Snap.Status != lifecycle.Blocked {
 		s.lockAlertAt.Store(0)
+	}
+	if !a.Merged {
+		s.recordIntakeHealth(ctx, a.Snap.ID)
 	}
 	s.afterCommit(ctx, a)
 	inc, err := s.db.GetIncident(ctx, a.Snap.ID)

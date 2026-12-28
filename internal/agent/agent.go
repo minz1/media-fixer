@@ -2135,7 +2135,7 @@ Reported by: %s
 Details: %s
 Jellyfin item ID: %s
 Report time: %s
-%s%s%s%s%s
+%s%s%s%s%s%s
 Please diagnose the root cause and apply the least-destructive fix(es) autonomously.
 Call complete_diagnosis when done.`,
 		inc.Title,
@@ -2145,12 +2145,62 @@ Call complete_diagnosis when done.`,
 		inc.Details,
 		inc.JellyfinItemID,
 		inc.CreatedAt.Format(time.RFC3339),
+		a.serviceHealthNote(ctx, inc.ID),
 		formatBaselineObs(inc.JellyfinItemID, obs),
 		a.foldedReportsNote(ctx, inc.ID),
 		a.siblingIncidentsNote(ctx, inc),
 		a.attemptHistory(ctx, inc.ID),
 		a.disruptionNote(ctx, inc.ID),
 	)
+}
+
+func (a *Agent) serviceHealthNote(ctx context.Context, incidentID string) string {
+	if a.db == nil {
+		return ""
+	}
+	health, err := a.db.GetIncidentHealth(ctx, incidentID)
+	if errors.Is(err, db.ErrNotFound) {
+		return ""
+	}
+	var down []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+		Detail string `json:"detail"`
+	}
+	if err == nil {
+		err = json.Unmarshal(health.Degraded, &down)
+	}
+	if err != nil {
+		a.log.WarnContext(ctx, "read service health at intake", "incident", incidentID, "error", err)
+		return ""
+	}
+	if len(down) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "\n[Service Health at Intake] checked %s; a service may have recovered since.\n",
+		health.CapturedAt.UTC().Format(time.RFC3339))
+	var restarts []string
+	for _, s := range down {
+		fmt.Fprintf(&sb, "  - %s: %s", s.Name, s.Status)
+		if s.Detail != "" {
+			fmt.Fprintf(&sb, " (%s)", s.Detail)
+		}
+		sb.WriteByte('\n')
+		switch s.Name {
+		case "jellyfin":
+			restarts = append(restarts, toolRestartJellyfin)
+		case "decypharr":
+			restarts = append(restarts, toolRestartDecypharr)
+		}
+	}
+	sb.WriteString("Errors from these services are expected while they are down; " +
+		"do not spend tool calls diagnosing the errors themselves.\n")
+	if len(restarts) > 0 {
+		fmt.Fprintf(&sb, "If it is still down, %s is the fix where that tool is offered.\n",
+			strings.Join(restarts, " / "))
+	}
+	return sb.String()
 }
 
 func formatBaselineObs(itemID string, obs *baselineObs) string {
@@ -2603,7 +2653,7 @@ func (a *Agent) BuildSummarySeed(ctx context.Context, inc *db.Incident, summary 
 			"This is a resumed investigation of incident %q (type: %s).\n\n"+
 				"Previous findings — UNVERIFIED prior inference from an earlier run, NOT established fact. "+
 				"Conditions may have changed since, and even at the time it may have drawn a conclusion from "+
-				"evidence about a different file, a transient disruption, or a stale log window:\n%s\n%s%s%s%s\n\n"+
+				"evidence about a different file, a transient disruption, or a stale log window:\n%s\n%s%s%s%s%s\n\n"+
 				"Continue the diagnosis. Before calling complete_diagnosis you MUST re-run the FULL protocol "+
 				"for this incident type from the system prompt above — for a playback problem, all five "+
 				"steps (including dd_readability_test, and arr_media_status if content appears missing), not "+
@@ -2615,6 +2665,7 @@ func (a *Agent) BuildSummarySeed(ctx context.Context, inc *db.Incident, summary 
 			inc.Title,
 			inc.What,
 			summary,
+			a.serviceHealthNote(ctx, inc.ID),
 			a.foldedReportsNote(ctx, inc.ID),
 			a.siblingIncidentsNote(ctx, inc),
 			a.attemptHistory(ctx, inc.ID),
