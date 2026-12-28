@@ -34,7 +34,6 @@ Map each file to the ids of the episodes it contains; one file may hold several 
 Answer only with JSON: {"files":[{"file":"f3","episode_ids":[12,13]},{"file":"f4","skip":"sample"}]}`
 
 type ProposalRow struct {
-	N           int
 	Path, Rel   string
 	Size        int64
 	SonarrParse string
@@ -119,12 +118,11 @@ func (s *Service) ProposeImport(ctx context.Context, seriesID int, downloadID st
 }
 
 func findDownload(entries []client.QueueEntry, seriesID int, downloadID string) (stuckqueue.Download, bool) {
-	for _, d := range stuckqueue.Group(stuckqueue.AppSonarr, entries) {
-		if strings.EqualFold(d.DownloadID, downloadID) && d.Stuck() && d.OwnedBy(seriesID) {
-			return d, true
-		}
+	d, found := stuckqueue.Find(stuckqueue.AppSonarr, entries, downloadID)
+	if !found || !d.Stuck() || !d.OwnedBy(seriesID) {
+		return stuckqueue.Download{}, false
 	}
-	return stuckqueue.Download{}, false
+	return d, true
 }
 
 func candidateRels(d stuckqueue.Download, cands []client.ImportCandidate) []string {
@@ -330,7 +328,7 @@ func buildProposal(
 	for i, c := range cands {
 		e := maps[i+1]
 		r := ProposalRow{
-			N: i + 1, Path: c.Path, Rel: rels[i], Size: c.Size, SonarrParse: sonarrParse(c),
+			Path: c.Path, Rel: rels[i], Size: c.Size, SonarrParse: sonarrParse(c),
 			Rejections: c.Rejections, Skip: e.skip,
 		}
 		switch reason, mappedRow := reasons[i]; {

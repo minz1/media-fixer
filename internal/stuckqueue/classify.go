@@ -54,6 +54,15 @@ func Group(app App, entries []client.QueueEntry) []Download {
 	return out
 }
 
+func Find(app App, entries []client.QueueEntry, downloadID string) (Download, bool) {
+	downloads := Group(app, entries)
+	i := slices.IndexFunc(downloads, func(d Download) bool { return strings.EqualFold(d.DownloadID, downloadID) })
+	if i < 0 {
+		return Download{}, false
+	}
+	return downloads[i], true
+}
+
 func (d Download) Stuck() bool {
 	return len(d.Records) > 0 && !slices.ContainsFunc(d.Records, func(r client.QueueEntry) bool {
 		return r.Status != statusCompleted ||

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/minz1/mendarr/internal/client"
@@ -245,14 +244,10 @@ func singleOwnerDownload(
 	idOf func(client.QueueEntry) int,
 	singular, plural string,
 ) (stuckqueue.Download, int, error) {
-	downloads := stuckqueue.Group(app, entries)
-	i := slices.IndexFunc(downloads, func(d stuckqueue.Download) bool {
-		return strings.EqualFold(d.DownloadID, downloadID)
-	})
-	if i < 0 {
+	d, found := stuckqueue.Find(app, entries, downloadID)
+	if !found {
 		return stuckqueue.Download{}, 0, fmt.Errorf("this download is no longer in the %s queue", app.Name())
 	}
-	d := downloads[i]
 	if targetsFP != "" && d.TargetsFP() != targetsFP {
 		return stuckqueue.Download{}, 0, errors.New("this download changed since the card was rendered")
 	}

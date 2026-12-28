@@ -73,12 +73,10 @@ func (s *Scheduler) liveChecks(
 	if err != nil {
 		return Download{}, nil, err
 	}
-	downloads := Group(app, entries)
-	i := slices.IndexFunc(downloads, func(d Download) bool { return strings.EqualFold(d.DownloadID, downloadID) })
-	if i < 0 {
+	d, found := Find(app, entries, downloadID)
+	if !found {
 		return Download{}, nil, refuse("this download is no longer in the %s queue", app.Name())
 	}
-	d := downloads[i]
 	if !d.Stuck() {
 		return Download{}, nil, refuse("this download is no longer stuck")
 	}
@@ -337,12 +335,10 @@ func (s *Scheduler) ImportMappedMovie(
 }
 
 func ownedStuckMovie(entries []client.QueueEntry, movieID int, downloadID, targetsFp string) (Download, error) {
-	downloads := Group(AppRadarr, entries)
-	i := slices.IndexFunc(downloads, func(d Download) bool { return strings.EqualFold(d.DownloadID, downloadID) })
-	if i < 0 {
+	d, found := Find(AppRadarr, entries, downloadID)
+	if !found {
 		return Download{}, refuse("this download is no longer in the Radarr queue")
 	}
-	d := downloads[i]
 	switch {
 	case !d.Stuck():
 		return Download{}, refuse("this download is no longer stuck")
@@ -382,12 +378,10 @@ func mappedMovieCandidates(
 }
 
 func ownedStuck(entries []client.QueueEntry, seriesID int, downloadID, targetsFp string) (Download, error) {
-	downloads := Group(AppSonarr, entries)
-	i := slices.IndexFunc(downloads, func(d Download) bool { return strings.EqualFold(d.DownloadID, downloadID) })
-	if i < 0 {
+	d, found := Find(AppSonarr, entries, downloadID)
+	if !found {
 		return Download{}, refuse("this download is no longer in the Sonarr queue")
 	}
-	d := downloads[i]
 	switch {
 	case !d.Stuck():
 		return Download{}, refuse("this download is no longer stuck")

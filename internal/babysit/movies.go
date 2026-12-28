@@ -192,12 +192,11 @@ func liveStuckMovie(entries []client.QueueEntry, movieID int, last []stuckqueue.
 }
 
 func findMovieDownload(entries []client.QueueEntry, movieID int, downloadID string) (stuckqueue.Download, bool) {
-	for _, d := range stuckqueue.Group(stuckqueue.AppRadarr, entries) {
-		if strings.EqualFold(d.DownloadID, downloadID) && d.Stuck() && d.OwnedByMovie(movieID) {
-			return d, true
-		}
+	d, found := stuckqueue.Find(stuckqueue.AppRadarr, entries, downloadID)
+	if !found || !d.Stuck() || !d.OwnedByMovie(movieID) {
+		return stuckqueue.Download{}, false
 	}
-	return stuckqueue.Download{}, false
+	return d, true
 }
 
 func (s *Service) ProposeMovieImport(ctx context.Context, movieID int, downloadID string) (MovieProposal, error) {

@@ -36,13 +36,10 @@ func (e *env) importShow(cands ...map[string]any) {
 
 func rowOf(t *testing.T, p babysit.Proposal, n int) babysit.ProposalRow {
 	t.Helper()
-	for _, r := range p.Rows {
-		if r.N == n {
-			return r
-		}
+	if n < 1 || n > len(p.Rows) {
+		t.Fatalf("no row %d in %+v", n, p.Rows)
 	}
-	t.Fatalf("no row %d in %+v", n, p.Rows)
-	return babysit.ProposalRow{}
+	return p.Rows[n-1]
 }
 
 func TestProposeImport_PromptHasEveryFileAndEpisode(t *testing.T) {
