@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -94,15 +95,8 @@ func NewHandler(ops Ops, apiKey string, log *slog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, result)
 	})
 
-	r.Get("/disk", func(w http.ResponseWriter, req *http.Request) {
-		result, err := ops.DiskUsage()
-		if err != nil {
-			log.ErrorContext(req.Context(), "disk usage failed", "error", err)
-			writeJSON(w, http.StatusInternalServerError, mediaagentapi.ErrorResponse{Error: err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	})
+	var disk diskFlight
+	r.Get("/disk", diskHandler(&disk, ops, log))
 
 	r.Get("/stuck-reads", func(w http.ResponseWriter, req *http.Request) {
 		result, err := ops.StuckReads()
@@ -115,6 +109,60 @@ func NewHandler(ops Ops, apiKey string, log *slog.Logger) http.Handler {
 	})
 
 	return r
+}
+
+func diskHandler(disk *diskFlight, ops Ops, log *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		result, err := disk.run(req.Context(), ops.DiskUsage)
+		if err != nil {
+			if req.Context().Err() != nil {
+				return
+			}
+			log.ErrorContext(req.Context(), "disk usage failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, mediaagentapi.ErrorResponse{Error: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}
+}
+
+type diskCall struct {
+	done chan struct{}
+	res  *mediaagentapi.DiskResult
+	err  error
+}
+
+type diskFlight struct {
+	mu     sync.Mutex
+	active *diskCall
+}
+
+func (f *diskFlight) run(
+	ctx context.Context, fn func() (*mediaagentapi.DiskResult, error),
+) (*mediaagentapi.DiskResult, error) {
+	f.mu.Lock()
+	call := f.active
+	if call == nil {
+		call = &diskCall{done: make(chan struct{})}
+		f.active = call
+		go func() {
+			res, err := fn()
+			call.res, call.err = res, err
+			f.mu.Lock()
+			if f.active == call {
+				f.active = nil
+			}
+			f.mu.Unlock()
+			close(call.done)
+		}()
+	}
+	f.mu.Unlock()
+	select {
+	case <-call.done:
+		return call.res, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func bearerAuth(key string) func(http.Handler) http.Handler {

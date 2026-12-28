@@ -359,6 +359,24 @@ func (c *JellyfinClient) Ping(ctx context.Context) error {
 	return nil
 }
 
+func (c *JellyfinClient) HealthCheck(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/System/Info", nil)
+	if err != nil {
+		return err
+	}
+	c.authorize(req)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("jellyfin health: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("jellyfin health: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // ScanStatus reports whether a library scan is currently running and its progress.
 type ScanStatus struct {
 	Running     bool    `json:"running"`

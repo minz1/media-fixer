@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/minz1/mendarr/internal/agent"
@@ -304,7 +307,7 @@ func (m *HealthMonitor) probes(disk diskFunc) []serviceProbe {
 	for i := range probes {
 		switch p := &probes[i]; {
 		case p.name == ServiceJellyfin && d.Jellyfin.Configured():
-			p.run = errProbe(d.Jellyfin.Ping)
+			p.run = errProbe(d.Jellyfin.HealthCheck)
 		case p.name == ServiceBazarr && d.Bazarr.Configured():
 			p.run = bazarrProbe(d.Bazarr)
 		case p.name == ServiceDecypharr && d.Decypharr.Configured():
@@ -350,7 +353,7 @@ func bazarrProbe(c *client.BazarrClient) StatusProbe {
 
 func lokiProbe(c *client.LokiClient) StatusProbe {
 	if err := c.Err(); err != nil {
-		return func(context.Context) (ServiceStatus, string) { return ServiceOffline, err.Error() }
+		return func(context.Context) (ServiceStatus, string) { return ServiceOffline, probeError(err) }
 	}
 	if !c.Configured() {
 		return nil
@@ -375,7 +378,7 @@ func decypharrProbe(d *agent.Dispatcher, disk diskFunc) StatusProbe {
 		}
 		usage, err := disk()
 		if err != nil {
-			return ServiceOK, "mount not checked"
+			return ServiceDegraded, "mount check unavailable"
 		}
 		return mountStatus(usage)
 	}
@@ -396,38 +399,92 @@ func mountStatus(usage *mediaagentapi.DiskResult) (ServiceStatus, string) {
 	return ServiceDegraded, envMountPath + " not reported by the media agent"
 }
 
+const maxSeerrProbeBody = 64 << 10
+
 func SeerrProbe(baseURL, apiKey string) StatusProbe {
 	if baseURL == "" {
 		return nil
 	}
 	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/auth/me"
+	hc := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return errProbe(func(ctx context.Context) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("X-Api-Key", apiKey)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := hc.Do(req)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("seerr: status %d", resp.StatusCode)
+		}
+		var body map[string]any
+		if decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxSeerrProbeBody)).Decode(&body); decodeErr != nil {
+			return errors.New("invalid response")
 		}
 		return nil
 	})
 }
 
 func probeError(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
 		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return "host unreachable"
 	}
 	if ue, ok := errors.AsType[*url.Error](err); ok {
-		return ue.Err.Error()
+		return probeError(ue.Err)
 	}
-	return err.Error()
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "DNS lookup failed"
+	}
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return "network error"
+	}
+	if code, ok := extractHTTPStatus(err.Error()); ok {
+		return "HTTP " + code
+	}
+	if errors.Is(err, client.ErrNotFound) {
+		return "not found"
+	}
+	msg := strings.TrimSpace(err.Error())
+	if i := strings.IndexByte(msg, '\n'); i >= 0 {
+		msg = strings.TrimSpace(msg[:i])
+	}
+	if strings.Contains(msg, "://") {
+		return "request failed"
+	}
+	return msg
 }
+
+func extractHTTPStatus(msg string) (string, bool) {
+	lower := strings.ToLower(msg)
+	for _, marker := range []string{"status ", "http "} {
+		idx := strings.Index(lower, marker)
+		if idx < 0 {
+			continue
+		}
+		rest := msg[idx+len(marker):]
+		if len(rest) >= 3 && isDigit(rest[0]) && isDigit(rest[1]) && isDigit(rest[2]) {
+			if len(rest) == 3 || !isDigit(rest[3]) {
+				return rest[:3], true
+			}
+		}
+	}
+	return "", false
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 
 func terseDetail(detail string) string {
 	r := []rune(client.RedactCredentials(detail))
@@ -460,7 +517,7 @@ func capabilityRules() []capabilityRule {
 			arr, required(ServiceDecypharr), supporting(ServiceMediaAgent),
 		}},
 		{CapSubtitles, "Subtitle search & resync", []requirement{
-			required(ServiceBazarr), required(ServiceJellyfin),
+			required(ServiceBazarr), required(ServiceJellyfin), arr,
 		}},
 		{CapMissingMedia, "Missing media search", []requirement{arr}},
 		{CapStuckQueue, "Stuck queue recovery", []requirement{arr, required(ServiceDecypharr)}},

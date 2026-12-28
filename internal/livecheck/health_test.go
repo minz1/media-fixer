@@ -451,7 +451,10 @@ func TestHealth_SeerrProbeIsAReadOnlyAuthenticatedCheck(t *testing.T) {
 		method.Store(r.Method)
 		if r.Header.Get("X-Api-Key") != "good" {
 			w.WriteHeader(http.StatusForbidden)
+			return
 		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":1}`))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -462,10 +465,79 @@ func TestHealth_SeerrProbeIsAReadOnlyAuthenticatedCheck(t *testing.T) {
 		t.Errorf("request %v %v key %v", method.Load(), path.Load(), key.Load())
 	}
 	if status, detail := livecheck.SeerrProbe(srv.URL, "bad")(t.Context()); status != livecheck.ServiceOffline ||
-		!strings.Contains(detail, "403") {
+		detail != "HTTP 403" {
 		t.Errorf("bad key: %s %q", status, detail)
 	}
 	if livecheck.SeerrProbe("", "k") != nil {
 		t.Error("an unconfigured seerr has a probe")
+	}
+}
+
+func TestHealth_SeerrProbeRejectsRedirectsAndHTML(t *testing.T) {
+	t.Parallel()
+	var leaked atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "" {
+			leaked.Store(true)
+		}
+		_, _ = w.Write([]byte(`{"id":1}`))
+	}))
+	t.Cleanup(other.Close)
+
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/login", http.StatusFound)
+	}))
+	t.Cleanup(redir.Close)
+
+	if status, detail := livecheck.SeerrProbe(redir.URL, "secret")(t.Context()); status != livecheck.ServiceOffline ||
+		detail != "HTTP 302" {
+		t.Errorf("redirect: %s %q, want offline HTTP 302", status, detail)
+	}
+	if leaked.Load() {
+		t.Error("Seerr API key was forwarded across redirect")
+	}
+
+	login := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body>Sign in</body></html>`))
+	}))
+	t.Cleanup(login.Close)
+	if status, _ := livecheck.SeerrProbe(login.URL, "secret")(t.Context()); status != livecheck.ServiceOffline {
+		t.Errorf("HTML login page = %s, want offline", status)
+	}
+}
+
+func TestHealth_MalformedLokiURLDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	loki, err := client.NewLoki("http://[loki", "", "")
+	if err != nil {
+		t.Fatalf("unexpected constructor error: %v", err)
+	}
+	m := livecheck.NewHealthMonitor(&agent.Dispatcher{Loki: loki}, livecheck.HealthConfig{})
+	t.Cleanup(m.Stop)
+	if got := service(t, refresh(t, m), "loki"); got.Status != livecheck.ServiceOffline {
+		t.Errorf("loki = %s %q, want offline", got.Status, got.Detail)
+	}
+}
+
+func TestHealth_FailedMediaAgentDegradesDecypharr(t *testing.T) {
+	t.Parallel()
+	snap := probeStack(t, &healthStack{mount: healthyMount(), down: map[string]bool{"media_agent": true}})
+	got := service(t, snap, "decypharr")
+	if got.Status != livecheck.ServiceDegraded || got.Detail != "mount check unavailable" {
+		t.Errorf("decypharr = %s %q, want degraded mount check unavailable", got.Status, got.Detail)
+	}
+}
+
+func TestHealth_SubtitlesRequiresConfiguredArr(t *testing.T) {
+	t.Parallel()
+	h := &healthStack{mount: healthyMount()}
+	disp := h.dispatcher(t)
+	disp.Sonarr, disp.Radarr = nil, nil
+	m := livecheck.NewHealthMonitor(disp, livecheck.HealthConfig{})
+	t.Cleanup(m.Stop)
+	subs := capability(t, refresh(t, m), livecheck.CapSubtitles)
+	if subs.Status != livecheck.ServiceUnconfigured {
+		t.Errorf("subtitles without Arr = %s %q, want unconfigured", subs.Status, subs.Summary)
 	}
 }

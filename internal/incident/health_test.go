@@ -138,10 +138,11 @@ func (e *healthEnv) finding(t *testing.T, id string) string {
 	return result.RootCause
 }
 
-func TestHealth_OfflineBazarrHoldsSubtitlesWithoutTheAgent(t *testing.T) {
+func TestHealth_OfflineArrHoldsMissingMediaWithoutTheAgent(t *testing.T) {
 	t.Parallel()
-	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceBazarr: livecheck.ServiceOffline}))
-	inc := env.handle(t, agent.WhatSubtitles, "No Subs", nil)
+	tv := &db.MediaInfo{MediaType: db.MediaTV}
+	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceSonarr: livecheck.ServiceOffline}))
+	inc := env.handle(t, agent.WhatMissingMedia, "No Episodes", tv)
 
 	snap := env.settle(t, inc.ID)
 	if snap.Status != lifecycle.ManualTestNeeded || snap.Reason != lifecycle.ReasonNeedsOwner {
@@ -150,7 +151,7 @@ func TestHealth_OfflineBazarrHoldsSubtitlesWithoutTheAgent(t *testing.T) {
 	if n := env.ag.runs.Load(); n != 0 {
 		t.Errorf("the agent ran %d times", n)
 	}
-	want := "Bazarr is currently offline — subtitle search/resync cannot run until Bazarr recovers."
+	want := "Sonarr is currently offline — the missing media search cannot run until Sonarr recovers."
 	if got := env.finding(t, inc.ID); got != want {
 		t.Errorf("finding = %q", got)
 	}
@@ -167,13 +168,17 @@ func TestHealth_OfflineBazarrHoldsSubtitlesWithoutTheAgent(t *testing.T) {
 	})
 }
 
-func TestHealth_RerunAfterRecoveryRunsTheAgent(t *testing.T) {
+func TestHealth_RerunAfterRecoveryRunsTheAgentAndClearsStaleHealth(t *testing.T) {
 	t.Parallel()
-	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceBazarr: livecheck.ServiceOffline}))
-	inc := env.handle(t, agent.WhatSubtitles, "Recovered", nil)
+	tv := &db.MediaInfo{MediaType: db.MediaTV}
+	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceSonarr: livecheck.ServiceOffline}))
+	inc := env.handle(t, agent.WhatMissingMedia, "Recovered", tv)
 	held := env.settle(t, inc.ID)
 
-	env.health.set(healthOf(nil))
+	recoveredAt := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+	fresh := healthOf(nil)
+	fresh.CheckedAt = recoveredAt
+	env.health.set(fresh)
 	ev := lifecycle.Event{Kind: lifecycle.OwnerRerun, Version: held.Version, HasVersion: true}
 	if _, err := env.svc.ApplyForTest(t.Context(), inc.ID, ev); err != nil {
 		t.Fatal(err)
@@ -181,14 +186,22 @@ func TestHealth_RerunAfterRecoveryRunsTheAgent(t *testing.T) {
 	eventually(t, "the rerun", func() bool {
 		return env.ag.runs.Load() == 1 && env.snap(t, inc.ID).Status == lifecycle.AgentFixed
 	})
+	row, err := env.db.GetIncidentHealth(t.Context(), inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(row.Degraded) != "[]" || !row.CapturedAt.Equal(recoveredAt) {
+		t.Errorf("health after recovery = %s at %v, want [] at %v", row.Degraded, row.CapturedAt, recoveredAt)
+	}
 }
 
 func TestHealth_StaleOfflineReadingIsConfirmedBeforeHolding(t *testing.T) {
 	t.Parallel()
-	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceBazarr: livecheck.ServiceOffline}))
+	tv := &db.MediaInfo{MediaType: db.MediaTV}
+	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceSonarr: livecheck.ServiceOffline}))
 	fresh := healthOf(nil)
 	env.health.fresh = &fresh
-	inc := env.handle(t, agent.WhatSubtitles, "Blip", nil)
+	inc := env.handle(t, agent.WhatMissingMedia, "Blip", tv)
 
 	if got := env.settle(t, inc.ID); got.Status != lifecycle.AgentFixed || env.ag.runs.Load() != 1 {
 		t.Errorf("status = %s, runs = %d", got.Status, env.ag.runs.Load())
@@ -214,18 +227,25 @@ func TestHealth_DependencyRules(t *testing.T) {
 		"offline jellyfin never blocks":  {agent.WhatSubtitles, nil, statuses{jellyfin: off}, ""},
 		"offline decypharr never blocks": {agent.WhatAudio, tv, statuses{decypharr: off}, ""},
 		"offline jellyfin, cant play":    {agent.WhatCantPlay, nil, statuses{jellyfin: off, decypharr: off}, ""},
-		"degraded bazarr":                {agent.WhatSubtitles, nil, statuses{bazarr: livecheck.ServiceDegraded}, ""},
-		"unconfigured bazarr":            {agent.WhatSubtitles, nil, statuses{bazarr: none}, ""},
-		"bazarr is not an audio need":    {agent.WhatAudio, tv, statuses{bazarr: off}, ""},
-		"tv needs sonarr":                {agent.WhatMissingMedia, tv, statuses{sonarr: off}, "Sonarr is"},
-		"tv ignores radarr":              {agent.WhatMissingMedia, tv, statuses{radarr: off}, ""},
-		"movie needs radarr":             {agent.WhatAudio, movie, statuses{radarr: off}, "Radarr is"},
-		"unknown media, one arr left":    {agent.WhatMissingMedia, nil, statuses{sonarr: off}, ""},
+		"offline bazarr still allows refresh": {
+			agent.WhatSubtitles, nil, statuses{bazarr: off}, "",
+		},
+		"offline arr still allows audio inspection": {
+			agent.WhatAudio, movie, statuses{radarr: off}, "",
+		},
+		"tv missing media needs sonarr": {agent.WhatMissingMedia, tv, statuses{sonarr: off}, "Sonarr is"},
+		"tv ignores radarr":             {agent.WhatMissingMedia, tv, statuses{radarr: off}, ""},
+		"movie missing media needs radarr": {
+			agent.WhatMissingMedia, movie, statuses{radarr: off}, "Radarr is",
+		},
+		"unknown media, one arr left": {agent.WhatMissingMedia, nil, statuses{sonarr: off}, ""},
 		"unknown media, both down": {
 			agent.WhatMissingMedia, nil, statuses{sonarr: off, radarr: off}, "Sonarr and Radarr are",
 		},
-		"only configured arr down": {agent.WhatAudio, nil, statuses{sonarr: off, radarr: none}, "Sonarr is"},
-		"no arr configured":        {agent.WhatAudio, nil, statuses{sonarr: none, radarr: none}, ""},
+		"only configured arr down": {
+			agent.WhatMissingMedia, nil, statuses{sonarr: off, radarr: none}, "Sonarr is",
+		},
+		"no arr configured": {agent.WhatMissingMedia, nil, statuses{sonarr: none, radarr: none}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -270,17 +290,18 @@ func TestHealth_IntakeRecordsOnlyDegradedServices(t *testing.T) {
 
 func TestHealth_DuplicateReportKeepsTheIntakeReading(t *testing.T) {
 	t.Parallel()
-	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceBazarr: livecheck.ServiceOffline}))
-	first := env.handle(t, agent.WhatSubtitles, "Twice", nil)
+	tv := &db.MediaInfo{MediaType: db.MediaTV}
+	env := newHealthEnv(t, healthOf(statuses{livecheck.ServiceSonarr: livecheck.ServiceOffline}))
+	first := env.handle(t, agent.WhatMissingMedia, "Twice", tv)
 	env.settle(t, first.ID)
 
 	env.health.set(healthOf(statuses{livecheck.ServiceRadarr: livecheck.ServiceOffline}))
-	second := env.handle(t, agent.WhatSubtitles, "Twice", nil)
+	second := env.handle(t, agent.WhatMissingMedia, "Twice", tv)
 	if second.ID != first.ID {
 		t.Fatalf("reports did not collapse: %s %s", first.ID, second.ID)
 	}
 	row, err := env.db.GetIncidentHealth(t.Context(), first.ID)
-	if err != nil || !strings.Contains(string(row.Degraded), "bazarr") {
+	if err != nil || !strings.Contains(string(row.Degraded), "sonarr") {
 		t.Errorf("row = %+v, %v", row, err)
 	}
 }

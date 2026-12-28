@@ -102,4 +102,31 @@ func TestCheckRefreshItem(t *testing.T) {
 	if missing.Status != livecheck.StatusDegraded || !strings.Contains(missing.Detail, "no fixture") {
 		t.Errorf("%s %q", missing.Status, missing.Detail)
 	}
+
+	unverifiedSrv := jsonStub(t, map[string]string{
+		"POST /Items/e1/Refresh": `{}`,
+	}, &writes)
+	unverifiedDisp := &agent.Dispatcher{Jellyfin: client.NewJellyfin(unverifiedSrv.URL, "k")}
+	unverified := runCheck(t, unverifiedDisp, "jellyfin_refresh_item", livecheck.Fixtures{JellyfinPlaybackItemID: "e1"})
+	if unverified.Status != livecheck.StatusDegraded || !strings.Contains(unverified.Detail, "not verified") {
+		t.Errorf("unverified refresh = %s %q, want degraded", unverified.Status, unverified.Detail)
+	}
+}
+
+func TestCheckCompareReleases_SonarrDiscoversActualEpisode(t *testing.T) {
+	t.Parallel()
+	var writes atomic.Int32
+	srv := jsonStub(t, map[string]string{
+		"GET /api/v3/series":         `[{"id":9,"title":"Korra"}]`,
+		"GET /api/v3/episode":        `[{"id":55,"seasonNumber":2,"episodeNumber":5,"hasFile":true,"episodeFileId":3}]`,
+		"GET /api/v3/episodefile":    `[{"id":3,"seasonNumber":2,"path":"/data/s2e5.mkv","size":1}]`,
+		"GET /api/v3/history/series": `[]`,
+		"GET /api/v3/release":        `[{"title":"Korra.S02E05","indexer":"x"}]`,
+	}, &writes)
+	disp := &agent.Dispatcher{Sonarr: client.NewArr(srv.URL, "k")}
+	got := runCheck(t, disp, "compare_releases",
+		livecheck.Fixtures{MovieTitle: "IgnoredWithoutRadarr", SeriesTitle: "Korra"})
+	if got.Status != livecheck.StatusOK || !strings.Contains(got.Detail, "1 candidate") {
+		t.Errorf("got = %s detail=%q err=%q, want ok", got.Status, got.Detail, got.Error)
+	}
 }

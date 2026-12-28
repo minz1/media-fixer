@@ -13,9 +13,20 @@ var ErrNotFound = errors.New("not found")
 const defaultHTTPTimeout = 30 * time.Second
 
 func newHTTPClient(timeout time.Duration) *http.Client {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return &http.Client{Timeout: timeout}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: blockCrossHostRedirect}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		hc.Transport = base.Clone()
 	}
-	return &http.Client{Timeout: timeout, Transport: base.Clone()}
+	return hc
+}
+
+func blockCrossHostRedirect(req *http.Request, via []*http.Request) error {
+	const maxRedirects = 10
+	if len(via) >= maxRedirects {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) > 0 && (req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme) {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }

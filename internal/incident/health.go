@@ -30,12 +30,33 @@ func (s *Service) recordIntakeHealth(ctx context.Context, incidentID string) {
 	if snap.DegradedCount() == 0 {
 		return
 	}
+	s.writeIncidentHealth(ctx, incidentID, snap)
+}
+
+func (s *Service) syncRunHealth(ctx context.Context, incidentID string, gen int64) {
+	if s.health == nil || gen <= 1 {
+		return
+	}
+	snap := s.health.Snapshot()
+	if snap.DegradedCount() == 0 {
+		if _, err := s.db.GetIncidentHealth(ctx, incidentID); errors.Is(err, db.ErrNotFound) {
+			return
+		}
+	}
+	s.writeIncidentHealth(ctx, incidentID, snap)
+}
+
+func (s *Service) writeIncidentHealth(ctx context.Context, incidentID string, snap livecheck.HealthSnapshot) {
 	degraded, err := snap.DegradedJSON()
 	if err == nil {
-		err = s.db.SetIncidentHealth(ctx, db.IncidentHealth{IncidentID: incidentID, Degraded: degraded})
+		err = s.db.SetIncidentHealth(ctx, db.IncidentHealth{
+			IncidentID: incidentID,
+			CapturedAt: snap.CheckedAt,
+			Degraded:   degraded,
+		})
 	}
 	if err != nil {
-		s.log.WarnContext(ctx, "record service health at intake", "incident", incidentID, "error", err)
+		s.log.WarnContext(ctx, "record service health", "incident", incidentID, "error", err)
 	}
 }
 
@@ -54,6 +75,7 @@ func (s *Service) holdForDependency(ctx context.Context, inc *db.Incident, gen i
 	if reason == "" {
 		return false
 	}
+	s.writeIncidentHealth(ctx, inc.ID, snap)
 	gate := s.gateFor(ctx, inc.ID, gen)
 	if s.stopBeforeRetry(ctx, inc, gate) {
 		return true
@@ -86,15 +108,8 @@ func (s *Service) holdForDependency(ctx context.Context, inc *db.Incident, gen i
 }
 
 func blockedReason(inc *db.Incident, snap livecheck.HealthSnapshot) string {
-	switch inc.What {
-	case agent.WhatSubtitles:
-		if h, ok := snap.Service(livecheck.ServiceBazarr); ok && h.Status == livecheck.ServiceOffline {
-			return offlineReason([]string{h.Label}, "subtitle search/resync")
-		}
-	case agent.WhatMissingMedia:
+	if inc.What == agent.WhatMissingMedia {
 		return offlineReason(offlineArrs(inc, snap), "the missing media search")
-	case agent.WhatAudio:
-		return offlineReason(offlineArrs(inc, snap), "release comparison and replacement")
 	}
 	return ""
 }

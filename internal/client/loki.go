@@ -95,7 +95,10 @@ func (c *LokiClient) query(
 	limit int,
 	direction string,
 ) (*LokiQueryResult, error) {
-	u, _ := url.Parse(c.base + "/loki/api/v1/query_range")
+	u, err := url.Parse(c.base + "/loki/api/v1/query_range")
+	if err != nil {
+		return nil, fmt.Errorf("loki url: %w", err)
+	}
 	q := u.Query()
 	q.Set("query", logQL)
 	q.Set("start", strconv.FormatInt(from.UnixNano(), 10))

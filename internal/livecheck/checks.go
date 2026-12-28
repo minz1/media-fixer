@@ -322,20 +322,46 @@ func checkArrGrabHistory(ctx context.Context, disp *agent.Dispatcher, fx *Fixtur
 	return classify(result, err)
 }
 
-func compareReleasesArgs(fx *Fixtures) (map[string]any, bool) {
+func compareReleasesArgs(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures) (map[string]any, bool) {
 	switch {
-	case fx.MovieTitle != "":
+	case disp.Radarr.Configured() && fx.MovieTitle != "":
 		return map[string]any{argMediaType: client.ReplaceMediaMovie, argTitle: fx.MovieTitle}, true
-	case fx.SeriesTitle != "":
+	case disp.Sonarr.Configured() && fx.SeriesTitle != "":
+		season, episode := firstSonarrEpisode(ctx, disp.Sonarr, fx.SeriesTitle)
 		return map[string]any{
-			argMediaType: "tv", argTitle: fx.SeriesTitle, "season": float64(1), "episode": float64(1),
+			argMediaType: "tv",
+			argTitle:     fx.SeriesTitle,
+			"season":     float64(season),
+			"episode":    float64(episode),
 		}, true
 	}
 	return nil, false
 }
 
+func firstSonarrEpisode(ctx context.Context, sonarr *client.ArrClient, title string) (int, int) {
+	series, err := sonarr.SearchSeries(ctx, title)
+	if err != nil || series == nil {
+		return 1, 1
+	}
+	eps, err := sonarr.GetEpisodes(ctx, series.ID, -1)
+	if err != nil {
+		return 1, 1
+	}
+	for _, ep := range eps {
+		if ep.SeasonNumber > 0 && ep.EpisodeNumber > 0 {
+			return ep.SeasonNumber, ep.EpisodeNumber
+		}
+	}
+	for _, ep := range eps {
+		if ep.EpisodeNumber > 0 {
+			return ep.SeasonNumber, ep.EpisodeNumber
+		}
+	}
+	return 1, 1
+}
+
 func checkCompareReleases(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures, _ Options) Result {
-	args, ok := compareReleasesArgs(fx)
+	args, ok := compareReleasesArgs(ctx, disp, fx)
 	if !ok {
 		return degraded("no fixture: " + noMediaTitleReason)
 	}
@@ -363,7 +389,13 @@ func checkRefreshItem(ctx context.Context, disp *agent.Dispatcher, fx *Fixtures,
 	if err != nil || !ok {
 		return classify(result, err)
 	}
-	if refreshed.PlaybackReady != nil && !*refreshed.PlaybackReady {
+	if refreshed.PlaybackReady == nil {
+		if refreshed.PlaybackError != "" {
+			return degraded("refreshed, playback not verified: " + refreshed.PlaybackError)
+		}
+		return degraded("refreshed, playback not verified")
+	}
+	if !*refreshed.PlaybackReady {
 		return degraded("refreshed, but not playable yet: " + refreshed.PlaybackError)
 	}
 	return classify(result, nil)

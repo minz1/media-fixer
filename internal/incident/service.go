@@ -174,6 +174,7 @@ func (s *Service) startRun(
 		if s.holdForDependency(ctx, inc, gen) {
 			return
 		}
+		s.syncRunHealth(ctx, inc.ID, gen)
 		t := s.timers(ctx)
 		s.runs.setStaleFloor(tok, t.RetryFirstMinutes+t.RetrySecondMinutes+staleMargin)
 		seedTimeout := s.seedTimeout
